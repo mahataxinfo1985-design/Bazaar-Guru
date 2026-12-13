@@ -188,7 +188,7 @@ export async function saveCompleteSettings(settings: CompleteBusinessSettings): 
 // ==========================================
 
 function downloadCSVFile(csvContent: string, fileName: string) {
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.setAttribute('href', url);
@@ -196,7 +196,7 @@ function downloadCSVFile(csvContent: string, fileName: string) {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export async function exportInvoicesToCSV(): Promise<{ count: number; filename: string }> {

@@ -8,6 +8,7 @@ import { Product, Warehouse, StockMovement, StockTransfer, StockAdjustment, Prod
 import { buildStockSummary, buildStockLedger, detectLowStockAlerts } from '../../services/inventory/stockMovementService';
 import { getNearExpiryBatches, getExpiredBatches } from '../../services/inventory/batchService';
 import { formatCurrency, formatDate } from '../../utils/formatters';
+import LucidTabBar from '../../components/shared/LucidTabBar';
 
 interface InventoryViewProps {
   products: Product[];
@@ -159,8 +160,11 @@ export default function InventoryView({
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto border-b border-[#E8DFCF] pb-2 text-xs font-semibold scrollbar-none">
-        {[
+      <LucidTabBar
+        layoutId="inventory-tabs"
+        activeTab={activeTab}
+        onChange={(id) => setActiveTab(id as any)}
+        tabs={[
           { id: 'products', label: 'Product Master' },
           { id: 'summary', label: 'Stock Summary' },
           { id: 'ledger', label: 'Stock Movement Ledger' },
@@ -168,23 +172,8 @@ export default function InventoryView({
           { id: 'adjustments', label: 'Stock Adjustments' },
           { id: 'batches', label: `Batches & Expiry (${nearExpiryBatches.length + expiredBatches.length})` },
           { id: 'alerts', label: `Low Stock Alerts (${lowStockCount})` },
-        ].map(tab => {
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`px-3.5 py-2 rounded-lg whitespace-nowrap transition-all cursor-pointer ${
-                isActive
-                  ? 'bg-[#EAF5FD] text-[#1F86CC] border border-[#3BA0E6]/30 shadow-2xs font-semibold'
-                  : 'text-[#3E5368] hover:bg-[#FFFBF3] hover:text-[#12263A]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+        ]}
+      />
 
       {/* TAB 1: PRODUCT MASTER */}
       {activeTab === 'products' && (

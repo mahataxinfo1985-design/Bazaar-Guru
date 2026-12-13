@@ -7,6 +7,7 @@ import {
 import { Invoice, Party, Item, Expense } from '../../types';
 import { Account, JournalEntry } from '../../types/accounting';
 import ExportDropdown from '../../components/shared/ExportDropdown';
+import LucidTabBar from '../../components/shared/LucidTabBar';
 import { 
   generateTrialBalance, 
   generateProfitAndLoss, 
@@ -208,8 +209,11 @@ export default function ReportsView({
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto border-b border-[#E8DFCF] pb-2 text-xs font-semibold scrollbar-none">
-        {[
+      <LucidTabBar
+        layoutId="reports-tabs"
+        activeTab={activeReportTab}
+        onChange={(id) => setActiveReportTab(id as any)}
+        tabs={[
           { id: 'pnl', label: 'Profit & Loss' },
           { id: 'balance_sheet', label: 'Balance Sheet' },
           { id: 'cash_flow', label: 'Cash Flow' },
@@ -219,23 +223,8 @@ export default function ReportsView({
           { id: 'profitability', label: 'Item Profitability' },
           { id: 'tax', label: 'GST Registers' },
           { id: 'registers', label: 'Export Registers' },
-        ].map(tab => {
-          const isActive = activeReportTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveReportTab(tab.id as any)}
-              className={`px-3 py-2 rounded-lg whitespace-nowrap transition-all cursor-pointer ${
-                isActive
-                  ? 'bg-[#EAF5FD] text-[#1F86CC] border border-[#3BA0E6]/30 shadow-2xs font-semibold'
-                  : 'text-[#3E5368] hover:bg-[#FFFBF3] hover:text-[#12263A]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+        ]}
+      />
 
       {/* TAB 1: PROFIT & LOSS */}
       {activeReportTab === 'pnl' && (

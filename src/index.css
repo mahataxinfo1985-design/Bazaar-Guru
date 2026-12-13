@@ -204,18 +204,25 @@ body {
 }
 
 @media print {
-  body > #root > div > :not(.print-modal-backdrop) {
+  /* When a printable modal (Invoice, Party Ledger, Account Ledger, Voucher) is open, print ONLY that modal */
+  body:has(.print-modal-backdrop) #root > div > :not(.print-modal-backdrop) {
     display: none !important;
   }
 
-  .no-print {
+  /* When printing from the main workspace (e.g. Banking Register, Financial Reports), hide chrome & sidebars */
+  aside,
+  header,
+  .no-print,
+  .print\:hidden {
     display: none !important;
   }
 
-  html, body, #root, body > #root > div {
+  html, body, #root, body > #root > div, main {
     display: block !important;
+    width: 100% !important;
     height: auto !important;
     min-height: 0 !important;
+    max-height: none !important;
     overflow: visible !important;
     background: white !important;
     margin: 0 !important;
@@ -224,6 +231,7 @@ body {
 
   .print-modal-backdrop {
     position: static !important;
+    inset: auto !important;
     display: block !important;
     width: 100% !important;
     height: auto !important;
@@ -247,8 +255,20 @@ body {
     padding: 0 !important;
     border: none !important;
     box-shadow: none !important;
-    background: transparent !important;
+    background: white !important;
     overflow: visible !important;
+  }
+
+  .print-modal-card *,
+  .print-scroll-expand {
+    max-height: none !important;
+  }
+
+  .print-modal-card .overflow-y-auto,
+  .print-modal-card .overflow-x-auto,
+  .print-modal-card .overflow-hidden {
+    overflow: visible !important;
+    height: auto !important;
   }
 
   .print-preview-container {

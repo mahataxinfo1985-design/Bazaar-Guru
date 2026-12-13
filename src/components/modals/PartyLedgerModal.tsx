@@ -46,9 +46,22 @@ export default function PartyLedgerModal({
   const isCustomer = party.type === 'customer';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 md:p-6 bg-black/60 backdrop-blur-xs">
-      <div className="w-full max-w-4xl rounded-xl bg-white shadow-2xl border border-slate-100 overflow-hidden flex flex-col max-h-[92vh] animate-in fade-in zoom-in-95 duration-150">
-        {/* Header */}
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 md:p-6 bg-black/60 backdrop-blur-xs print-modal-backdrop">
+      <div className="w-full max-w-4xl rounded-xl bg-white shadow-2xl border border-slate-100 overflow-hidden flex flex-col max-h-[92vh] animate-in fade-in zoom-in-95 duration-150 print-modal-card">
+        {/* Print-only Header */}
+        <div className="hidden print:block border-b-2 border-slate-800 pb-3 mb-4">
+          <div className="flex justify-between items-start">
+            <div>
+              <h1 className="text-lg font-bold text-slate-900">{party.name}</h1>
+              <p className="text-xs text-slate-600">
+                {party.type.toUpperCase()} LEDGER STATEMENT • GSTIN: {party.gstin || 'Unregistered'}
+              </p>
+            </div>
+            <p className="text-xs text-slate-500">Generated: {new Date().toISOString().split('T')[0]}</p>
+          </div>
+        </div>
+
+        {/* Screen Header */}
         <div className="flex h-16 items-center justify-between border-b border-slate-200 bg-white px-6 no-print">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-50 text-blue-700 font-bold border border-blue-200">
@@ -148,7 +161,7 @@ export default function PartyLedgerModal({
                     <td className="py-3 font-medium text-slate-700">{entry.date}</td>
                     <td className="py-3">
                       <span
-                        className={`inline-flex px-2 py-0.5 rounded-full text-[9px] font-bold uppercase ${
+                        className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
                           entry.type === 'Invoice'
                             ? 'bg-blue-50 text-blue-700'
                             : entry.type === 'Payment'

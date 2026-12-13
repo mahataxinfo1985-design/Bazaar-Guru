@@ -17,6 +17,8 @@ import { generateCashBankBookReport, exportCashBankBookCSV } from '../../service
 import { computeReceivablesPayablesAgeing, generatePaymentReminderText } from '../../services/banking/ageingService';
 import { computeReconciliationSummary, autoMatchBankTransactions } from '../../services/banking/reconciliationService';
 import { formatCurrency } from '../../utils/formatters';
+import { downloadCSV } from '../../utils/exportHelpers';
+import LucidTabBar from '../../components/shared/LucidTabBar';
 
 interface BankingViewProps {
   bankAccounts: BankAccount[];
@@ -180,7 +182,7 @@ export const BankingView: React.FC<BankingViewProps> = ({
     <div className="space-y-5 animate-in fade-in duration-200">
       
       {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3">
+      <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3 no-print">
         <div>
           <h2 className="text-xl font-bold text-[#12263A] tracking-tight">Payments, Receipts & Banking</h2>
           <p className="text-xs text-[#3E5368] mt-0.5">
@@ -215,35 +217,21 @@ export const BankingView: React.FC<BankingViewProps> = ({
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto border-b border-[#E8DFCF] pb-2 text-xs font-semibold scrollbar-none">
-        {[
-          { id: 'overview', label: 'Treasury Overview', icon: Landmark },
-          { id: 'receipts', label: 'Payment In (Receipts)', icon: ArrowDownRight },
-          { id: 'payments', label: 'Payment Out (Payments)', icon: ArrowUpRight },
-          { id: 'transfers', label: 'Fund Transfers', icon: ArrowRightLeft },
-          { id: 'cheques', label: 'Cheque Management', icon: FileSpreadsheet },
-          { id: 'reconciliation', label: 'Bank Reconciliation', icon: CheckCircle2 },
-          { id: 'books', label: 'Cash & Bank Books', icon: FileText },
-          { id: 'ageing', label: 'Receivables & Payables Ageing', icon: Clock },
-        ].map(tab => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`px-3 py-2 rounded-lg flex items-center gap-1.5 whitespace-nowrap transition-all cursor-pointer ${
-                isActive
-                  ? 'bg-[#EAF5FD] text-[#1F86CC] border border-[#3BA0E6]/30 shadow-2xs font-semibold'
-                  : 'text-[#3E5368] hover:bg-[#FFFBF3] hover:text-[#12263A]'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
+      <LucidTabBar
+        layoutId="banking-tabs"
+        activeTab={activeTab}
+        onChange={(id) => setActiveTab(id as any)}
+        tabs={[
+          { id: 'overview', label: 'Treasury Overview', icon: <Landmark className="w-3.5 h-3.5" /> },
+          { id: 'receipts', label: 'Payment In (Receipts)', icon: <ArrowDownRight className="w-3.5 h-3.5" /> },
+          { id: 'payments', label: 'Payment Out (Payments)', icon: <ArrowUpRight className="w-3.5 h-3.5" /> },
+          { id: 'transfers', label: 'Fund Transfers', icon: <ArrowRightLeft className="w-3.5 h-3.5" /> },
+          { id: 'cheques', label: 'Cheque Management', icon: <FileSpreadsheet className="w-3.5 h-3.5" /> },
+          { id: 'reconciliation', label: 'Bank Reconciliation', icon: <CheckCircle2 className="w-3.5 h-3.5" /> },
+          { id: 'books', label: 'Cash & Bank Books', icon: <FileText className="w-3.5 h-3.5" /> },
+          { id: 'ageing', label: 'Receivables & Payables Ageing', icon: <Clock className="w-3.5 h-3.5" /> },
+        ]}
+      />
 
       {/* TAB 1: OVERVIEW */}
       {activeTab === 'overview' && (
@@ -901,7 +889,7 @@ export const BankingView: React.FC<BankingViewProps> = ({
       {/* TAB 7: CASH & BANK BOOKS */}
       {activeTab === 'books' && (
         <div className="space-y-4">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-3.5 bg-white rounded-xl border border-[#E8DFCF] shadow-2xs">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-3.5 bg-white rounded-xl border border-[#E8DFCF] shadow-2xs no-print">
             <div className="flex flex-wrap items-center gap-3">
               <div>
                 <label className="text-[10px] font-semibold text-[#3E5368] uppercase block mb-1">Select Account</label>
@@ -945,16 +933,11 @@ export const BankingView: React.FC<BankingViewProps> = ({
             </div>
 
             {currentBookReport && (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 no-print">
                 <button
                   onClick={() => {
                     const csv = exportCashBankBookCSV(currentBookReport);
-                    const blob = new Blob([csv], { type: 'text/csv' });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = `${currentBookReport.accountName}_register.csv`;
-                    a.click();
+                    downloadCSV(csv, `${currentBookReport.accountName}_register.csv`);
                   }}
                   className="px-3.5 py-2 rounded-lg text-xs font-semibold text-[#12263A] bg-white border border-[#E8DFCF] hover:bg-[#FFFBF3] flex items-center gap-1.5 cursor-pointer"
                 >

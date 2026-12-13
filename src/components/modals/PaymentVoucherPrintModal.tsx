@@ -29,11 +29,11 @@ export const PaymentVoucherPrintModal: React.FC<PaymentVoucherPrintModalProps> =
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto">
-      <div className="relative w-full max-w-3xl bg-white rounded-2xl shadow-2xl border border-slate-200 my-8 overflow-hidden print:m-0 print:border-none print:shadow-none">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto print-modal-backdrop">
+      <div className="relative w-full max-w-3xl bg-white rounded-2xl shadow-2xl border border-slate-200 my-8 overflow-hidden print-modal-card print:m-0 print:border-none print:shadow-none">
         
         {/* Screen Controls Header (Hidden in Print) */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50 print:hidden">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50 no-print print:hidden">
           <div className="flex items-center gap-2">
             <FileCheck className="w-5 h-5 text-primary" />
             <span className="font-bold text-slate-800 text-sm">

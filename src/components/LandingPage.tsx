@@ -208,7 +208,7 @@ export default function LandingPage({ onEnterApp, onLoginClick }: LandingPagePro
         </div>
 
         <section className="relative z-10 py-16 sm:py-24 px-4 sm:px-8 max-w-6xl mx-auto text-center flex flex-col items-center">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#EAF5FD] text-[#14689F] text-[13px] font-semibold border border-[#D4EBFA] mb-6">
+          <div className="inline-flex items-center gap-2 text-[#14689F] text-[13px] font-semibold mb-4">
             <ShieldCheck size={15} className="text-[#1F86CC]" />
             <span>GST Billing, Stock & Double-Entry Accounting for Indian Businesses</span>
           </div>
@@ -337,8 +337,8 @@ export default function LandingPage({ onEnterApp, onLoginClick }: LandingPagePro
       <section id="compliance" className="py-20 px-4 sm:px-8 max-w-6xl mx-auto">
         <div className="bg-[#FFFBF3] rounded-2xl border border-[#E8DFCF] p-8 sm:p-12 flex flex-col lg:flex-row items-center justify-between gap-10">
           <div className="max-w-xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#E6F6EE] text-[#1E8E5A] text-[12px] font-semibold border border-[#1E8E5A]/20 mb-4">
-              <span>Statutory Compliance Assured</span>
+            <div className="text-[#1E8E5A] text-[12px] font-bold uppercase tracking-wider mb-3">
+              Statutory Compliance
             </div>
             <h2 className="text-2xl sm:text-3xl font-bold text-[#12263A]">
               Designed Specifically for Indian Tax Regulations

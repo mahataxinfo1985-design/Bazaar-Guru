@@ -396,7 +396,7 @@ export default function SyncBackupHub({
           }`}
         >
           <Database size={14} />
-          <span>Backup & Restore (v3.0)</span>
+          <span>Backup & Restore</span>
         </button>
 
         <button
@@ -718,7 +718,7 @@ export default function SyncBackupHub({
           {/* Section A: Export */}
           <div className="p-4 rounded-xl border border-[#E8DFCF] bg-[#FFFBF3] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-bold text-[#12263A]">Export Verified Business Backup (v3.0)</h2>
+              <h2 className="text-sm font-bold text-[#12263A]">Export Business Backup Archive</h2>
               <p className="text-xs text-[#3E5368] mt-0.5 max-w-xl">
                 Generates a cryptographically sealed <code className="text-[#1F86CC] font-bold">.invbak</code> archive containing all 18 business datasets, journals, inventory layers, batches, banking records, and a SHA-256 integrity checksum.
               </p>

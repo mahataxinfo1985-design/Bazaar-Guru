@@ -13,6 +13,7 @@ import { formatCurrency } from '../../utils/decimal';
 import AccountModal from '../../components/modals/AccountModal';
 import JournalVoucherModal from '../../components/modals/JournalVoucherModal';
 import AccountLedgerModal from '../../components/modals/AccountLedgerModal';
+import LucidTabBar from '../../components/shared/LucidTabBar';
 
 interface AccountingViewProps {
   accounts: Account[];
@@ -101,14 +102,9 @@ export default function AccountingView({
       {/* Header with Quick Actions */}
       <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3">
         <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-xl font-bold tracking-tight text-[#12263A]">
-              Double-Entry Accounting & General Ledger
-            </h2>
-            <span className="px-2 py-0.5 rounded-sm text-[10px] font-semibold bg-[#EAF5FD] text-[#1F86CC] border border-[#3BA0E6]/30">
-              Verified Engine
-            </span>
-          </div>
+          <h2 className="text-xl font-bold tracking-tight text-[#12263A]">
+            Double-Entry Accounting & General Ledger
+          </h2>
           <p className="text-xs text-[#3E5368] mt-0.5">
             Real-time multi-business Chart of Accounts, balanced journal vouchers, and audit-grade ledgers.
           </p>
@@ -199,28 +195,16 @@ export default function AccountingView({
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto border-b border-[#E8DFCF] pb-2 text-xs font-semibold scrollbar-none">
-        {[
+      <LucidTabBar
+        layoutId="accounting-tabs"
+        activeTab={activeTab}
+        onChange={(id) => setActiveTab(id as any)}
+        tabs={[
           { id: 'coa', label: `Chart of Accounts (${accounts.length})` },
           { id: 'journals', label: `Journal Entries (${journalEntries.length})` },
           { id: 'cashbank', label: `Cash & Bank Registers (${paymentVouchers.length})` },
-        ].map(tab => {
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`px-3.5 py-2 rounded-lg whitespace-nowrap transition-all cursor-pointer ${
-                isActive
-                  ? 'bg-[#EAF5FD] text-[#1F86CC] border border-[#3BA0E6]/30 shadow-2xs font-semibold'
-                  : 'text-[#3E5368] hover:bg-[#FFFBF3] hover:text-[#12263A]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+        ]}
+      />
 
       {/* ======================================================== */}
       {/* TAB 1: CHART OF ACCOUNTS */}

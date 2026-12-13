@@ -66,6 +66,7 @@ import { deleteCloudWorkspaceSnapshot } from '../../lib/db';
 import { ROLE_PERMISSIONS } from '../../services/auth/rbacService';
 import { BusinessAuditEvent } from '../../types/workspace';
 import { generateUpiQrDataUrl } from '../../utils/upiQr';
+import LucidTabBar from '../../components/shared/LucidTabBar';
 
 interface SettingsViewProps {
   businessProfile: BusinessProfile;
@@ -520,12 +521,7 @@ export default function SettingsView({
       {/* 1. Header Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-white p-4 rounded-xl border border-[#E8DFCF] shadow-2xs">
         <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-xl font-bold tracking-tight text-[#12263A]">Settings Centre</h2>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#EAF5FD] text-[#1F86CC] border border-[#1F86CC]/20">
-              Bazaar-Guru v3.2
-            </span>
-          </div>
+          <h2 className="text-xl font-bold tracking-tight text-[#12263A]">Settings Centre</h2>
           <p className="text-xs text-[#3E5368] mt-0.5">
             Configure enterprise identity, GST rules, numbering series, invoice layouts, and data governance.
           </p>
@@ -561,27 +557,12 @@ export default function SettingsView({
       )}
 
       {/* 2. Secondary Horizontal Navigation Bar */}
-      <div className="border-b border-[#E8DFCF] bg-white rounded-xl shadow-2xs p-1.5 overflow-x-auto no-scrollbar">
-        <nav className="flex space-x-1 min-w-max" aria-label="Settings Tabs">
-          {navTabs.map((tab) => {
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                  isActive
-                    ? 'bg-[#EAF5FD] text-[#1F86CC] border border-[#3BA0E6]/30 shadow-2xs'
-                    : 'text-[#3E5368] hover:text-[#12263A] hover:bg-[#FFFBF3]'
-                }`}
-              >
-                {tab.icon}
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-      </div>
+      <LucidTabBar
+        layoutId="settings-tabs"
+        tabs={navTabs}
+        activeTab={activeTab}
+        onChange={(id) => setActiveTab(id as SettingsTab)}
+      />
 
       {/* 3. Tab Contents */}
       <div className="bg-white rounded-xl border border-[#E8DFCF] p-5 shadow-2xs">
@@ -2082,9 +2063,7 @@ export default function SettingsView({
                         </span>
                       </td>
                       <td className="p-2.5">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-[#E6F6EE] text-[#1E8E5A]">
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#1E8E5A]" /> Active
-                        </span>
+                        <span className="text-[11px] font-semibold text-[#1E8E5A]">Active</span>
                       </td>
                       <td className="p-2.5 text-right">
                         {member.role !== 'owner' && (
@@ -2271,15 +2250,9 @@ export default function SettingsView({
                 <span className="flex items-center gap-2">
                   <Shield size={16} className="text-[#1F86CC]" /> I1. Account Security & Session
                 </span>
-                {userEmail ? (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#E6F6EE] text-[#1E8E5A]">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#1E8E5A]" /> Cloud Synchronized
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-[#EEF2F6] text-[#3E5368]">
-                    Local Offline Mode
-                  </span>
-                )}
+                <span className={`text-[11px] font-semibold ${userEmail ? 'text-[#1E8E5A]' : 'text-[#3E5368]'}`}>
+                  {userEmail ? 'Cloud Synchronized' : 'Local Session'}
+                </span>
               </h3>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-3 text-xs">
@@ -2402,8 +2375,8 @@ export default function SettingsView({
                   onChange={(e) => setExportFormat(e.target.value as 'invbak' | 'json')}
                   className="h-9 rounded-lg border border-[#E8DFCF] bg-[#FFFBF3] px-3 text-xs font-semibold text-[#12263A]"
                 >
-                  <option value="invbak">Bazaar-Guru Archive (.invbak · v3.0 SHA-256)</option>
-                  <option value="json">Structured JSON Backup (.json · v3.0)</option>
+                  <option value="invbak">Bazaar-Guru Backup Archive (.invbak)</option>
+                  <option value="json">Structured JSON Backup (.json)</option>
                 </select>
 
                 <button

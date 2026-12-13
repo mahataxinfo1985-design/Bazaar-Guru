@@ -49,10 +49,21 @@ export default function AccountLedgerModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 md:p-6 bg-black/60 backdrop-blur-xs">
-      <div className="w-full max-w-5xl rounded-xl bg-white shadow-2xl overflow-hidden flex flex-col max-h-[95vh] border border-slate-100">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 md:p-6 bg-black/60 backdrop-blur-xs print-modal-backdrop">
+      <div className="w-full max-w-5xl rounded-xl bg-white shadow-2xl overflow-hidden flex flex-col max-h-[95vh] border border-slate-100 print-modal-card">
+        {/* Print-only Title */}
+        <div className="hidden print:block border-b-2 border-slate-800 pb-3 mb-4">
+          <h1 className="text-lg font-bold text-slate-900">
+            [{account.code}] {account.name} — Account Ledger
+          </h1>
+          <p className="text-xs text-slate-600">
+            Category: {account.type.toUpperCase()} ({account.subtype})
+            {startDate || endDate ? ` • Period: ${startDate || 'Start'} to ${endDate || 'Present'}` : ''}
+          </p>
+        </div>
+
         {/* Header */}
-        <div className="flex h-16 items-center justify-between border-b border-slate-200 bg-white px-6 shrink-0">
+        <div className="flex h-16 items-center justify-between border-b border-slate-200 bg-white px-6 shrink-0 no-print">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-50 text-blue-700 font-bold border border-blue-200">
               <BookOpen size={18} />
@@ -92,7 +103,7 @@ export default function AccountLedgerModal({
         {/* Filters & Balance Strip */}
         <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4 shrink-0">
           {/* Date range filters */}
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex items-center gap-2 text-xs no-print">
             <span className="text-slate-500 font-bold uppercase text-[10px]">Filter Period:</span>
             <input
               type="date"

@@ -1,3 +1,4 @@
+import * as XLSX from 'xlsx';
 import { Invoice, Party } from '../types';
 
 /**
@@ -46,6 +47,7 @@ export function downloadCSV(csvContent: string, filename: string): void {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /**
@@ -72,6 +74,7 @@ export function exportInvoiceJSON(invoice: Invoice, party: Party | null): void {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /**
@@ -97,6 +100,7 @@ export function exportBulkInvoicesJSON(invoicesList: Invoice[], parties: Party[]
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /**
@@ -122,8 +126,25 @@ export function exportInvoicesCSV(invoices: Invoice[], filenamePrefix: string = 
 }
 
 /**
- * Exports invoices as Excel-compatible CSV.
+ * Exports invoices as an authentic Excel (.xlsx) workbook using SheetJS.
  */
 export function exportInvoicesExcel(invoices: Invoice[], filenamePrefix: string = 'Invoices'): void {
-  exportInvoicesCSV(invoices, filenamePrefix);
+  const rows = invoices.map(inv => ({
+    'Invoice Number': inv.invoiceNumber,
+    'Date': inv.date,
+    'Type': inv.type,
+    'Status': inv.status,
+    'Payment Status': inv.paymentStatus,
+    'Grand Total': inv.grandTotal,
+    'Amount Received': inv.amountReceived,
+    'Balance Due': inv.balanceDue,
+    'Taxable Amount': inv.taxableAmount,
+    'CGST': inv.cgst,
+    'SGST': inv.sgst,
+    'IGST': inv.igst,
+  }));
+  const ws = XLSX.utils.json_to_sheet(rows);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Register');
+  XLSX.writeFile(wb, `${filenamePrefix}_${new Date().toISOString().split('T')[0]}.xlsx`);
 }

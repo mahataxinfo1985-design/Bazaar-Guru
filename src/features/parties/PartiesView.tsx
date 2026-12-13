@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { Plus, Users, BookOpen, IndianRupee, Search, Filter } from 'lucide-react';
 import { Party, PartyType } from '../../types';
+import LucidTabBar from '../../components/shared/LucidTabBar';
 
 interface PartiesViewProps {
   parties: Party[];
@@ -42,28 +43,15 @@ export default function PartiesView({
   return (
     <div className="space-y-5 animate-in fade-in duration-200">
       {/* Type Toggle Tabs */}
-      <div className="flex items-center gap-2 border-b border-[#E8DFCF] pb-2">
-        <button
-          onClick={() => setActiveType('customer')}
-          className={`px-4 py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
-            activeType === 'customer'
-              ? 'bg-[#EAF5FD] text-[#1F86CC] border border-[#3BA0E6]/30 shadow-2xs'
-              : 'text-[#3E5368] hover:bg-[#FFFBF3] hover:text-[#12263A]'
-          }`}
-        >
-          Customers Database
-        </button>
-        <button
-          onClick={() => setActiveType('supplier')}
-          className={`px-4 py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
-            activeType === 'supplier'
-              ? 'bg-[#EAF5FD] text-[#1F86CC] border border-[#3BA0E6]/30 shadow-2xs'
-              : 'text-[#3E5368] hover:bg-[#FFFBF3] hover:text-[#12263A]'
-          }`}
-        >
-          Suppliers Database
-        </button>
-      </div>
+      <LucidTabBar
+        layoutId="parties-tabs"
+        activeTab={activeType}
+        onChange={(id) => setActiveType(id as PartyType)}
+        tabs={[
+          { id: 'customer', label: 'Customers Database' },
+          { id: 'supplier', label: 'Suppliers Database' },
+        ]}
+      />
 
       {/* Header, Search & Add Button */}
       <div className="flex flex-col md:flex-row justify-between md:items-center gap-3">
