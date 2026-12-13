@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 import { createHsnRouter } from './server/routes/hsnRoutes';
 import { createEntityRouter } from './server/routes/entityRoutes';
 import { createBackupRouter } from './server/routes/backupRoutes';
+import { createWorkspaceRouter } from './server/routes/workspaceRoutes';
 import { TokenVerifier } from './server/auth/authMiddleware';
 import { HsnRepository } from './server/hsn/hsnRepository';
 
@@ -49,6 +50,9 @@ export function createApp(options?: {
       environment: process.env.NODE_ENV || 'development',
     });
   });
+
+  // Authenticated Cloud Workspace Snapshot persistence (Supabase Storage backed)
+  app.use('/api/workspace', express.json({ limit: '50mb' }), createWorkspaceRouter({ tokenVerifier: options?.tokenVerifier }));
 
   // Authoritative HSN Master Validation & Dataset Routes
   app.use('/api/hsn', createHsnRouter({ repo: options?.hsnRepo, tokenVerifier: options?.tokenVerifier }));

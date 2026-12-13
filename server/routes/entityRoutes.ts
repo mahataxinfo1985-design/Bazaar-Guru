@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { HsnRepository, getHsnRepository } from '../hsn/hsnRepository';
 import { createAuthMiddleware, AuthenticatedRequest, TokenVerifier } from '../auth/authMiddleware';
 import { bulkImportProductsFromCSV } from '../../src/services/catalog/productCatalogService';
-import { getSupabaseAdmin } from '../../src/lib/supabase';
+import { getSupabaseAdmin } from '../lib/supabaseAdmin';
 
 /**
  * Server-side write validation & persistence endpoints.

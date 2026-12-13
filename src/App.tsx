@@ -24,6 +24,7 @@ import {
   fetchProfile, fetchParties, fetchItems, fetchInvoices, 
   fetchExpenses, fetchAccounts, fetchJournalEntries, fetchPaymentVouchers,
   fetchBankAccounts, fetchWarehouses, clearBusinessIdCache,
+  fetchCloudWorkspaceSnapshot, saveCloudWorkspaceSnapshot,
   upsertInvoice, upsertParty, upsertItem, upsertExpense, 
   insertPaymentVoucher, softDeleteInvoice, deleteParty, deleteItem, deleteExpense,
   upsertProfile
@@ -317,7 +318,9 @@ export default function App() {
     }
   }, []);
 
-  // Cloud-First: Authoritative Data Loading from Supabase
+  // Cloud-First: Authoritative Data Loading from Supabase (Relational + Cloud Snapshot fallback)
+  const cloudHydratedRef = useRef(false);
+
   const loadCloudBusinessData = async (userId: string, authUser?: any) => {
     try {
       const [
@@ -331,6 +334,7 @@ export default function App() {
         cloudVouchers,
         cloudBanks,
         cloudWarehouses,
+        cloudSnapshot,
       ] = await Promise.all([
         fetchProfile(userId).catch(() => null),
         fetchParties().catch(() => []),
@@ -342,11 +346,34 @@ export default function App() {
         fetchPaymentVouchers().catch(() => []),
         fetchBankAccounts().catch(() => []),
         fetchWarehouses().catch(() => []),
+        fetchCloudWorkspaceSnapshot().catch(() => null),
       ]);
 
+      const hasRelationalData =
+        Boolean(cloudProfile?.name) ||
+        (cloudParties && cloudParties.length > 0) ||
+        (cloudItems && cloudItems.length > 0) ||
+        (cloudInvoices && cloudInvoices.length > 0) ||
+        (cloudExpenses && cloudExpenses.length > 0);
+
+      const useSnapshot = !hasRelationalData && Boolean(cloudSnapshot);
+      const effectiveParties = useSnapshot ? (cloudSnapshot.parties || []) : (cloudParties || []);
+      const effectiveItems = useSnapshot ? (cloudSnapshot.items || []) : (cloudItems || []);
+      const effectiveInvoices = useSnapshot ? (cloudSnapshot.invoices || []) : (cloudInvoices || []);
+      const effectiveExpenses = useSnapshot ? (cloudSnapshot.expenses || []) : (cloudExpenses || []);
+      const effectiveVouchers = useSnapshot ? (cloudSnapshot.paymentVouchers || []) : (cloudVouchers || []);
+      const effectiveJournals = useSnapshot ? (cloudSnapshot.journalEntries || []) : (cloudJournals || []);
+      const effectiveBanks = useSnapshot ? (cloudSnapshot.bankAccounts || []) : (cloudBanks || []);
+      const effectiveWarehouses = useSnapshot ? (cloudSnapshot.warehouses || []) : (cloudWarehouses || []);
+      const effectiveAccounts = useSnapshot
+        ? (cloudSnapshot.accounts || [])
+        : (cloudAccounts || []);
+      const effectiveStockMovements = useSnapshot ? (cloudSnapshot.stockMovements || []) : [];
+
       let activeProfile: BusinessProfile;
-      if (cloudProfile && cloudProfile.name) {
-        activeProfile = cloudProfile;
+      const sourceProfile = useSnapshot ? cloudSnapshot.profile : cloudProfile;
+      if (sourceProfile && sourceProfile.name) {
+        activeProfile = sourceProfile;
       } else {
         const activeUser = authUser || user || session?.user;
         const userEmail = activeUser?.email || '';
@@ -367,18 +394,21 @@ export default function App() {
         };
       }
       setProfile(activeProfile);
-      setParties(cloudParties || []);
-      setItems(cloudItems || []);
-      setInvoices(cloudInvoices || []);
-      setExpenses(cloudExpenses || []);
-      setPaymentVouchers(cloudVouchers || []);
-      setJournalEntries(cloudJournals || []);
-      setBankAccounts(cloudBanks || []);
-      if (cloudWarehouses && cloudWarehouses.length > 0) {
-        setWarehouses(cloudWarehouses);
+      setParties(effectiveParties);
+      setItems(effectiveItems);
+      setInvoices(effectiveInvoices);
+      setExpenses(effectiveExpenses);
+      setPaymentVouchers(effectiveVouchers);
+      setJournalEntries(effectiveJournals);
+      setBankAccounts(effectiveBanks);
+      if (effectiveStockMovements.length > 0) {
+        setStockMovements(effectiveStockMovements);
       }
-      if (cloudAccounts && cloudAccounts.length > 0) {
-        setAccounts(cloudAccounts);
+      if (effectiveWarehouses.length > 0) {
+        setWarehouses(effectiveWarehouses);
+      }
+      if (effectiveAccounts.length > 0) {
+        setAccounts(effectiveAccounts);
       }
 
       // Synchronize local IDB cache cleanly in parallel batches
@@ -397,13 +427,15 @@ export default function App() {
           };
 
           await Promise.all([
-            syncStore('parties', cloudParties || []),
-            syncStore('items', cloudItems || []),
-            syncStore('invoices', cloudInvoices || []),
-            syncStore('expenses', cloudExpenses || []),
-            syncStore('bank_accounts', cloudBanks || []),
-            ...(cloudAccounts && cloudAccounts.length > 0 ? [syncStore('accounts', cloudAccounts)] : []),
-            ...(cloudWarehouses && cloudWarehouses.length > 0 ? [syncStore('warehouses', cloudWarehouses)] : []),
+            syncStore('parties', effectiveParties),
+            syncStore('items', effectiveItems),
+            syncStore('invoices', effectiveInvoices),
+            syncStore('expenses', effectiveExpenses),
+            syncStore('bank_accounts', effectiveBanks),
+            syncStore('payment_vouchers', effectiveVouchers),
+            syncStore('journal_entries', effectiveJournals),
+            ...(effectiveAccounts.length > 0 ? [syncStore('accounts', effectiveAccounts)] : []),
+            ...(effectiveWarehouses.length > 0 ? [syncStore('warehouses', effectiveWarehouses)] : []),
           ]);
 
           await db.clear('notifications').catch(() => {});
@@ -411,6 +443,7 @@ export default function App() {
           console.warn('Could not synchronize IDB cache', dbErr);
         }
       }
+      cloudHydratedRef.current = true;
       window.dispatchEvent(new CustomEvent('bg-data-updated'));
     } catch (err) {
       console.error('Error loading authoritative cloud data:', err);
@@ -489,6 +522,7 @@ export default function App() {
         setIsAuthModalOpen(false);
       } else if (event === 'SIGNED_OUT') {
         currentUserIdRef.current = null;
+        cloudHydratedRef.current = false;
         clearBusinessIdCache();
         setUser(null);
         setSession(null);
@@ -529,6 +563,28 @@ export default function App() {
       subscription.unsubscribe();
     };
   }, []);
+
+  // Debounced cloud snapshot persistence after initial hydration so normal edits also survive reloads
+  useEffect(() => {
+    if (!user?.id || !cloudHydratedRef.current) return;
+    const timer = setTimeout(() => {
+      saveCloudWorkspaceSnapshot({
+        profile,
+        parties,
+        items,
+        warehouses,
+        invoices,
+        expenses,
+        accounts,
+        journalEntries,
+        paymentVouchers,
+        bankAccounts,
+        cashAccounts,
+        stockMovements,
+      }).catch(() => {});
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [user?.id, profile, parties, items, warehouses, invoices, expenses, accounts, journalEntries, paymentVouchers, bankAccounts, cashAccounts, stockMovements]);
 
   // Sync active view into session storage to preserve state across tab switches
   useEffect(() => {

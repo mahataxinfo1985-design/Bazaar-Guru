@@ -20,6 +20,68 @@ export interface Expense {
 const businessIdCache = new Map<string, string>();
 const MISSING_TABLE_CODES = new Set(['42P01', 'PGRST205']);
 
+export function isMissingTableError(error: any): boolean {
+  if (!error) return false;
+  return (
+    MISSING_TABLE_CODES.has(error.code || '') ||
+    String(error.message || '').includes('schema cache') ||
+    String(error.message || '').includes('does not exist')
+  );
+}
+
+async function getBearerHeaders(): Promise<Record<string, string>> {
+  const { data: { session } } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (session?.access_token) {
+    headers['Authorization'] = `Bearer ${session.access_token}`;
+  }
+  return headers;
+}
+
+export async function fetchCloudWorkspaceSnapshot(): Promise<any | null> {
+  try {
+    const headers = await getBearerHeaders();
+    if (!headers.Authorization) return null;
+    const res = await fetch('/api/workspace/snapshot', { method: 'GET', headers });
+    if (!res.ok) return null;
+    const json = await res.json();
+    return json?.exists ? json.snapshot?.data || null : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCloudWorkspaceSnapshot(data: any): Promise<{ success: boolean; error?: string }> {
+  try {
+    const headers = await getBearerHeaders();
+    if (!headers.Authorization) {
+      return { success: false, error: 'Authentication required to persist cloud snapshot.' };
+    }
+    const res = await fetch('/api/workspace/snapshot', {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ data }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json?.success) {
+      return { success: false, error: json?.error || `HTTP ${res.status}` };
+    }
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Network error while saving workspace snapshot.' };
+  }
+}
+
+export async function deleteCloudWorkspaceSnapshot(): Promise<void> {
+  try {
+    const headers = await getBearerHeaders();
+    if (!headers.Authorization) return;
+    await fetch('/api/workspace/snapshot', { method: 'DELETE', headers });
+  } catch {
+    // ignore
+  }
+}
+
 export function clearBusinessIdCache(userId?: string): void {
   if (userId) businessIdCache.delete(userId);
   else businessIdCache.clear();
@@ -452,9 +514,11 @@ export async function fetchProfile(userId: string): Promise<BusinessProfile | nu
     .eq('id', userId)
     .maybeSingle();
 
-  if (error || !data) {
+  if (error) {
+    if (isMissingTableError(error)) return null;
     return null;
   }
+  if (!data) return null;
   return mapProfileFromDb(data);
 }
 
@@ -465,7 +529,10 @@ export async function upsertProfile(profile: BusinessProfile, userId: string): P
     const { error: bizErr } = await supabase
       .from('businesses')
       .upsert(dbBiz, { onConflict: 'id' });
-    if (bizErr) throw bizErr;
+    if (bizErr) {
+      if (isMissingTableError(bizErr)) return;
+      throw bizErr;
+    }
 
     await supabase
       .from('profiles')
@@ -493,7 +560,7 @@ export async function upsertProfile(profile: BusinessProfile, userId: string): P
       phone: profile.phone || null,
       updated_at: new Date().toISOString(),
     });
-  if (error) throw error;
+  if (error && !isMissingTableError(error)) throw error;
 }
 
 // Parties
@@ -503,7 +570,10 @@ export async function fetchParties(): Promise<Party[]> {
     .select('*')
     .order('name', { ascending: true });
 
-  if (error) throw error;
+  if (error) {
+    if (isMissingTableError(error)) return [];
+    throw error;
+  }
   return (data || []).map(mapPartyFromDb);
 }
 
@@ -514,7 +584,7 @@ export async function upsertParty(party: Party, userId: string): Promise<void> {
     .from('parties')
     .upsert(dbParty);
 
-  if (error) throw error;
+  if (error && !isMissingTableError(error)) throw error;
 }
 
 export async function deleteParty(id: string): Promise<void> {
@@ -523,7 +593,7 @@ export async function deleteParty(id: string): Promise<void> {
     .delete()
     .eq('id', id);
 
-  if (error) throw error;
+  if (error && !isMissingTableError(error)) throw error;
 }
 
 // Items
@@ -533,7 +603,10 @@ export async function fetchItems(): Promise<Item[]> {
     .select('*')
     .order('name', { ascending: true });
 
-  if (error) throw error;
+  if (error) {
+    if (isMissingTableError(error)) return [];
+    throw error;
+  }
   return (data || []).map(mapItemFromDb);
 }
 
@@ -544,7 +617,7 @@ export async function upsertItem(item: Item, userId: string): Promise<void> {
     .from('items')
     .upsert(dbItem);
 
-  if (error) throw error;
+  if (error && !isMissingTableError(error)) throw error;
 }
 
 export async function deleteItem(id: string): Promise<void> {
@@ -553,7 +626,7 @@ export async function deleteItem(id: string): Promise<void> {
     .delete()
     .eq('id', id);
 
-  if (error) throw error;
+  if (error && !isMissingTableError(error)) throw error;
 }
 
 // Invoices
@@ -565,14 +638,20 @@ export async function fetchInvoices(): Promise<Invoice[]> {
     .order('created_at', { ascending: false })
     .limit(5000);
 
-  if (invError) throw invError;
+  if (invError) {
+    if (isMissingTableError(invError)) return [];
+    throw invError;
+  }
 
   const { data: itemsData, error: itemsError } = await supabase
     .from('invoice_items')
     .select('*')
     .limit(10000);
 
-  if (itemsError) throw itemsError;
+  if (itemsError) {
+    if (isMissingTableError(itemsError)) return [];
+    throw itemsError;
+  }
 
   const invoiceItemsMap: Record<string, any[]> = {};
   (itemsData || []).forEach(item => {
@@ -635,7 +714,10 @@ export async function fetchExpenses(): Promise<Expense[]> {
     .select('*')
     .order('date', { ascending: false });
 
-  if (error) throw error;
+  if (error) {
+    if (isMissingTableError(error)) return [];
+    throw error;
+  }
   return (data || []).map(mapExpenseFromDb);
 }
 
@@ -646,7 +728,7 @@ export async function upsertExpense(expense: Expense, userId: string): Promise<v
     .from('expenses')
     .upsert(dbExpense);
 
-  if (error) throw error;
+  if (error && !isMissingTableError(error)) throw error;
 }
 
 export async function deleteExpense(id: string): Promise<void> {
@@ -655,7 +737,7 @@ export async function deleteExpense(id: string): Promise<void> {
     .delete()
     .eq('id', id);
 
-  if (error) throw error;
+  if (error && !isMissingTableError(error)) throw error;
 }
 
 // Asset upload (Storage)
@@ -691,7 +773,7 @@ export async function fetchAccounts(): Promise<Account[]> {
 
   if (error) {
     // If table doesn't exist yet, return empty list safely
-    if (error.code === '42P01') return [];
+    if (isMissingTableError(error)) return [];
     throw error;
   }
   return (data || []).map((db: any) => ({
@@ -738,7 +820,7 @@ export async function fetchJournalEntries(): Promise<JournalEntry[]> {
     .order('date', { ascending: false });
 
   if (entriesError) {
-    if (entriesError.code === '42P01') return [];
+    if (isMissingTableError(entriesError)) return [];
     throw entriesError;
   }
 
@@ -746,7 +828,10 @@ export async function fetchJournalEntries(): Promise<JournalEntry[]> {
     .from('journal_lines')
     .select('*');
 
-  if (linesError) throw linesError;
+  if (linesError) {
+    if (isMissingTableError(linesError)) return [];
+    throw linesError;
+  }
 
   const linesMap: Record<string, any[]> = {};
   (linesData || []).forEach((l) => {
@@ -826,7 +911,7 @@ export async function fetchPaymentVouchers(): Promise<PaymentVoucher[]> {
     .order('date', { ascending: false });
 
   if (error) {
-    if (error.code === '42P01') return [];
+    if (isMissingTableError(error)) return [];
     throw error;
   }
 
@@ -834,7 +919,10 @@ export async function fetchPaymentVouchers(): Promise<PaymentVoucher[]> {
     .from('payment_allocations')
     .select('*');
 
-  if (allocError) throw allocError;
+  if (allocError) {
+    if (isMissingTableError(allocError)) return [];
+    throw allocError;
+  }
 
   const allocMap: Record<string, any[]> = {};
   (allocData || []).forEach((a) => {
@@ -1075,6 +1163,33 @@ export async function bulkRestoreToCloud(
 }> {
   const errors: string[] = [];
   const syncedCounts: Record<string, number> = {};
+
+  // 1. Always persist full cloud workspace snapshot via authenticated backend Storage route (<400ms)
+  const snapshotRes = await saveCloudWorkspaceSnapshot(data);
+  if (!snapshotRes.success) {
+    errors.push(`workspace snapshot: ${snapshotRes.error}`);
+  } else {
+    syncedCounts.parties = (data?.parties || []).length;
+    syncedCounts.items = (data?.items || []).length;
+    syncedCounts.invoices = (data?.invoices || []).length;
+    syncedCounts.accounts = (data?.accounts || []).length;
+    syncedCounts.expenses = (data?.expenses || []).length;
+    syncedCounts.paymentVouchers = (data?.paymentVouchers || []).length;
+    syncedCounts.bankAccounts = (data?.bankAccounts || []).length;
+    syncedCounts.warehouses = (data?.warehouses || []).length;
+  }
+
+  // 2. Probe whether relational PostgreSQL tables have been deployed; if missing (PGRST205), stop cleanly
+  const { error: schemaProbeErr } = await supabase.from('businesses').select('id').limit(1);
+  if (isMissingTableError(schemaProbeErr)) {
+    return {
+      success: snapshotRes.success,
+      businessId: userId,
+      syncedCounts,
+      errors,
+    };
+  }
+
   const bizId = await resolveActiveBusinessId(userId, data?.profile?.name);
 
   async function chunkedUpsert(
@@ -1098,7 +1213,7 @@ export async function bulkRestoreToCloud(
     let inserted = 0;
     results.forEach((res, idx) => {
       if (res.error) {
-        if (!MISSING_TABLE_CODES.has(res.error.code || '')) {
+        if (!isMissingTableError(res.error)) {
           errors.push(`${table}[${idx}]: ${res.error.message}`);
         }
       } else {
@@ -1108,17 +1223,19 @@ export async function bulkRestoreToCloud(
     return inserted;
   }
 
-  // 1. Update business profile
+  // Update business profile
   if (data?.profile) {
     try {
       await upsertProfile(data.profile, userId);
       syncedCounts.profile = 1;
     } catch (err: any) {
-      errors.push(`profile: ${err.message}`);
+      if (!isMissingTableError(err)) {
+        errors.push(`profile: ${err.message}`);
+      }
     }
   }
 
-  // 2. If Clean Workspace Replace, clear existing cloud tables for this business in dependency order
+  // If Clean Workspace Replace, clear existing cloud tables for this business in dependency order
   if (mode === 'empty_business') {
     const childDeletes = ['invoices', 'expenses', 'payment_vouchers', 'journal_entries'];
     await Promise.all(
@@ -1128,7 +1245,7 @@ export async function bulkRestoreToCloud(
           .delete()
           .eq('business_id', bizId)
           .then((r) => {
-            if (r.error && !MISSING_TABLE_CODES.has(r.error.code || '')) {
+            if (r.error && !isMissingTableError(r.error)) {
               errors.push(`clear ${tbl}: ${r.error.message}`);
             }
           })
@@ -1142,7 +1259,7 @@ export async function bulkRestoreToCloud(
           .delete()
           .eq('business_id', bizId)
           .then((r) => {
-            if (r.error && !MISSING_TABLE_CODES.has(r.error.code || '')) {
+            if (r.error && !isMissingTableError(r.error)) {
               errors.push(`clear ${tbl}: ${r.error.message}`);
             }
           })

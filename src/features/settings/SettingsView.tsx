@@ -62,6 +62,7 @@ import {
 } from '../../services/backup/BackupTypes';
 import { idbClear, idbGetAll } from '../../services/storage/idb';
 import { supabase } from '../../lib/supabase';
+import { deleteCloudWorkspaceSnapshot } from '../../lib/db';
 import { ROLE_PERMISSIONS } from '../../services/auth/rbacService';
 import { BusinessAuditEvent } from '../../types/workspace';
 
@@ -359,6 +360,7 @@ export default function SettingsView({
       for (const st of stores) {
         await idbClear(st as any).catch(() => {});
       }
+      await deleteCloudWorkspaceSnapshot().catch(() => {});
       localStorage.removeItem('invoice_pro_profile');
       localStorage.removeItem('invoice_pro_parties');
       localStorage.removeItem('invoice_pro_items');
