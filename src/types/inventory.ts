@@ -31,6 +31,8 @@ export interface Product {
   minSellingPrice?: number;
   taxInclusive?: boolean;
   hsnCode: string;
+  sacCode?: string;
+  classificationDescription?: string | null;
   gstRate: number;
   cess?: number;
   openingStock: number;

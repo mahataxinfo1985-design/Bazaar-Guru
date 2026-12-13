@@ -65,6 +65,7 @@ import { supabase } from '../../lib/supabase';
 import { deleteCloudWorkspaceSnapshot } from '../../lib/db';
 import { ROLE_PERMISSIONS } from '../../services/auth/rbacService';
 import { BusinessAuditEvent } from '../../types/workspace';
+import { generateUpiQrDataUrl } from '../../utils/upiQr';
 
 interface SettingsViewProps {
   businessProfile: BusinessProfile;
@@ -146,6 +147,8 @@ export default function SettingsView({
 
   // Authentication & session
   const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [upiQrPreviewUrl, setUpiQrPreviewUrl] = useState<string | null>(null);
+  const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [passwordChangeStatus, setPasswordChangeStatus] = useState<string | null>(null);
@@ -220,12 +223,35 @@ export default function SettingsView({
     }
   }, [activeTab]);
 
+  // Generate live UPI QR preview whenever UPI ID changes in A4
+  useEffect(() => {
+    let cancelled = false;
+    const pa = settings.primaryBank.upiId?.trim();
+    if (!pa) {
+      setUpiQrPreviewUrl(null);
+      return;
+    }
+    const pn = (settings.identity.tradeName || settings.identity.legalName || 'Merchant').trim();
+    const params = new URLSearchParams({ pa, pn, cu: 'INR' });
+    generateUpiQrDataUrl(`upi://pay?${params.toString()}`).then((url) => {
+      if (!cancelled) setUpiQrPreviewUrl(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.primaryBank.upiId, settings.identity.tradeName, settings.identity.legalName]);
+
   // Persist helper used both by Save Changes and immediate asset uploads/removals
   const persistSettingsImmediately = async (nextSettings: CompleteBusinessSettings, noticeText: string) => {
-    const updatedProfile = await saveCompleteSettings(nextSettings);
-    await onUpdateProfile(updatedProfile, nextSettings);
-    setSaveSuccessMessage(noticeText);
-    setTimeout(() => setSaveSuccessMessage(null), 4000);
+    setIsSavingSettings(true);
+    try {
+      const updatedProfile = await saveCompleteSettings(nextSettings);
+      await onUpdateProfile(updatedProfile, nextSettings);
+      setSaveSuccessMessage(noticeText);
+      setTimeout(() => setSaveSuccessMessage(null), 4000);
+    } finally {
+      setIsSavingSettings(false);
+    }
   };
 
   // Handle Save
@@ -992,20 +1018,65 @@ export default function SettingsView({
 
                 <div>
                   <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">UPI ID / VPA</label>
-                  <input
-                    type="text"
-                    value={settings.primaryBank.upiId || ''}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        primaryBank: { ...settings.primaryBank, upiId: e.target.value }
-                      })
-                    }
-                    placeholder="merchant@upi"
-                    className="w-full h-10 rounded-lg border border-[#E8DFCF] px-3 text-xs bg-[#FFFBF3] text-[#12263A] focus:bg-white focus:border-[#3BA0E6] focus:outline-hidden"
-                  />
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={settings.primaryBank.upiId || ''}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          primaryBank: { ...settings.primaryBank, upiId: e.target.value }
+                        })
+                      }
+                      placeholder="merchant@upi"
+                      className="flex-1 h-10 rounded-lg border border-[#E8DFCF] px-3 text-xs bg-[#FFFBF3] text-[#12263A] focus:bg-white focus:border-[#3BA0E6] focus:outline-hidden font-mono"
+                    />
+                    <button
+                      type="button"
+                      disabled={isSavingSettings}
+                      onClick={() =>
+                        persistSettingsImmediately(
+                          settings,
+                          'Bank details & UPI QR settings saved successfully!'
+                        )
+                      }
+                      className="px-4 h-10 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] disabled:opacity-50 text-xs font-semibold text-white shadow-2xs transition cursor-pointer flex items-center gap-1.5 shrink-0"
+                    >
+                      <Save size={13} />
+                      <span>{isSavingSettings ? 'Saving...' : 'Save'}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
+
+              {/* Embedded Live UPI Payment QR Card */}
+              {settings.primaryBank.upiId?.trim() && (
+                <div className="mt-4 p-3.5 rounded-xl border border-[#E8DFCF] bg-[#FFFBF3] flex flex-col sm:flex-row sm:items-center gap-4">
+                  <div className="flex items-center justify-center w-28 h-28 rounded-lg bg-white border border-[#E8DFCF] p-1.5 shrink-0">
+                    {upiQrPreviewUrl ? (
+                      <img
+                        src={upiQrPreviewUrl}
+                        alt="Business UPI Payment QR Code"
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <QrCode size={28} className="text-[#3E5368] animate-pulse" />
+                    )}
+                  </div>
+                  <div className="space-y-1 text-xs">
+                    <div className="flex items-center gap-1.5 font-bold text-[#12263A]">
+                      <QrCode size={15} className="text-[#1F86CC]" />
+                      <span>Embedded UPI Payment QR Code</span>
+                    </div>
+                    <p className="text-[11px] text-[#3E5368]">
+                      Active VPA: <span className="font-mono font-semibold text-[#12263A]">{settings.primaryBank.upiId.trim()}</span>
+                    </p>
+                    <p className="text-[11px] text-[#3E5368]">
+                      Automatically embedded in invoice previews and downloaded PDFs. Click <strong>Save</strong> to persist across reloads.
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -2588,6 +2659,22 @@ export default function SettingsView({
             </div>
           </div>
         )}
+
+        {/* Persistent Bottom Save Action Bar */}
+        <div className="mt-6 pt-4 border-t border-[#E8DFCF] flex items-center justify-between gap-3">
+          <span className="text-[11px] text-[#3E5368]">
+            Changes apply after clicking Save and persist to your cloud workspace.
+          </span>
+          <button
+            type="button"
+            disabled={isSavingSettings}
+            onClick={handleSaveAll}
+            className="flex items-center gap-1.5 px-5 py-2 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] disabled:opacity-50 text-xs font-semibold text-white shadow-2xs transition cursor-pointer"
+          >
+            <Save size={14} />
+            <span>{isSavingSettings ? 'Saving...' : 'Save Settings'}</span>
+          </button>
+        </div>
       </div>
 
       {/* ========================================================================= */}

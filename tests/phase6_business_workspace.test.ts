@@ -112,24 +112,11 @@ describe('Phase 6: Complete Business Workspace, Product Catalogue, Settings & Wo
       assert.strictEqual(totalCost, 2500 + 6000 + (3000 * 2) + 4500); // 19000
     });
 
-    it('should accurately lookup HSN and SAC registry entries and tax rates', () => {
-      const computerHsn = getHsnSacEntry('8471');
-      assert.ok(computerHsn);
-      assert.strictEqual(computerHsn.type, 'hsn');
-      assert.strictEqual(computerHsn.defaultGstRate, 18);
-
-      const consultingSac = getHsnSacEntry('9983');
-      assert.ok(consultingSac);
-      assert.strictEqual(consultingSac.type, 'sac');
-      assert.strictEqual(consultingSac.defaultGstRate, 18);
-
-      const goldHsn = getHsnSacEntry('7108');
-      assert.ok(goldHsn);
-      assert.strictEqual(goldHsn.defaultGstRate, 3); // 3% GST slab
-
-      const searchResults = searchHsnSacRegistry('transport');
-      assert.ok(searchResults.length > 0);
-      assert.ok(searchResults.some(r => r.code === '9965'));
+    it('should ensure no hardcoded HSN/SAC arrays remain in frontend catalog service', async () => {
+      assert.strictEqual(HSN_SAC_REGISTRY.length, 0);
+      assert.strictEqual(await getHsnSacEntry('8471'), undefined);
+      const searchResults = await searchHsnSacRegistry('transport');
+      assert.strictEqual(searchResults.length, 0);
     });
   });
 

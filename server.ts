@@ -3,6 +3,7 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import { createHsnRouter } from './server/routes/hsnRoutes';
+import { createSacRouter } from './server/routes/sacRoutes';
 import { createEntityRouter } from './server/routes/entityRoutes';
 import { createBackupRouter } from './server/routes/backupRoutes';
 import { createWorkspaceRouter } from './server/routes/workspaceRoutes';
@@ -54,10 +55,11 @@ export function createApp(options?: {
   // Authenticated Cloud Workspace Snapshot persistence (Supabase Storage backed)
   app.use('/api/workspace', express.json({ limit: '50mb' }), createWorkspaceRouter({ tokenVerifier: options?.tokenVerifier }));
 
-  // Authoritative HSN Master Validation & Dataset Routes
+  // Authoritative HSN & SAC Master Validation & Search Routes
   app.use('/api/hsn', createHsnRouter({ repo: options?.hsnRepo, tokenVerifier: options?.tokenVerifier }));
+  app.use('/api/sac', createSacRouter({ repo: options?.hsnRepo }));
 
-  // Server-side HSN-enforced Entity Write Routes (Products, Bulk Import, Invoices, Purchases)
+  // Server-side HSN/SAC-enforced Entity Write Routes (Products, Services, Bulk Import, Invoices, Purchases, Quotations, Returns)
   app.use('/api', createEntityRouter({ repo: options?.hsnRepo, tokenVerifier: options?.tokenVerifier }));
 
   return app;

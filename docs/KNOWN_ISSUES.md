@@ -8,18 +8,18 @@
 
 ### Issue 1: Remote Supabase Schema Migrations Pending Execution (`PGRST205`)
 - **Severity:** High (Deployment Blocker until applied)
-- **Observation:** Live PostgREST checks against the configured `SUPABASE_URL` return `PGRST205 ("Could not find the table 'public.profiles' in the schema cache")` on core business tables (`profiles`, `businesses`, `parties`, `items`, `products`, `invoices`, `accounts`, `bank_accounts`, `expenses`, `hsn_master`).
-- **Impact:** Cloud multi-device persistence will fail silently/fallback to client IndexedDB until `supabase/all_migrations.sql` and `supabase/migrations/20261213_hsn_master_and_vyb.sql` are executed in the live Supabase SQL Editor.
+- **Observation:** Live PostgREST checks against the configured `SUPABASE_URL` (`https://lftbzabnaxvnhbamyhot.supabase.co`) return `PGRST205` (`Could not find the table 'public.hsn_master' / 'public.businesses' in the schema cache`). `.env` contains Supabase REST/Service-Role keys but not a direct PostgreSQL `DATABASE_URL` or Supabase Management API token to run DDL statements from this environment.
+- **Impact & Remediation:**
+  1. Execute `supabase/all_migrations.sql` and `supabase/migrations/20261214_hsn_sac_master_tables.sql` in the Supabase SQL Editor.
+  2. Immediately run `npx tsx scripts/import_hsn_dataset.ts` to populate `public.hsn_master` (`21,935` rows) and `public.sac_master` (`681` rows) in Supabase and record checksum batch logs in `public.hsn_sac_import_batches`.
 
-### Issue 2: Full Official 8-Digit CBIC HSN CSV Not Bundled by Default
-- **Severity:** Medium
-- **Observation:** `server/hsn/hsnDataset.ts` ships `222` verified official WCO/CBIC records (all 98 chapters, Chapter 99 SAC, and curated core GST tariff headings). Arbitrary or unseeded 6/8-digit tariff items are rejected as expected by backend validation until imported.
-- **Remediation:** Obtain the official CBIC GST Tariff CSV/JSON export and load it via `npx tsx scripts/import_hsn_dataset.ts --file <cbic.csv>` or `POST /api/hsn/import`.
-
-### Issue 3: Live Proprietary Vyapar `.vyb` Export Verification Blocked
+### Issue 2: Live Proprietary Vyapar `.vyb` Export Verification Blocked
 - **Severity:** Low / Compatibility Disclosure
-- **Observation:** Generated `.vyb` archives use genuine SQLite (`user_version = 111`, `Html/` + `<name>.vyp`), pass `PRAGMA integrity_check = ok`, `PRAGMA foreign_key_check` (`0` errors), and round-trip cleanly into Bazaar-Guru's `.vyb` importer. Restoration inside an official desktop/mobile Vyapar app runtime has **not** been tested because no Vyapar executable exists in this environment.
-- **Status:** Explicitly labeled `best_effort_v111_compatible` in UI and API responses.
+- **Observation:** Generated `.vyb` archives use SQLite (`user_version = 111`, `Html/` + `<name>.vyp`), pass `PRAGMA integrity_check = ok`, `PRAGMA foreign_key_check` (`0` errors), and round-trip cleanly into Bazaar-Guru's `.vyb` importer. Testing inside an official Vyapar desktop/mobile app runtime is not available here.
+
+### Issue 3: HSN_SAC.xlsx Source Data Anomalies (21 Rows in `HSN_MSTR`)
+- **Severity:** Informational
+- **Observation:** Row `10762` (`52083110`) contains a broken Excel formula (`#NAME?`) stored cleanly as `NULL` description, `20` entries use `"-"` verbatim descriptions, and `2` codes (`2307 00`, `2514 00`) include internal whitespace. Statutory GST applicability and latest CBIC notifications should be verified independently.
 
 ---
 
@@ -27,12 +27,8 @@
 
 ### Issue 4: Client Bundle Size (> 500 kB Vite Chunk Warning)
 - **Severity:** Low
-- **Cause:** Large PDF (`jspdf`, `html2canvas-pro`) and spreadsheet (`xlsx`) libraries are bundled in the primary chunk. Dynamic `import()` code-splitting is recommended post-launch.
+- **Cause:** PDF (`jspdf`, `html2canvas-pro`) and spreadsheet (`xlsx`) packages inflate the main bundle (`3,740.94 kB` / `1,290.51 kB` gzip). Dynamic `import()` code-splitting is recommended post-launch.
 
 ### Issue 5: SPA Token Storage vs HttpOnly Cookies
 - **Severity:** Medium (Security Hardening Recommendation)
-- **Observation:** Client Supabase Auth currently stores tokens in browser `localStorage` (`src/lib/supabase.ts`), while backend API routes verify `Authorization: Bearer <jwt>` (`server/auth/authMiddleware.ts`). Migrating to a server-managed `HttpOnly`, `SameSite=Lax` cookie session proxy is recommended before enterprise multi-seat rollout.
-
-### Issue 6: Government GSTN/GSP/IRP/E-Way Bill APIs Deferred
-- **Severity:** Informational
-- **Status:** Intentionally excluded in Phase 1 per specification. GSTR-1 and GSTR-3B summaries export to Excel/CSV/JSON for manual portal upload.
+- **Observation:** Client Supabase Auth stores tokens in browser storage while backend APIs verify Bearer JWTs. Migrating to a server-managed `HttpOnly` cookie session proxy is recommended before multi-seat enterprise rollout.

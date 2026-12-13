@@ -6,6 +6,7 @@ import {
   hasConfiguredBankDetails,
   buildUpiPaymentUri,
   generateUpiQrDataUrl,
+  resolveEffectiveBusinessProfile,
   InvoiceTheme,
 } from '../src/utils/upiQr';
 import { generateInvoicePDF } from '../src/utils/pdfGenerator';
@@ -131,6 +132,31 @@ describe('UPI QR & Invoice PDF Generation', () => {
       await generateInvoicePDF(baseInvoice, baseBusiness, baseParty, theme, null);
       await generateInvoicePDF(baseInvoice, bizWithUpiAndBank, baseParty, theme, qrDataUrl);
     }
+
+    // Fallback test: precomputedQrDataUrl = null must still generate QR when upiId is set on profile or bank account
+    const resolved = resolveEffectiveBusinessProfile(baseBusiness, [
+      {
+        id: 'bank-1',
+        businessId: 'biz-1',
+        accountName: 'Primary Current',
+        bankName: 'HDFC Bank',
+        accountNumber: '9876543210',
+        ifscCode: 'HDFC0000123',
+        branchName: 'Andheri West',
+        accountType: 'current',
+        openingBalance: 0,
+        openingBalanceDate: '2026-01-01',
+        currentBalance: 0,
+        upiId: 'dkrubber@okhdfcbank',
+        isDefault: true,
+        isActive: true,
+        createdAt: '2026-01-01',
+        updatedAt: '2026-01-01',
+      },
+    ]);
+    assert.strictEqual(resolved.upiId, 'dkrubber@okhdfcbank');
+    assert.strictEqual(resolved.bankName, 'HDFC Bank');
+    await generateInvoicePDF(baseInvoice, resolved, baseParty, 'classic', null);
 
     // Clean up PDF artifacts written by jsPDF in Node cwd or public/ during test
     for (const dir of [process.cwd(), path.resolve(process.cwd(), 'public')]) {

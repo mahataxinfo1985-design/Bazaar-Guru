@@ -1,46 +1,41 @@
-# Bazaar-Guru Implementation Report: `.vyb` Backup Interoperability & HSN Master Validation
+# Bazaar-Guru Implementation Report: HSN/SAC Master Integration, Workbook Ingestion & UPI QR Fix
 
 **Date:** December 13, 2026  
-**Scope:** Parts 1–10 (Repository Audit, Genuine Vyapar `.vyb` Import/Export, Unified Multi-Format Backup Manager, Backend-Enforced HSN Master Validation, Documentation & Tests)
+**Scope:** Full `HSN_SAC.xlsx` Master Ingestion Pipeline, Separate `hsn_master` & `sac_master` Architecture, Backend-Enforced Validation Across Products/Services/Invoices/Purchases/Quotations/Returns, UPI QR Resolution Fix, Automated Tests & Documentation
 
 ---
 
 ## 1. Summary of Changes by Component
 
-### Database Migrations
-- `supabase/migrations/20261213_hsn_master_and_vyb.sql`:
-  - `public.hsn_master`: Authoritative classification master with hierarchy (`chapter`, `heading`, `subheading`, `tariff_item`, `parent_code`), lifecycle dates (`effective_from`, `effective_to`), `is_active`, `source`, `dataset_version`, indexes, and RLS.
-  - `public.vyb_id_mappings`: Persistent tenant-isolated source-to-destination ID map (`source_system + source_schema_version + source_table + source_record_id -> destination_table + destination_record_id`).
-  - `public.backup_history`: Multi-format export/import/pre-restore audit log (`.invbak`, `.json`, `.vyb`).
+### Database Migrations (`supabase/`)
+- `supabase/migrations/20261214_hsn_sac_master_tables.sql` (and mirrored in `supabase/all_migrations.sql`; reconciled with `20261213_hsn_master_and_vyb.sql`):
+  - `public.hsn_master`: Separate Goods HSN master (`id UUID PK`, `hsn_code TEXT UNIQUE NOT NULL`, `description TEXT`, `code_length INTEGER`, `source_sheet`, `source_version`, `is_active`, B-tree prefix + GIN trigram/FTS indexes, `SELECT`-only RLS, write privileges revoked from `anon`/`authenticated`).
+  - `public.sac_master`: Separate Services SAC master (`id UUID PK`, `sac_code TEXT UNIQUE NOT NULL`, `description TEXT NOT NULL`, `code_length INTEGER`, `source_sheet`, `source_version`, `is_active`, indexes, `SELECT`-only RLS, write privileges revoked from `anon`/`authenticated`).
+  - `public.hsn_sac_import_batches`: Checksum-keyed SHA-256 import batch log preventing duplicate re-imports of identical files.
+  - `public.items` & `public.invoice_items`: Added `item_type`, `sac_code`, `classification_description`, and goods-vs-service mutual-exclusivity check constraint.
 
-### Backend Services & REST APIs (`server/` & `server.ts`)
-- `server/auth/authMiddleware.ts`: Bearer JWT authentication verifier + active business membership check (`401` / `403`).
-- `server/hsn/hsnDataset.ts`: Verified `222` WCO/CBIC entries (all 98 WCO Chapters + SAC Chapter 99 + core commercial headings/tariffs), tagged `CBIC-GST-CORE-2026.1`.
-- `server/hsn/hsnRepository.ts`: `node:sqlite` (`DatabaseSync`) authoritative HSN database (`data/hsn_master.db`), enforcing existence, format, `is_active`, and `effective_from`/`effective_to` boundaries.
-- `server/hsn/hsnDatasetLoader.ts` & `scripts/import_hsn_dataset.ts`: Bulk CSV/JSON CBIC tariff loader.
-- `server/routes/hsnRoutes.ts`: `/api/hsn/stats`, `/api/hsn/search`, `/api/hsn/validate/:code`, `/api/hsn/:code`, `/api/hsn/import`.
-- `server/routes/entityRoutes.ts`: Server-side HSN enforcement on `POST /api/products`, `PUT /api/products/:id`, `POST /api/products/bulk-import`, `POST /api/invoices`, `POST /api/purchases`.
-- `server/vyb/vybArchiveParser.ts`: Secure binary ZIP parser with pre-decompression Central Directory inspection (ZIP bomb protection `<= 50:1` & `<= 200 MB`, entry cap `<= 100`, `<= 50 MB` compressed cap), path traversal prevention, `"SQLite format 3\0"` magic header check, isolated read-only SQLite workspace, `PRAGMA integrity_check`, and `finally` directory cleanup.
-- `server/vyb/adapters/vyaparV111Adapter.ts` & `adapterRegistry.ts`: Version-aware `.vyb` schema `111` importer preserving historical invoice totals/taxes, mapping IDs cleanly, auditing historical HSN without blocking historical imports, and reporting unmapped tables/fields transparently.
-- `server/vyb/vybExporter.ts`: Genuine SQLite `.vyp` generator packaged as `Html/` + `<name>.vyp` inside compressed `.vyb` ZIP, verified with `PRAGMA foreign_key_check` (`0` violations) and `PRAGMA integrity_check` (`ok`), labeled `best_effort_v111_compatible`.
-- `server/routes/backupRoutes.ts`: `/api/backup/vyb/inspect`, `/api/backup/vyb/import`, `/api/backup/vyb/export`.
-- `server.ts`: Exports `createApp()` cleanly for integration tests and mounts all `/api/*` routers cleanly before Vite/static fallback.
+### Backend Workbook Parser, Importer & Validation (`server/` & `scripts/`)
+- `server/data/HSN_SAC.xlsx`: Immutable read-only copy of uploaded `HSN_SAC.xlsx` (`SHA-256: 051108e31063f1ef0d6dfb005a622bcc848878fa2d94fae51a73e67f8916871e`).
+- `server/hsn/hsnSacWorkbookParser.ts`: Reads `HSN_MSTR` (`21,935` rows) and `SAC_MSTR` (`681` rows) as exact strings, preserving `1,774` leading-zero codes and internal whitespace (`2307 00`, `2514 00`), rejecting empty codes, detecting duplicates, and flagging row 10762 (`52083110`) `#NAME?` formula error (`NULL` description) + 20 `"-"` rows cleanly.
+- `server/hsn/supabaseHsnImporter.ts` & `scripts/import_hsn_dataset.ts`: Controlled, idempotent batch upserter and post-import count verifier (`PGRST205` migration check before upsert).
+- `server/hsn/hsnRepository.ts`: Replaced local `node:sqlite` DB file with separated `hsn_master` / `sac_master` exact-match lookup, no auto-truncation, no prefix fallback, strict goods (`HSN`) vs service (`SAC`) enforcement (`validateHSNCode`, `validateSACCode`, `validateItemClassification`, `getHSNDetails`, `getSACDetails`, `searchHSNCodes`, `searchSACCodes`), and live Supabase query support.
+- `server/routes/hsnRoutes.ts`, `server/routes/sacRoutes.ts`, `server.ts`: Added `GET/POST /api/hsn/validate`, `GET /api/hsn/search` (limit <= 50, query <= 120), `GET /api/hsn/:code`, `GET/POST /api/sac/validate`, `GET /api/sac/search`, `GET /api/sac/:code`, and `403` admin restriction on `POST /api/hsn/import`.
+- `server/routes/entityRoutes.ts`: Server-side validation across `POST /api/products`, `PUT /api/products/:id`, `POST /api/products/bulk-import`, `POST /api/invoices`, `POST /api/purchases`, `POST /api/quotations`, `POST /api/returns`, `POST /api/credit-notes`, and `POST /api/debit-notes`, preserving `isHistoricalSnapshot` transactions immutably.
 
-### Frontend Services & Components (`src/`)
-- `src/services/backup/`: Modular `BackupManager`, `InvBakAdapter`, `JsonBackupAdapter`, `VybImportAdapter`, `VybExportAdapter`, `BackupValidator`, `BackupRestorer`, `BackupMigrationService`.
-- `src/services/hsn/hsnClientService.ts`: Client wrapper for `/api/hsn/*` validation, search, and document/product pre-save backend enforcement.
-- `src/components/shared/HsnSelector.tsx`: Debounced searchable HSN/SAC selector showing official description and hierarchy or rejecting unverified codes.
-- Updated `ProductModal.tsx`, `ItemModal.tsx`, `CreateSalesInvoiceView.tsx`, `CreatePurchaseBillView.tsx`, `App.tsx`, and `SettingsView.tsx` (Tab 10 Unified Export/Import + Safe Modes + Rollback Snapshot).
-- Updated `package.json` to declare `"fflate": "^0.8.3"` explicitly.
+### Frontend UI, Client Services & UPI QR Fix (`src/`)
+- Removed hardcoded `HSN_SAC_REGISTRY` mock array and CSV `'8471'` fallback from `src/services/catalog/productCatalogService.ts`, and removed keyword guesser `getAutomatedHsn` from `ItemModal.tsx` & `ProductModal.tsx`.
+- Updated `src/services/hsn/hsnClientService.ts`, `src/components/shared/HsnSelector.tsx` (paginated HSN vs SAC dropdown with `Load more`, loading/empty/error states), `ProductModal.tsx`, `ItemModal.tsx`, `CreateSalesInvoiceView.tsx`, `CreatePurchaseBillView.tsx`, `src/types.ts`, `src/types/inventory.ts`, and `src/lib/db.ts`.
+- **UPI QR Fix (`src/utils/upiQr.ts`, `src/utils/pdfGenerator.ts`, `src/components/modals/DocumentViewerModal.tsx`, `src/App.tsx`):** Added `resolveEffectiveBusinessProfile(profile, bankAccounts)` so UPI IDs saved in Payments & Banking (`bankAccounts`) or Settings (`primaryBank.upiId`) automatically surface in Invoice Preview & PDF; fixed `generateInvoicePDF` fallback (`precomputedQrDataUrl || await generateUpiQrDataUrl(...)`) when `null` is passed before async preview QR completes; hardened `QRCode` CJS/ESM resolution + canvas fallback.
 
 ---
 
-## 2. Architecture Status Summary
+## 2. Workstream Status Summary
 
 | Workstream | Status |
 |---|---|
-| Complete Feature & Engine Audit | **COMPLETE AND TESTED** |
-| Genuine `.vyb` Import & Reference Fixture Parsing | **COMPLETE AND TESTED** |
-| Genuine `.vyb` Export (SQLite `.vyp` in ZIP) | **IMPLEMENTED BUT NOT FULLY TESTED** *(Passes Bazaar-Guru round-trip & SQLite integrity; external Vyapar executable unavailable)* |
-| Unified Multi-Format Backup Manager (`.invbak`, `.json`, `.vyb`) | **COMPLETE AND TESTED** |
-| Authoritative Backend HSN Master & API Validation | **COMPLETE AND TESTED** *(Curated core dataset loaded; full 8-digit CSV loader implemented)* |
+| `HSN_SAC.xlsx` Workbook Parser & Quality Reporting (`21,935` HSN + `681` SAC = `22,616`) | **COMPLETE AND TESTED** |
+| Supabase Migrations (`hsn_master`, `sac_master`, `hsn_sac_import_batches`, RLS) | **COMPLETE** *(SQL created; pending SQL Editor execution on remote Supabase)* |
+| Live Supabase Batch Import (`scripts/import_hsn_dataset.ts`) | **BLOCKED BY PENDING DDL** *(Stops safely reporting `migrationRequired: true` / `PGRST205`)* |
+| Backend HSN/SAC Validation Engine & REST Endpoints (`/api/hsn/*`, `/api/sac/*`) | **COMPLETE AND TESTED** |
+| Workflow Enforcement & Frontend Lookup Integration | **COMPLETE AND TESTED** |
+| UPI QR Generation & Preview/PDF Sync Fix | **COMPLETE AND TESTED** |

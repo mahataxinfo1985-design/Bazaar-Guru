@@ -395,7 +395,7 @@ export default function App() {
         };
       }
 
-      // Preserve branding assets from snapshot if relational profile omitted them
+      // Preserve branding assets & UPI ID from snapshot/completeSettings/bankAccounts if omitted on activeProfile
       if (cloudSnapshot?.profile) {
         if (!activeProfile.logoUrl && cloudSnapshot.profile.logoUrl) {
           activeProfile = { ...activeProfile, logoUrl: cloudSnapshot.profile.logoUrl };
@@ -403,9 +403,23 @@ export default function App() {
         if (!activeProfile.signatureUrl && cloudSnapshot.profile.signatureUrl) {
           activeProfile = { ...activeProfile, signatureUrl: cloudSnapshot.profile.signatureUrl };
         }
+        if (!activeProfile.upiId && cloudSnapshot.profile.upiId) {
+          activeProfile = { ...activeProfile, upiId: cloudSnapshot.profile.upiId };
+        }
       }
 
       const hydratedCompleteSettings = cloudSnapshot?.completeSettings || null;
+      if (hydratedCompleteSettings?.primaryBank?.upiId && !activeProfile.upiId) {
+        activeProfile = { ...activeProfile, upiId: hydratedCompleteSettings.primaryBank.upiId };
+      }
+      if (!activeProfile.upiId && Array.isArray(effectiveBanks) && effectiveBanks.length > 0) {
+        const defaultUpiBank =
+          effectiveBanks.find((b: any) => b.isDefault && b.upiId?.trim()) ||
+          effectiveBanks.find((b: any) => b.upiId?.trim());
+        if (defaultUpiBank?.upiId) {
+          activeProfile = { ...activeProfile, upiId: defaultUpiBank.upiId.trim() };
+        }
+      }
       if (hydratedCompleteSettings) {
         completeSettingsRef.current = hydratedCompleteSettings;
         try {
@@ -614,13 +628,16 @@ export default function App() {
   };
 
   const flushWorkspaceSnapshot = useCallback(async (overrides?: Record<string, any>) => {
-    if (!user?.id) return;
+    if (!user?.id) return { success: true };
     const payload = {
       ...latestWorkspaceRef.current,
       ...(overrides || {}),
     };
     latestWorkspaceRef.current = payload;
-    await saveCloudWorkspaceSnapshot(payload).catch(() => {});
+    return saveCloudWorkspaceSnapshot(payload).catch((err: any) => ({
+      success: false,
+      error: err?.message || 'Failed to save workspace snapshot',
+    }));
   }, [user?.id]);
 
   // Fast 250ms debounced cloud snapshot persistence after initial hydration so all normal edits survive reloads
@@ -1454,19 +1471,32 @@ export default function App() {
   const handleSaveSettings = async (newProfile: BusinessProfile, newCompleteSettings?: any) => {
     try {
       const nextComplete = newCompleteSettings || completeSettingsRef.current;
+      const updatedProfile: BusinessProfile = {
+        ...newProfile,
+        upiId: newProfile.upiId !== undefined ? newProfile.upiId : nextComplete?.primaryBank?.upiId,
+      };
+      if (nextComplete && updatedProfile.upiId !== undefined) {
+        nextComplete.primaryBank = {
+          ...nextComplete.primaryBank,
+          upiId: updatedProfile.upiId,
+        };
+      }
       if (nextComplete) {
         completeSettingsRef.current = nextComplete;
       }
       await idbPut('profile', {
-        ...newProfile,
+        ...updatedProfile,
         id: 'primary_profile',
         ...(nextComplete ? { completeSettings: nextComplete } : {}),
       } as any);
-      setProfile(newProfile);
-      await Promise.all([
-        user?.id ? upsertProfile(newProfile, user.id).catch(() => {}) : Promise.resolve(),
-        flushWorkspaceSnapshot({ profile: newProfile, completeSettings: nextComplete }),
+      setProfile(updatedProfile);
+      const [, snapshotRes] = await Promise.all([
+        user?.id ? upsertProfile(updatedProfile, user.id).catch(() => {}) : Promise.resolve(),
+        flushWorkspaceSnapshot({ profile: updatedProfile, completeSettings: nextComplete }),
       ]);
+      if (user?.id && snapshotRes && !snapshotRes.success) {
+        console.warn('Cloud workspace snapshot save warning:', snapshotRes.error);
+      }
       await refreshPendingCount();
       if (isOnline) triggerSync();
     } catch (err: any) {
@@ -2038,6 +2068,17 @@ export default function App() {
     await idbPut('bank_accounts', fullBank);
     await enqueueMutation('upsert_bank_account', fullBank.id, fullBank);
     setBankAccounts(prev => [fullBank, ...prev.filter(b => b.id !== fullBank.id)]);
+    if (fullBank.upiId?.trim() && (fullBank.isDefault || !profile.upiId?.trim())) {
+      const syncedProfile = {
+        ...profile,
+        upiId: fullBank.upiId.trim(),
+        bankName: profile.bankName?.trim() ? profile.bankName : fullBank.bankName,
+        bankAccount: profile.bankAccount?.trim() ? profile.bankAccount : fullBank.accountNumber,
+        bankIFSC: profile.bankIFSC?.trim() ? profile.bankIFSC : (fullBank.ifscCode || ''),
+        bankBranch: profile.bankBranch?.trim() ? profile.bankBranch : (fullBank.branchName || ''),
+      };
+      handleSaveSettings(syncedProfile);
+    }
   };
 
   const handleSaveCashAccount = async (cashData: Partial<CashAccount>) => {
@@ -2547,6 +2588,7 @@ export default function App() {
         <DocumentViewerModal
           invoice={documentViewerModal.invoice}
           businessProfile={profile}
+          bankAccounts={bankAccounts}
           parties={parties}
           onClose={() => setDocumentViewerModal({ isOpen: false, invoice: null })}
         />

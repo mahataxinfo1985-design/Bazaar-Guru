@@ -4,9 +4,8 @@ import {
   Calendar, AlertCircle, Check, Tag 
 } from 'lucide-react';
 import { Product, ItemType, Warehouse } from '../../types/inventory';
-import { getAutomatedHsn } from '../ItemModal';
 import HsnSelector from '../shared/HsnSelector';
-import { validateHsnViaBackend } from '../../services/hsn/hsnClientService';
+import { validateHsnViaBackend, validateSacViaBackend } from '../../services/hsn/hsnClientService';
 
 interface ProductModalProps {
   isOpen: boolean;
@@ -49,6 +48,8 @@ export default function ProductModal({
 
   // Tax
   const [hsnCode, setHsnCode] = useState('');
+  const [sacCode, setSacCode] = useState('');
+  const [classificationDescription, setClassificationDescription] = useState<string | null>(null);
   const [gstRate, setGstRate] = useState<number>(18);
   const [cess, setCess] = useState<number>(0);
 
@@ -81,7 +82,14 @@ export default function ProductModal({
       setWholesalePrice(editingProduct.wholesalePrice || 0);
       setMinSellingPrice(editingProduct.minSellingPrice || 0);
       setTaxInclusive(editingProduct.taxInclusive || false);
-      setHsnCode(editingProduct.hsnCode || '');
+      if (editingProduct.itemType === 'service') {
+        setSacCode(editingProduct.sacCode || editingProduct.hsnCode || '');
+        setHsnCode('');
+      } else {
+        setHsnCode(editingProduct.hsnCode || '');
+        setSacCode('');
+      }
+      setClassificationDescription(editingProduct.classificationDescription || null);
       setGstRate(editingProduct.gstRate ?? 18);
       setCess(editingProduct.cess || 0);
       setOpeningStock(editingProduct.openingStock || 0);
@@ -108,6 +116,8 @@ export default function ProductModal({
       setMinSellingPrice(0);
       setTaxInclusive(false);
       setHsnCode('');
+      setSacCode('');
+      setClassificationDescription(null);
       setGstRate(18);
       setCess(0);
       setOpeningStock(0);
@@ -122,20 +132,17 @@ export default function ProductModal({
     setError('');
   }, [editingProduct, isOpen, warehouses]);
 
-  // Auto-detect HSN on product name blur
-  const handleNameBlur = () => {
-    if (!hsnCode.trim() && name.trim()) {
-      const detected = getAutomatedHsn(name.trim());
-      if (detected) setHsnCode(detected);
-    }
-  };
-
   if (!isOpen) return null;
+
+  const isServiceItem = itemType === 'service';
+  const activeCode = isServiceItem ? sacCode : hsnCode;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return setError('Product or Service Name is required');
-    if (!hsnCode.trim()) return setError('HSN/SAC Code is required');
+    if (!activeCode.trim()) {
+      return setError(isServiceItem ? 'SAC Code is required for services' : 'HSN Code is required for goods');
+    }
 
     // Duplicate SKU validation
     if (sku.trim() && (!editingProduct || editingProduct.sku !== sku.trim())) {
@@ -155,15 +162,23 @@ export default function ProductModal({
       setIsSubmitting(true);
       setError('');
 
-      // Authoritative backend HSN master verification
-      const hsnCheck = await validateHsnViaBackend(hsnCode.trim());
-      if (!hsnCheck.valid) {
+      // Authoritative backend HSN (goods) or SAC (service) verification
+      const classCheck = isServiceItem
+        ? await validateSacViaBackend(sacCode.trim())
+        : await validateHsnViaBackend(hsnCode.trim());
+      if (!classCheck.valid) {
         setActiveTab('tax');
-        setError(hsnCheck.error || 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.');
+        setError(
+          classCheck.error ||
+            (isServiceItem
+              ? 'This SAC code does not exist in the SAC master. Please select a valid SAC code.'
+              : 'This HSN code does not exist in the HSN master. Please select a valid HSN code.')
+        );
         setIsSubmitting(false);
         return;
       }
 
+      const validatedCode = classCheck.code || activeCode.trim();
       const productPayload: Partial<Product> = {
         id: editingProduct?.id || `item_${Date.now()}`,
         name: name.trim(),
@@ -180,7 +195,9 @@ export default function ProductModal({
         wholesalePrice: wholesalePrice > 0 ? Number(wholesalePrice) : undefined,
         minSellingPrice: minSellingPrice > 0 ? Number(minSellingPrice) : undefined,
         taxInclusive,
-        hsnCode: hsnCode.trim(),
+        hsnCode: isServiceItem ? '' : validatedCode,
+        sacCode: isServiceItem ? validatedCode : undefined,
+        classificationDescription: classCheck.description ?? classificationDescription ?? null,
         gstRate: Number(gstRate),
         cess: Number(cess),
         openingStock: Number(openingStock),
@@ -270,9 +287,8 @@ export default function ProductModal({
                   type="text"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  onBlur={handleNameBlur}
                   required
-                  placeholder="e.g. Tata Salt 1kg, Consulting Hour, Cotton Shirt"
+                  placeholder="e.g. Steel Fasteners, IT Consulting Services"
                   className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-600 outline-none"
                 />
               </div>
@@ -455,12 +471,30 @@ export default function ProductModal({
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">HSN Code (Goods) / SAC (Services) *</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {isServiceItem ? 'SAC Service Code *' : 'HSN Goods Code *'}
+                  </label>
                   <HsnSelector
-                    value={hsnCode}
-                    onChange={(code) => setHsnCode(code)}
+                    codeType={isServiceItem ? 'SAC' : 'HSN'}
+                    value={activeCode}
+                    onChange={(code, validation) => {
+                      if (isServiceItem) {
+                        setSacCode(code);
+                        setHsnCode('');
+                      } else {
+                        setHsnCode(code);
+                        setSacCode('');
+                      }
+                      if (validation?.valid) {
+                        setClassificationDescription(validation.description ?? null);
+                      }
+                    }}
                     required
-                    placeholder="Search code or description (e.g. 4016, 8471, 9983)"
+                    placeholder={
+                      isServiceItem
+                        ? 'Search SAC code or service description...'
+                        : 'Search HSN code or goods description...'
+                    }
                   />
                 </div>
                 <div>

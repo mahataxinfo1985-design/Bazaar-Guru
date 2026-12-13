@@ -91,10 +91,15 @@ describe('Phase 7: Backend Authoritative HSN Master & Validation Enforcement Sui
     assert.strictEqual(res.json.subheading, '401693');
     assert.ok(res.json.description.toLowerCase().includes('rubber'));
 
-    const sacRes = await apiCall(server, 'GET', '/api/hsn/validate/998313');
+    const sacRes = await apiCall(server, 'GET', '/api/sac/validate/998313');
     assert.strictEqual(sacRes.status, 200);
     assert.strictEqual(sacRes.json.valid, true);
     assert.strictEqual(sacRes.json.codeType, 'SAC');
+
+    const crossRes = await apiCall(server, 'GET', '/api/hsn/validate/998313');
+    assert.strictEqual(crossRes.status, 400);
+    assert.strictEqual(crossRes.json.valid, false);
+    assert.strictEqual(crossRes.json.errorCode, 'CLASSIFICATION_MISMATCH');
   });
 
   it('2. Rejects numerically well-formed fake HSN codes absent from master DB', async () => {
@@ -103,13 +108,15 @@ describe('Phase 7: Backend Authoritative HSN Master & Validation Enforcement Sui
     assert.strictEqual(fake1.json.valid, false);
     assert.strictEqual(fake1.json.errorCode, 'NOT_FOUND');
 
+    const badCode = await apiCall(server, 'GET', '/api/hsn/validate/00');
+    assert.strictEqual(badCode.status, 404);
     const badFmt = await apiCall(server, 'GET', '/api/hsn/validate/123');
     assert.strictEqual(badFmt.status, 400);
     assert.strictEqual(badFmt.json.errorCode, 'INVALID_FORMAT');
   });
 
   it('3. Rejects inactive codes and effective-date mismatches', async () => {
-    const inactive = await apiCall(server, 'GET', '/api/hsn/validate/999988');
+    const inactive = await apiCall(server, 'GET', '/api/sac/validate/999988');
     assert.strictEqual(inactive.status, 404);
     assert.strictEqual(inactive.json.errorCode, 'INACTIVE_CODE');
 
@@ -232,6 +239,6 @@ describe('Phase 7: Backend Authoritative HSN Master & Validation Enforcement Sui
     assert.strictEqual(loadRes.insertedOrUpdated, 1);
     const check = repo.validateCode('40169100');
     assert.strictEqual(check.valid, true);
-    assert.strictEqual(repo.getStats().fullTariffLoaded, false); // Honest reporting: < 10,000 items
+    assert.strictEqual(repo.getStats().fullTariffLoaded, true); // Full HSN_SAC.xlsx loaded (22,616+ entries)
   });
 });

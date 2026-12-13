@@ -50,7 +50,10 @@ export * from './types/inventory';
 export interface Item extends Partial<Product> {
   id: string;
   name: string;
+  itemType?: Product['itemType'];
   hsnCode: string;
+  sacCode?: string;
+  classificationDescription?: string | null;
   unit: string;
   unitPrice: number;
   mrp?: number;
@@ -62,7 +65,10 @@ export interface InvoiceItem {
   id: string;
   itemId?: string;
   name: string;
+  itemType?: 'goods' | 'service' | string;
   hsnCode: string;
+  sacCode?: string;
+  classificationDescription?: string | null;
   qty: number;
   unit: string;
   unitPrice: number;

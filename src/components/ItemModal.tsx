@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { X, Plus, Package } from 'lucide-react';
 import { Item } from '../types';
 import HsnSelector from './shared/HsnSelector';
-import { validateHsnViaBackend } from '../services/hsn/hsnClientService';
+import { validateHsnViaBackend, validateSacViaBackend } from '../services/hsn/hsnClientService';
 
 interface ItemModalProps {
   isOpen: boolean;
@@ -10,20 +10,12 @@ interface ItemModalProps {
   onSave: (item: Item) => void;
 }
 
-// Auto-detect HSN code based on product name keywords
-export function getAutomatedHsn(productName: string): string {
-  const name = productName.toLowerCase();
-  if (name.includes('salt')) return '2501';
-  if (name.includes('mustard') || name.includes('oil')) return '1514';
-  if (name.includes('milk') || name.includes('silk') || name.includes('chocolate')) return '1806';
-  if (name.includes('atta') || name.includes('flour')) return '1101';
-  if (name.includes('bottle')) return '3924';
-  return '';
-}
-
 export default function ItemModal({ isOpen, onClose, onSave }: ItemModalProps) {
   const [name, setName] = useState('');
+  const [itemType, setItemType] = useState<'goods' | 'service'>('goods');
   const [hsnCode, setHsnCode] = useState('');
+  const [sacCode, setSacCode] = useState('');
+  const [classificationDescription, setClassificationDescription] = useState<string | null>(null);
   const [unit, setUnit] = useState('PCS');
   const [unitPrice, setUnitPrice] = useState<number>(0);
   const [mrp, setMrp] = useState<number>(0);
@@ -32,48 +24,57 @@ export default function ItemModal({ isOpen, onClose, onSave }: ItemModalProps) {
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Auto-detect HSN from product name when user finishes typing
-  const handleNameBlur = () => {
-    if (!hsnCode.trim() && name.trim()) {
-      const detected = getAutomatedHsn(name.trim());
-      if (detected) {
-        setHsnCode(detected);
-      }
-    }
-  };
-
   if (!isOpen) return null;
+
+  const isService = itemType === 'service';
+  const activeCode = isService ? sacCode : hsnCode;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return setError('Product or Service Name is required');
-    if (!hsnCode.trim()) return setError('HSN code is required (e.g., 2501)');
+    if (!activeCode.trim()) {
+      return setError(isService ? 'SAC code is required for services' : 'HSN code is required for goods');
+    }
     if (unitPrice < 0) return setError('Unit Price cannot be negative');
     if (mrp < unitPrice && mrp > 0) return setError('MRP should generally be greater than or equal to unit price');
 
     try {
       setIsSubmitting(true);
       setError('');
-      const hsnCheck = await validateHsnViaBackend(hsnCode.trim());
-      if (!hsnCheck.valid) {
-        setError(hsnCheck.error || 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.');
+      const classCheck = isService
+        ? await validateSacViaBackend(sacCode.trim())
+        : await validateHsnViaBackend(hsnCode.trim());
+      if (!classCheck.valid) {
+        setError(
+          classCheck.error ||
+            (isService
+              ? 'This SAC code does not exist in the SAC master. Please enter a valid SAC code.'
+              : 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.')
+        );
         return;
       }
 
+      const validatedCode = classCheck.code || activeCode.trim();
       const newItem: Item = {
         id: `item_${Date.now()}`,
         name: name.trim(),
-        hsnCode: hsnCheck.code || hsnCode.trim(),
+        itemType,
+        hsnCode: isService ? '' : validatedCode,
+        sacCode: isService ? validatedCode : undefined,
+        classificationDescription: classCheck.description ?? classificationDescription ?? null,
         unit,
         unitPrice: Number(unitPrice),
         mrp: mrp > 0 ? Number(mrp) : Number(unitPrice),
         gstRate: Number(gstRate),
-        stockQty: Number(stockQty)
+        stockQty: isService ? 0 : Number(stockQty),
       };
 
       await onSave(newItem);
       setName('');
+      setItemType('goods');
       setHsnCode('');
+      setSacCode('');
+      setClassificationDescription(null);
       setUnit('PCS');
       setUnitPrice(0);
       setMrp(0);
@@ -131,24 +132,65 @@ export default function ItemModal({ isOpen, onClose, onSave }: ItemModalProps) {
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                onBlur={handleNameBlur}
-                placeholder="e.g. Tata Salt 1kg, Consulting Hour"
+                placeholder="e.g. Steel Bolts, Consulting Services"
                 className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-blue-500 focus:outline-hidden"
               />
             </div>
 
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                Classification Type <span className="text-red-500">*</span>
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setItemType('goods')}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                    !isService
+                      ? 'border-[#1F86CC] bg-[#EAF5FD] text-[#14689F]'
+                      : 'border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  Goods (HSN)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setItemType('service')}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                    isService
+                      ? 'border-[#1F86CC] bg-[#EAF5FD] text-[#14689F]'
+                      : 'border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  Service (SAC)
+                </button>
+              </div>
+            </div>
+
             <div className="grid grid-cols-2 gap-3.5">
-              {/* HSN CODE */}
+              {/* HSN / SAC CODE */}
               <div className="col-span-2">
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  HSN / SAC Code <span className="text-red-500">*</span>
+                  {isService ? 'SAC Code (Services)' : 'HSN Code (Goods)'} <span className="text-red-500">*</span>
                 </label>
                 <HsnSelector
-                  value={hsnCode}
-                  onChange={(code) => setHsnCode(code)}
+                  codeType={isService ? 'SAC' : 'HSN'}
+                  value={activeCode}
+                  onChange={(code, validation) => {
+                    if (isService) {
+                      setSacCode(code);
+                      setHsnCode('');
+                    } else {
+                      setHsnCode(code);
+                      setSacCode('');
+                    }
+                    if (validation?.valid) {
+                      setClassificationDescription(validation.description ?? null);
+                    }
+                  }}
                   compact
                   required
-                  placeholder="Search HSN/SAC (e.g. 2501, 4016, 9983)"
+                  placeholder={isService ? 'Search SAC service code or description...' : 'Search HSN goods code or description...'}
                 />
               </div>
 

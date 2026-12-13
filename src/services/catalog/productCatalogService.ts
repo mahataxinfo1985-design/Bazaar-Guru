@@ -6,49 +6,52 @@ import { Item } from '../../types';
 import { idbGetAll, idbPut } from '../storage/idb';
 
 /**
- * Standard Indian HSN / SAC Catalog with official GST slabs
+ * Frontend catalog helpers do NOT embed hardcoded HSN/SAC datasets.
+ * All authoritative HSN/SAC lookup and validation executes on the backend
+ * (`/api/hsn/*` and `/api/sac/*`) backed by Supabase PostgreSQL (`hsn_master` and `sac_master`).
  */
-export const HSN_SAC_REGISTRY: HSNSACCatalogEntry[] = [
-  // Goods (HSN)
-  { code: '1006', type: 'hsn', description: 'Rice and Cereals (unbranded/loose)', defaultGstRate: 0 },
-  { code: '0401', type: 'hsn', description: 'Fresh milk and pasteurised milk', defaultGstRate: 0 },
-  { code: '7102', type: 'hsn', description: 'Diamonds, unworked or worked', defaultGstRate: 0.25 },
-  { code: '7108', type: 'hsn', description: 'Gold and gold jewellery', defaultGstRate: 3 },
-  { code: '0902', type: 'hsn', description: 'Tea, whether or not flavoured', defaultGstRate: 5 },
-  { code: '0901', type: 'hsn', description: 'Coffee, whether or not roasted', defaultGstRate: 5 },
-  { code: '1905', type: 'hsn', description: 'Biscuits, bread, pastry, cakes', defaultGstRate: 18 },
-  { code: '8471', type: 'hsn', description: 'Automatic data processing machines (Computers/Laptops)', defaultGstRate: 18 },
-  { code: '8517', type: 'hsn', description: 'Smartphones, mobile phones and telephone sets', defaultGstRate: 18 },
-  { code: '8703', type: 'hsn', description: 'Motor cars and passenger motor vehicles', defaultGstRate: 28, cessRate: 15 },
-  { code: '2402', type: 'hsn', description: 'Cigars, cheroots, cigarillos and cigarettes', defaultGstRate: 28, cessRate: 290 },
-  { code: '2202', type: 'hsn', description: 'Aerated waters containing added sugar', defaultGstRate: 28, cessRate: 12 },
-  { code: '9403', type: 'hsn', description: 'Other furniture and parts thereof', defaultGstRate: 18 },
-  { code: '6109', type: 'hsn', description: 'T-shirts, singlets and other vests, knitted', defaultGstRate: 5 },
-  { code: '3004', type: 'hsn', description: 'Medicaments for therapeutic or prophylactic uses', defaultGstRate: 12 },
+export const HSN_SAC_REGISTRY: HSNSACCatalogEntry[] = [];
 
-  // Services (SAC)
-  { code: '9983', type: 'sac', description: 'Other professional, technical and business services (IT/Consulting)', defaultGstRate: 18 },
-  { code: '9982', type: 'sac', description: 'Legal and accounting services', defaultGstRate: 18 },
-  { code: '9954', type: 'sac', description: 'Construction services and civil engineering works', defaultGstRate: 18 },
-  { code: '9963', type: 'sac', description: 'Accommodation, food and beverage services (Restaurant/Hotel)', defaultGstRate: 5 },
-  { code: '9965', type: 'sac', description: 'Goods transport services (GTA)', defaultGstRate: 5 },
-  { code: '9972', type: 'sac', description: 'Real estate services', defaultGstRate: 18 },
-  { code: '9992', type: 'sac', description: 'Education services (exempt)', defaultGstRate: 0 },
-  { code: '9993', type: 'sac', description: 'Human health and social care services (exempt)', defaultGstRate: 0 }
-];
-
-export function getHsnSacEntry(code: string): HSNSACCatalogEntry | undefined {
+export async function getHsnSacEntry(
+  code: string,
+  codeType?: 'HSN' | 'SAC'
+): Promise<HSNSACCatalogEntry | undefined> {
   if (!code) return undefined;
   const cleanCode = code.trim();
-  return HSN_SAC_REGISTRY.find(entry => entry.code === cleanCode);
+  const basePath = codeType === 'SAC' ? '/api/sac' : '/api/hsn';
+  try {
+    const res = await fetch(`${basePath}/${encodeURIComponent(cleanCode)}`);
+    if (!res.ok) return undefined;
+    const data = await res.json();
+    return {
+      code: data.code,
+      type: data.codeType === 'SAC' ? 'sac' : 'hsn',
+      description: data.description || '',
+      defaultGstRate: 18,
+    };
+  } catch {
+    return undefined;
+  }
 }
 
-export function searchHsnSacRegistry(query: string): HSNSACCatalogEntry[] {
-  if (!query) return HSN_SAC_REGISTRY.slice(0, 10);
-  const q = query.toLowerCase().trim();
-  return HSN_SAC_REGISTRY.filter(
-    entry => entry.code.includes(q) || entry.description.toLowerCase().includes(q)
-  );
+export async function searchHsnSacRegistry(
+  query: string,
+  codeType: 'HSN' | 'SAC' = 'HSN'
+): Promise<HSNSACCatalogEntry[]> {
+  try {
+    const endpoint = codeType === 'SAC' ? '/api/sac/search' : '/api/hsn/search';
+    const res = await fetch(`${endpoint}?q=${encodeURIComponent(query || '')}&limit=20`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.results || []).map((r: any) => ({
+      code: r.code,
+      type: r.codeType === 'SAC' ? 'sac' : 'hsn',
+      description: r.description || '',
+      defaultGstRate: 18,
+    }));
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -202,7 +205,7 @@ export async function bulkImportProductsFromCSV(
     const gst = gstIdx >= 0 ? (parseFloat(rawCols[gstIdx]) as GSTTaxRate) || 18 : 18;
     const stock = stockIdx >= 0 ? parseFloat(rawCols[stockIdx]) || 0 : 0;
     const uom = (uomIdx >= 0 && rawCols[uomIdx] ? rawCols[uomIdx].toUpperCase() : 'PCS') as UOMType;
-    const hsn = hsnIdx >= 0 && rawCols[hsnIdx] ? rawCols[hsnIdx] : '8471';
+    const hsn = hsnIdx >= 0 && rawCols[hsnIdx] ? rawCols[hsnIdx].trim() : '';
     const cat = categoryIdx >= 0 && rawCols[categoryIdx] ? rawCols[categoryIdx] : 'General';
     const prodType = typeIdx >= 0 && rawCols[typeIdx] ? rawCols[typeIdx].toLowerCase() : 'goods';
 

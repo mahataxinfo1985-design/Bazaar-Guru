@@ -173,7 +173,7 @@ export async function generateInvoicePDF(
 
   const upiUri = buildUpiPaymentUri(business, invoice);
   const qrDataUrl =
-    precomputedQrDataUrl !== undefined ? precomputedQrDataUrl : await generateUpiQrDataUrl(upiUri);
+    precomputedQrDataUrl || (await generateUpiQrDataUrl(upiUri));
 
   if (theme === 'compact') {
     generateThermalPDF(doc, invoice, business, party, qrDataUrl);

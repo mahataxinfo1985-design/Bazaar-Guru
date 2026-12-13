@@ -1,7 +1,8 @@
 node_modules/
 build/
 dist/
-data/
+/data/
+!server/data/HSN_SAC.xlsx
 coverage/
 .DS_Store
 *.log

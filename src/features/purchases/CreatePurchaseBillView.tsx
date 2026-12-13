@@ -68,7 +68,10 @@ export default function CreatePurchaseBillView({
           id: `li_${Date.now()}_${it.id}`,
           itemId: it.id,
           name: it.name,
+          itemType: it.itemType === 'service' ? 'service' : 'goods',
           hsnCode: it.hsnCode,
+          sacCode: it.sacCode,
+          classificationDescription: it.classificationDescription,
           qty: 1,
           unit: it.unit,
           unitPrice: it.unitPrice,
@@ -386,13 +389,24 @@ export default function CreatePurchaseBillView({
                       </div>
 
                       <div className="mb-2">
-                        <label className="block text-[11px] font-medium text-[#3E5368] mb-1">HSN / SAC Code *</label>
+                        <label className="block text-[11px] font-medium text-[#3E5368] mb-1">
+                          {item.itemType === 'service' ? 'SAC Service Code *' : 'HSN Goods Code *'}
+                        </label>
                         <HsnSelector
-                          value={item.hsnCode}
+                          codeType={item.itemType === 'service' ? 'SAC' : 'HSN'}
+                          value={item.itemType === 'service' ? (item.sacCode || item.hsnCode || '') : item.hsnCode}
                           asOfDate={billDate}
                           compact
                           required
-                          onChange={(code) => handleUpdateLineItem(item.id, 'hsnCode', code)}
+                          onChange={(code, val) => {
+                            if (item.itemType === 'service') {
+                              handleUpdateLineItem(item.id, 'sacCode', code);
+                              if (val?.valid) handleUpdateLineItem(item.id, 'classificationDescription', val.description);
+                            } else {
+                              handleUpdateLineItem(item.id, 'hsnCode', code);
+                              if (val?.valid) handleUpdateLineItem(item.id, 'classificationDescription', val.description);
+                            }
+                          }}
                         />
                       </div>
 

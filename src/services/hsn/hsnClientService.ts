@@ -7,7 +7,7 @@ export interface HsnSearchItem {
   heading: string | null;
   subheading: string | null;
   tariffItem: string | null;
-  description: string;
+  description: string | null;
   parentCode: string | null;
   effectiveFrom: string;
   effectiveTo: string | null;
@@ -20,9 +20,10 @@ export interface HsnValidationResponse {
   valid: boolean;
   code: string;
   codeType?: 'HSN' | 'SAC';
-  description?: string;
+  classification?: 'goods' | 'service';
+  description?: string | null;
   chapter?: string;
-  chapterDescription?: string;
+  chapterDescription?: string | null;
   heading?: string | null;
   subheading?: string | null;
   tariffItem?: string | null;
@@ -31,10 +32,22 @@ export interface HsnValidationResponse {
   error?: string;
 }
 
+export interface PaginatedHsnSearchResponse {
+  results: HsnSearchItem[];
+  count: number;
+  total: number;
+  limit: number;
+  offset: number;
+  datasetVersion: string;
+  fullTariffLoaded: boolean;
+}
+
 async function authHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   try {
-    const { data: { session } } = await supabase.auth.getSession();
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
     if (session?.access_token) {
       headers['Authorization'] = `Bearer ${session.access_token}`;
     }
@@ -53,13 +66,35 @@ export async function validateHsnViaBackend(
     return {
       valid: false,
       code: '',
-      error: 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.',
+      error: 'HSN code is required for goods. Please select an exact HSN code.',
     };
   }
-  const params = asOfDate ? `?date=${encodeURIComponent(asOfDate)}` : '';
-  const res = await fetch(`/api/hsn/validate/${encodeURIComponent(clean)}${params}`);
-  const data = await res.json();
-  return data;
+  const res = await fetch('/api/hsn/validate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: clean, asOfDate }),
+  });
+  return res.json();
+}
+
+export async function validateSacViaBackend(
+  code: string,
+  asOfDate?: string
+): Promise<HsnValidationResponse> {
+  const clean = (code || '').trim();
+  if (!clean) {
+    return {
+      valid: false,
+      code: '',
+      error: 'SAC code is required for services. Please select an exact SAC code.',
+    };
+  }
+  const res = await fetch('/api/sac/validate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: clean, asOfDate }),
+  });
+  return res.json();
 }
 
 export async function searchHsnViaBackend(params: {
@@ -68,29 +103,48 @@ export async function searchHsnViaBackend(params: {
   heading?: string;
   type?: 'HSN' | 'SAC';
   limit?: number;
-}): Promise<{ results: HsnSearchItem[]; datasetVersion: string; fullTariffLoaded: boolean }> {
+  offset?: number;
+}): Promise<PaginatedHsnSearchResponse> {
   const search = new URLSearchParams();
   if (params.q) search.set('q', params.q);
   if (params.chapter) search.set('chapter', params.chapter);
   if (params.heading) search.set('heading', params.heading);
-  if (params.type) search.set('type', params.type);
   if (params.limit) search.set('limit', String(params.limit));
+  if (params.offset !== undefined) search.set('offset', String(params.offset));
 
-  const res = await fetch(`/api/hsn/search?${search.toString()}`);
+  const endpoint = params.type === 'SAC' ? '/api/sac/search' : '/api/hsn/search';
+  const res = await fetch(`${endpoint}?${search.toString()}`);
   if (!res.ok) {
-    throw new Error('Failed to search HSN master registry.');
+    throw new Error(`Failed to search ${params.type === 'SAC' ? 'SAC' : 'HSN'} master registry.`);
   }
   return res.json();
 }
 
+export async function searchSacViaBackend(params: {
+  q?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<PaginatedHsnSearchResponse> {
+  return searchHsnViaBackend({ ...params, type: 'SAC' });
+}
+
 export async function validateProductViaBackend(product: any): Promise<{ valid: boolean; error?: string }> {
   const headers = await authHeaders();
+  const isService = product?.itemType === 'service';
   if (!headers['Authorization']) {
-    // When running in offline/local preview session, verify at minimum against /api/hsn/validate
-    const check = await validateHsnViaBackend(product.hsnCode);
+    const check = isService
+      ? await validateSacViaBackend(product.sacCode || product.hsnCode)
+      : await validateHsnViaBackend(product.hsnCode);
     return check.valid
       ? { valid: true }
-      : { valid: false, error: check.error || 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.' };
+      : {
+          valid: false,
+          error:
+            check.error ||
+            (isService
+              ? 'This SAC code does not exist in the SAC master.'
+              : 'This HSN code does not exist in the HSN master.'),
+        };
   }
 
   const res = await fetch('/api/products', {
@@ -102,31 +156,42 @@ export async function validateProductViaBackend(product: any): Promise<{ valid: 
   if (!res.ok) {
     return {
       valid: false,
-      error: data.error || 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.',
+      error: data.error || 'Classification validation failed on backend.',
     };
   }
   return { valid: true };
 }
 
 export async function validateDocumentViaBackend(
-  kind: 'sales' | 'purchase',
+  kind: 'sales' | 'purchase' | 'quotation' | 'return',
   invoice: any
 ): Promise<{ valid: boolean; error?: string }> {
   const headers = await authHeaders();
   if (!headers['Authorization']) {
     for (const line of invoice.items || []) {
-      const check = await validateHsnViaBackend(line.hsnCode, invoice.date);
+      const isService = line.itemType === 'service' || (Boolean(line.sacCode) && !line.hsnCode);
+      const check = isService
+        ? await validateSacViaBackend(line.sacCode || line.hsnCode, invoice.date)
+        : await validateHsnViaBackend(line.hsnCode, invoice.date);
       if (!check.valid) {
         return {
           valid: false,
-          error: `Line item "${line.name}": ${check.error || 'Invalid HSN code.'}`,
+          error: `Line item "${line.name}": ${check.error || 'Invalid HSN/SAC code.'}`,
         };
       }
     }
     return { valid: true };
   }
 
-  const endpoint = kind === 'purchase' ? '/api/purchases' : '/api/invoices';
+  const endpoint =
+    kind === 'purchase'
+      ? '/api/purchases'
+      : kind === 'quotation'
+      ? '/api/quotations'
+      : kind === 'return'
+      ? '/api/returns'
+      : '/api/invoices';
+
   const res = await fetch(endpoint, {
     method: 'POST',
     headers,
@@ -136,7 +201,7 @@ export async function validateDocumentViaBackend(
   if (!res.ok) {
     return {
       valid: false,
-      error: data.error || 'HSN validation failed on backend.',
+      error: data.error || 'HSN/SAC validation failed on backend.',
     };
   }
   return { valid: true };

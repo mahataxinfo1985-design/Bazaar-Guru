@@ -1,17 +1,47 @@
 import { Router } from 'express';
 import { HsnRepository, getHsnRepository } from '../hsn/hsnRepository';
 import { loadHsnDatasetIntoRepository } from '../hsn/hsnDatasetLoader';
-import { createAuthMiddleware, TokenVerifier } from '../auth/authMiddleware';
+import { createAuthMiddleware, AuthenticatedRequest, TokenVerifier } from '../auth/authMiddleware';
+
+function parsePaginationParams(req: any): { q?: string; limit: number; offset: number; error?: string } {
+  const rawQ = req.query.q;
+  if (rawQ !== undefined && typeof rawQ !== 'string') {
+    return { limit: 20, offset: 0, error: 'Query parameter "q" must be a string.' };
+  }
+  const q = typeof rawQ === 'string' ? rawQ : undefined;
+  if (q && q.length > 120) {
+    return { limit: 20, offset: 0, error: 'Search query exceeds maximum length of 120 characters.' };
+  }
+
+  const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : 20;
+  const rawOffset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
+  if (!Number.isFinite(rawLimit) || rawLimit < 1 || rawLimit > 50) {
+    return { limit: 20, offset: 0, error: 'Pagination "limit" must be between 1 and 50.' };
+  }
+  if (!Number.isFinite(rawOffset) || rawOffset < 0) {
+    return { limit: 20, offset: 0, error: 'Pagination "offset" must be 0 or greater.' };
+  }
+
+  return { q, limit: Math.floor(rawLimit), offset: Math.floor(rawOffset) };
+}
 
 export function createHsnRouter(options?: {
   repo?: HsnRepository;
   tokenVerifier?: TokenVerifier;
+  adminChecker?: (req: AuthenticatedRequest) => boolean;
 }) {
   const router = Router();
   const repo = options?.repo || getHsnRepository();
   const requireAuth = createAuthMiddleware(options?.tokenVerifier);
 
-  // Dataset coverage & metadata statistics
+  const isMasterAdmin = (req: AuthenticatedRequest): boolean => {
+    if (options?.adminChecker) return options.adminChecker(req);
+    const adminSecret = process.env.HSN_ADMIN_SECRET || process.env.SUPABASE_SECRET_KEY;
+    const supplied = req.headers['x-admin-secret'];
+    return Boolean(adminSecret && typeof supplied === 'string' && supplied === adminSecret);
+  };
+
+  // Dataset coverage & statistics
   router.get('/stats', (_req, res) => {
     try {
       return res.status(200).json(repo.getStats());
@@ -20,22 +50,34 @@ export function createHsnRouter(options?: {
     }
   });
 
-  // Search HSN/SAC by code, description, chapter, or heading
+  // Search HSN master (goods) with pagination & strict max limits
   router.get('/search', (req, res) => {
     try {
-      const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const page = parsePaginationParams(req);
+      if (page.error) {
+        return res.status(400).json({ error: page.error, code: 'INVALID_QUERY' });
+      }
       const chapter = typeof req.query.chapter === 'string' ? req.query.chapter : undefined;
       const heading = typeof req.query.heading === 'string' ? req.query.heading : undefined;
-      const codeType =
-        req.query.type === 'HSN' || req.query.type === 'SAC' ? req.query.type : undefined;
-      const limit = req.query.limit ? Number(req.query.limit) : 25;
 
-      const results = repo.search({ q, chapter, heading, codeType, limit });
+      // Preserve optional explicit ?type=SAC compatibility while defaulting to HSN master
+      const result =
+        req.query.type === 'SAC'
+          ? repo.searchSACCodes(page.q, { limit: page.limit, offset: page.offset })
+          : repo.searchHSNCodes(page.q, {
+              chapter,
+              heading,
+              limit: page.limit,
+              offset: page.offset,
+            });
       const stats = repo.getStats();
 
       return res.status(200).json({
-        results,
-        count: results.length,
+        results: result.results,
+        count: result.results.length,
+        total: result.total,
+        limit: result.limit,
+        offset: result.offset,
         datasetVersion: stats.datasetVersion,
         fullTariffLoaded: stats.fullTariffLoaded,
       });
@@ -44,13 +86,26 @@ export function createHsnRouter(options?: {
     }
   });
 
-  // Authoritative HSN validation endpoint
-  router.get('/validate/:code', (req, res) => {
+  // POST /api/hsn/validate — authoritative server-side HSN validation
+  router.post('/validate', (req, res) => {
     try {
-      const asOfDate = typeof req.query.date === 'string' ? req.query.date : undefined;
-      const result = repo.validateCode(req.params.code, asOfDate);
+      const code = req.body?.code;
+      const asOfDate = typeof req.body?.asOfDate === 'string' ? req.body.asOfDate : undefined;
+      if (typeof code !== 'string' && typeof code !== 'number') {
+        return res.status(400).json({
+          valid: false,
+          code: '',
+          errorCode: 'EMPTY_CODE',
+          error: 'HSN code must be provided as a string.',
+        });
+      }
+      const result = repo.validateHSNCode(String(code), asOfDate);
       if (!result.valid) {
-        return res.status(result.errorCode === 'INVALID_FORMAT' ? 400 : 404).json(result);
+        const status =
+          result.errorCode === 'INVALID_FORMAT' || result.errorCode === 'EMPTY_CODE' || result.errorCode === 'CLASSIFICATION_MISMATCH'
+            ? 400
+            : 404;
+        return res.status(status).json(result);
       }
       return res.status(200).json(result);
     } catch (err: any) {
@@ -58,14 +113,33 @@ export function createHsnRouter(options?: {
     }
   });
 
-  // Fetch single HSN record details
-  router.get('/:code', (req, res) => {
+  // GET /api/hsn/validate/:code — exact HSN validation endpoint
+  router.get('/validate/:code', (req, res) => {
     try {
-      const record = repo.getByCode(req.params.code);
+      const asOfDate = typeof req.query.date === 'string' ? req.query.date : undefined;
+      const result = repo.validateHSNCode(req.params.code, asOfDate);
+      if (!result.valid) {
+        const status =
+          result.errorCode === 'INVALID_FORMAT' || result.errorCode === 'EMPTY_CODE' || result.errorCode === 'CLASSIFICATION_MISMATCH'
+            ? 400
+            : 404;
+        return res.status(status).json(result);
+      }
+      return res.status(200).json(result);
+    } catch (err: any) {
+      return res.status(500).json({ valid: false, error: err?.message || 'HSN validation failed' });
+    }
+  });
+
+  // GET /api/hsn/:code — fetch exact single HSN record from hsn_master
+  router.get('/:code', async (req, res) => {
+    try {
+      const record = await repo.getHSNDetailsAsync(req.params.code);
       if (!record) {
         return res.status(404).json({
           valid: false,
           code: req.params.code,
+          errorCode: 'NOT_FOUND',
           error: 'This HSN code does not exist in the HSN master.',
         });
       }
@@ -75,8 +149,15 @@ export function createHsnRouter(options?: {
     }
   });
 
-  // Authenticated endpoint to import official CBIC CSV/JSON tariff dataset
-  router.post('/import', requireAuth, (req, res) => {
+  // POST /api/hsn/import — restricted strictly to privileged administrators (ordinary users get 403)
+  router.post('/import', requireAuth, (req: AuthenticatedRequest, res) => {
+    if (!isMasterAdmin(req)) {
+      return res.status(403).json({
+        error: 'Forbidden: Only authorized administrators can modify master HSN/SAC data.',
+        code: 'ADMIN_REQUIRED',
+      });
+    }
+
     try {
       const { content, format, datasetVersion, source, effectiveFrom } = req.body || {};
       if (!content || typeof content !== 'string') {

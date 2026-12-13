@@ -1,6 +1,7 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { X, Printer, Download, Share2 } from 'lucide-react';
 import { Invoice, BusinessProfile, Party } from '../../types';
+import type { BankAccount } from '../../types/banking';
 import { generateInvoicePDF } from '../../utils/pdfGenerator';
 import { exportInvoiceJSON } from '../../utils/exportHelpers';
 import {
@@ -8,11 +9,13 @@ import {
   hasConfiguredBankDetails,
   buildUpiPaymentUri,
   generateUpiQrDataUrl,
+  resolveEffectiveBusinessProfile,
 } from '../../utils/upiQr';
 
 interface DocumentViewerModalProps {
   invoice: Invoice | null;
   businessProfile: BusinessProfile;
+  bankAccounts?: BankAccount[];
   parties: Party[];
   onClose: () => void;
 }
@@ -20,6 +23,7 @@ interface DocumentViewerModalProps {
 export default function DocumentViewerModal({
   invoice,
   businessProfile,
+  bankAccounts = [],
   parties,
   onClose,
 }: DocumentViewerModalProps) {
@@ -29,20 +33,25 @@ export default function DocumentViewerModal({
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
+  const effectiveBusinessProfile = useMemo(
+    () => resolveEffectiveBusinessProfile(businessProfile, bankAccounts),
+    [businessProfile, bankAccounts]
+  );
+
   useEffect(() => {
     let cancelled = false;
-    if (!invoice || !businessProfile.upiId?.trim()) {
+    if (!invoice || !effectiveBusinessProfile.upiId?.trim()) {
       setQrDataUrl(null);
       return;
     }
-    const uri = buildUpiPaymentUri(businessProfile, invoice);
+    const uri = buildUpiPaymentUri(effectiveBusinessProfile, invoice);
     generateUpiQrDataUrl(uri).then((url) => {
       if (!cancelled) setQrDataUrl(url);
     });
     return () => {
       cancelled = true;
     };
-  }, [invoice, businessProfile]);
+  }, [invoice, effectiveBusinessProfile]);
 
   useEffect(() => {
     if (invoice) {
@@ -136,8 +145,8 @@ export default function DocumentViewerModal({
               const isClassic = theme === 'classic';
 
               const fontClass = isCompact || isMonochrome ? 'font-mono' : isElegant ? 'font-serif' : 'font-sans';
-              const showBankDetails = hasConfiguredBankDetails(businessProfile);
-              const showUpiQr = Boolean(businessProfile.upiId?.trim() && qrDataUrl);
+              const showBankDetails = hasConfiguredBankDetails(effectiveBusinessProfile);
+              const showUpiQr = Boolean(effectiveBusinessProfile.upiId?.trim() && qrDataUrl);
               const refNo = invoice.poNumber || invoice.referenceNumber || 'N/A';
               const termsText =
                 invoice.terms || businessProfile.termsTemplate || 'Thank you for doing business with us.';
@@ -434,20 +443,20 @@ export default function DocumentViewerModal({
                             }`}>
                               Bank Transfer Details
                             </div>
-                            {businessProfile.bankName?.trim() && (
-                              <p className="text-slate-700"><span className="font-semibold">Bank Name:</span> {businessProfile.bankName}</p>
+                            {effectiveBusinessProfile.bankName?.trim() && (
+                              <p className="text-slate-700"><span className="font-semibold">Bank Name:</span> {effectiveBusinessProfile.bankName}</p>
                             )}
-                            {businessProfile.bankAccount?.trim() && (
-                              <p className="text-slate-700 font-mono"><span className="font-sans font-semibold">A/C Number:</span> {businessProfile.bankAccount}</p>
+                            {effectiveBusinessProfile.bankAccount?.trim() && (
+                              <p className="text-slate-700 font-mono"><span className="font-sans font-semibold">A/C Number:</span> {effectiveBusinessProfile.bankAccount}</p>
                             )}
-                            {businessProfile.bankIFSC?.trim() && (
-                              <p className="text-slate-700 font-mono"><span className="font-sans font-semibold">IFSC:</span> {businessProfile.bankIFSC}</p>
+                            {effectiveBusinessProfile.bankIFSC?.trim() && (
+                              <p className="text-slate-700 font-mono"><span className="font-sans font-semibold">IFSC:</span> {effectiveBusinessProfile.bankIFSC}</p>
                             )}
-                            {businessProfile.bankBranch?.trim() && (
-                              <p className="text-slate-700"><span className="font-semibold">Branch:</span> {businessProfile.bankBranch}</p>
+                            {effectiveBusinessProfile.bankBranch?.trim() && (
+                              <p className="text-slate-700"><span className="font-semibold">Branch:</span> {effectiveBusinessProfile.bankBranch}</p>
                             )}
-                            {businessProfile.upiId?.trim() && (
-                              <p className="text-slate-700 font-mono"><span className="font-sans font-semibold">UPI ID:</span> {businessProfile.upiId}</p>
+                            {effectiveBusinessProfile.upiId?.trim() && (
+                              <p className="text-slate-700 font-mono"><span className="font-sans font-semibold">UPI ID:</span> {effectiveBusinessProfile.upiId}</p>
                             )}
                           </div>
                         )}
@@ -477,7 +486,7 @@ export default function DocumentViewerModal({
                               Scan to Pay (UPI)
                             </span>
                             <span className="text-[9px] font-mono text-slate-600 max-w-[110px] truncate">
-                              {businessProfile.upiId}
+                              {effectiveBusinessProfile.upiId}
                             </span>
                           </div>
                         )}
@@ -618,7 +627,7 @@ export default function DocumentViewerModal({
               onClick={async () => {
                 setIsDownloadingPdf(true);
                 try {
-                  await generateInvoicePDF(invoice, businessProfile, partyObj as any, theme, qrDataUrl);
+                  await generateInvoicePDF(invoice, effectiveBusinessProfile, partyObj as any, theme, qrDataUrl);
                 } finally {
                   setIsDownloadingPdf(false);
                 }
