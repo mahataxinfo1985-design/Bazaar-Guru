@@ -1,11 +1,10 @@
 import React, { useState } from 'react';
 import { 
   BookOpen, IndianRupee, ArrowUpRight, ArrowDownRight, Layers, FileSpreadsheet,
-  Plus, Search, Filter, ShieldCheck, Lock, Unlock, Eye, Calendar, RefreshCw, AlertCircle, CheckCircle2, X
+  Plus, Search, Filter, ShieldCheck, Eye, Calendar, RefreshCw, AlertCircle, CheckCircle2, X
 } from 'lucide-react';
 import { Account, JournalEntry, PaymentVoucher, AccountingPeriod, Party, Invoice, Expense } from '../../types';
 import { getAccountingOverviewMetrics, getComputedAccountBalances } from '../../services/accounting/accountingService';
-import { lockPeriod, reopenPeriod, getFinancialYearName } from '../../services/accounting/periodService';
 import { canDeleteAccount } from '../../services/accounting/chartOfAccounts';
 import { migrateExistingBusinessData, MigrationSummary } from '../../services/accounting/migration';
 import { formatCurrency } from '../../utils/decimal';
@@ -47,7 +46,7 @@ export default function AccountingView({
   onApplyMigratedJournals,
 }: AccountingViewProps) {
   // Navigation & Sub-views
-  const [activeTab, setActiveTab] = useState<'coa' | 'journals' | 'cashbank' | 'periods'>('coa');
+  const [activeTab, setActiveTab] = useState<'coa' | 'journals' | 'cashbank'>('coa');
   
   // Modals state
   const [accountModal, setAccountModal] = useState<{ isOpen: boolean; accountToEdit: Account | null }>({
@@ -205,7 +204,6 @@ export default function AccountingView({
           { id: 'coa', label: `Chart of Accounts (${accounts.length})` },
           { id: 'journals', label: `Journal Entries (${journalEntries.length})` },
           { id: 'cashbank', label: `Cash & Bank Registers (${paymentVouchers.length})` },
-          { id: 'periods', label: `Financial Periods (${accountingPeriods.length})` },
         ].map(tab => {
           const isActive = activeTab === tab.id;
           return (
@@ -565,85 +563,6 @@ export default function AccountingView({
                     </tr>
                   ))
                 )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* ======================================================== */}
-      {/* TAB 4: FINANCIAL PERIODS & AUDIT LOCK */}
-      {/* ======================================================== */}
-      {activeTab === 'periods' && (
-        <div className="space-y-4">
-          <div className="bg-white p-4 rounded-xl border border-[#E8DFCF] flex items-center justify-between shadow-2xs">
-            <div>
-              <h3 className="font-bold text-sm text-[#12263A]">Financial Years (Indian April–March Period)</h3>
-              <p className="text-xs text-[#3E5368] mt-0.5">
-                Locking an accounting period prevents any accidental backdated journal postings from altering audited balances.
-              </p>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-[#E8DFCF] bg-white shadow-2xs overflow-hidden">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-[#FFFBF3] border-b border-[#E8DFCF] text-[#3E5368] text-[10px] font-semibold tracking-wider">
-                  <th className="p-3.5">Period Name</th>
-                  <th className="p-3.5">Start Date</th>
-                  <th className="p-3.5">End Date</th>
-                  <th className="p-3.5 text-center">Audit Status</th>
-                  <th className="p-3.5 text-right">Lock / Unlock Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E8DFCF]">
-                {accountingPeriods.map((period) => (
-                  <tr key={period.id} className="hover:bg-[#FFFBF3] transition-colors">
-                    <td className="p-3.5 font-semibold text-[#12263A]">{period.name}</td>
-                    <td className="p-3.5 text-[#3E5368]">{period.startDate}</td>
-                    <td className="p-3.5 text-[#3E5368]">{period.endDate}</td>
-                    <td className="p-3.5 text-center">
-                      <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-sm text-[9px] font-semibold uppercase ${
-                        period.status === 'open'
-                          ? 'bg-[#E6F6EE] text-[#1E8E5A] border border-[#1E8E5A]/20'
-                          : period.status === 'locked'
-                          ? 'bg-[#FFF3DC] text-[#B7791F] border border-[#B7791F]/20'
-                          : 'bg-[#EEF2F6] text-[#3E5368] border border-[#E8DFCF]'
-                      }`}>
-                        {period.status === 'open' ? <Unlock size={10} /> : <Lock size={10} />}
-                        <span>{period.status}</span>
-                      </span>
-                    </td>
-                    <td className="p-3.5 text-right">
-                      {period.status === 'open' ? (
-                        <button
-                          onClick={() => {
-                            if (confirm(`Lock ${period.name}? No transactions dated between ${period.startDate} and ${period.endDate} can be posted until unlocked.`)) {
-                              const updated = lockPeriod(period.id, accountingPeriods);
-                              onUpdatePeriods(updated);
-                            }
-                          }}
-                          className="px-3 py-1 rounded-md bg-[#FFF3DC] hover:bg-[#FFF3DC]/80 text-[#B7791F] font-semibold text-xs transition cursor-pointer border border-[#B7791F]/30"
-                        >
-                          Lock Period
-                        </button>
-                      ) : (
-                        <button
-                          onClick={() => {
-                            const reason = prompt(`Enter authorized justification reason to reopen ${period.name}:`);
-                            if (reason && reason.trim()) {
-                              const updated = reopenPeriod(period.id, accountingPeriods, reason.trim());
-                              onUpdatePeriods(updated);
-                            }
-                          }}
-                          className="px-3 py-1 rounded-md bg-[#E6F6EE] hover:bg-[#E6F6EE]/80 text-[#1E8E5A] font-semibold text-xs transition cursor-pointer border border-[#1E8E5A]/30"
-                        >
-                          Reopen Period
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
               </tbody>
             </table>
           </div>

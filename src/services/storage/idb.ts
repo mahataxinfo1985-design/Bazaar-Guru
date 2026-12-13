@@ -561,7 +561,7 @@ export async function initializeLocalDatabase(): Promise<{
     const items: Item[] = [];
     const invoices: Invoice[] = [];
     const accounts = generateDefaultAccounts('local_business');
-    const accountingPeriods = [...DEFAULT_ACCOUNTING_PERIODS];
+    const accountingPeriods: AccountingPeriod[] = [];
     const bankAccounts = [...DEFAULT_BANK_ACCOUNTS];
     const cashAccounts = [...DEFAULT_CASH_ACCOUNTS];
     const warehouses = [DEFAULT_WAREHOUSE];
@@ -706,16 +706,8 @@ export async function initializeLocalDatabase(): Promise<{
   // Payment Vouchers
   const paymentVouchers = await db.getAll('payment_vouchers');
 
-  // Accounting Periods
-  let accountingPeriods = await db.getAll('accounting_periods');
-  if (accountingPeriods.length === 0) {
-    accountingPeriods = DEFAULT_ACCOUNTING_PERIODS;
-    const tx = db.transaction('accounting_periods', 'readwrite');
-    for (const ap of accountingPeriods) {
-      await tx.store.put(ap);
-    }
-    await tx.done;
-  }
+  // Accounting Periods (do not pre-seed closed legacy FY periods on fresh accounts)
+  const accountingPeriods = await db.getAll('accounting_periods');
 
   // Bank Accounts
   let bankAccounts = await db.getAll('bank_accounts');
@@ -840,6 +832,31 @@ export async function idbGetAll<K extends keyof InvoiceProDBSchema>(
   }
   const db = await getIDB();
   return (db as any).getAll(storeName);
+}
+
+export async function idbPutBatch<K extends keyof InvoiceProDBSchema>(
+  storeName: K,
+  values: InvoiceProDBSchema[K]['value'][],
+  clearFirst = false
+): Promise<void> {
+  if (typeof indexedDB === 'undefined') {
+    const mem = getMemoryStore(storeName as string);
+    if (clearFirst) mem.clear();
+    for (const val of values) {
+      const key = (val as any).id || (val as any).key || String(Date.now());
+      mem.set(key, val);
+    }
+    return;
+  }
+  const db = await getIDB();
+  const tx = (db as any).transaction(storeName, 'readwrite');
+  if (clearFirst) {
+    await tx.store.clear();
+  }
+  if (values.length > 0) {
+    await Promise.all(values.map((v) => tx.store.put(v)));
+  }
+  await tx.done;
 }
 
 export { DEFAULT_BUSINESS_PROFILE };

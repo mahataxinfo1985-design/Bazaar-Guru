@@ -5,6 +5,8 @@ import { BackupValidator } from '../src/services/backup/BackupValidator';
 import { BackupMigrationService } from '../src/services/backup/BackupMigrationService';
 import { InvBakAdapter } from '../src/services/backup/InvBakAdapter';
 import { JsonBackupAdapter } from '../src/services/backup/JsonBackupAdapter';
+import { BackupManager } from '../src/services/backup/BackupManager';
+import { clearMemoryStores, idbGetAll, idbPut } from '../src/services/storage/idb';
 import { calculateSha256 } from '../src/services/sync/cryptoUtils';
 
 describe('Phase 7: Unified Multi-Format Backup Manager Regression Suite', () => {
@@ -123,5 +125,48 @@ describe('Phase 7: Unified Multi-Format Backup Manager Regression Suite', () => 
     fs.closeSync(fd);
     assert.strictEqual(hdr[0], 0x50);
     assert.strictEqual(hdr[1], 0x4b);
+  });
+
+  it('5. Exports and restores .invbak and .json archives end-to-end with duplicate prevention', async () => {
+    clearMemoryStores();
+    await idbPut('profile', {
+      id: 'primary_profile',
+      name: 'Test Rubber Enterprise',
+      gstin: '27AAACT1234F1Z5',
+      state: 'Maharashtra',
+      address: 'Vasai',
+      phone: '9999999999',
+      email: 'test@example.com',
+      bankName: '',
+      bankAccount: '',
+      bankIFSC: '',
+      bankBranch: '',
+    });
+    await idbPut('parties', { id: 'p_1', name: 'Customer One', phone: '9888888888', billingAddress: 'Mumbai', state: 'Maharashtra', outstandingBalance: 500, type: 'customer' });
+    await idbPut('items', { id: 'it_1', name: 'Rubber Sheet', hsnCode: '4016', unit: 'PCS', unitPrice: 100, gstRate: 18, stockQty: 25 });
+
+    const mgr = new BackupManager();
+    const invbak = await mgr.invBak.exportBackup('Test Rubber Enterprise');
+    const jsonbak = await mgr.jsonAdapter.exportBackup('Test Rubber Enterprise');
+    assert.ok(invbak.filename.endsWith('.invbak'));
+    assert.ok(jsonbak.filename.endsWith('.json'));
+    assert.strictEqual(invbak.checksum, jsonbak.checksum);
+
+    const preview = await mgr.invBak.preview(invbak.content);
+    assert.strictEqual(preview.valid, true);
+    assert.strictEqual(preview.checksumMatch, true);
+    assert.strictEqual(preview.summary.businessName, 'Test Rubber Enterprise');
+
+    // Wipe stores & restore cleanly
+    clearMemoryStores();
+    const report = await mgr.restore(preview, 'empty_business');
+    assert.strictEqual(report.success, true);
+    assert.ok(report.recordsRestored >= 3);
+    const restoredParties = await idbGetAll('parties');
+    const restoredItems = await idbGetAll('items');
+    assert.strictEqual(restoredParties.length, 1);
+    assert.strictEqual(restoredParties[0].name, 'Customer One');
+    assert.strictEqual(restoredItems.length, 1);
+    assert.strictEqual(restoredItems[0].hsnCode, '4016');
   });
 });

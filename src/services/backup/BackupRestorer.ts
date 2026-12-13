@@ -1,4 +1,4 @@
-import { getIDB } from '../storage/idb';
+import { idbClear, idbGetAll, idbPut, idbPutBatch } from '../storage/idb';
 import { createPreRestoreSnapshot, applyParsedBackupToIDB } from '../storage/backupRestore';
 import { pushLocalDataToCloud } from '../storage/cloudMigrator';
 import { supabase } from '../../lib/supabase';
@@ -52,22 +52,32 @@ export class BackupRestorer {
     let snapshotId: string | undefined;
     try {
       snapshotId = await createPreRestoreSnapshot();
-      const db = await getIDB();
+      const [profiles, parties, items, invoices, expenses, journalEntries, paymentVouchers, bankAccounts] =
+        await Promise.all([
+          idbGetAll('profile'),
+          idbGetAll('parties'),
+          idbGetAll('items'),
+          idbGetAll('invoices'),
+          idbGetAll('expenses'),
+          idbGetAll('journal_entries'),
+          idbGetAll('payment_vouchers'),
+          idbGetAll('bank_accounts'),
+        ]);
       const snapshotData = {
-        profile: await db.get('profile', 'primary_profile'),
-        parties: await db.getAll('parties'),
-        items: await db.getAll('items'),
-        invoices: await db.getAll('invoices'),
-        expenses: await db.getAll('expenses'),
-        journalEntries: await db.getAll('journal_entries'),
-        paymentVouchers: await db.getAll('payment_vouchers'),
-        bankAccounts: await db.getAll('bank_accounts'),
+        profile: profiles.find((p: any) => p.id === 'primary_profile') || profiles[0],
+        parties,
+        items,
+        invoices,
+        expenses,
+        journalEntries,
+        paymentVouchers,
+        bankAccounts,
       };
       if (typeof sessionStorage !== 'undefined') {
         sessionStorage.setItem(ROLLBACK_STORAGE_KEY, JSON.stringify({ snapshotId, snapshotData }));
       }
     } catch {
-      // ignore if sessionStorage quota exceeded
+      // ignore if sessionStorage quota exceeded or unavailable
     }
 
     const effectiveMode: 'empty_business' | 'safe_merge' =
@@ -130,8 +140,7 @@ export class BackupRestorer {
     if (effectiveMode === 'empty_business' && typeof localStorage !== 'undefined') {
       localStorage.removeItem('bazaar_guru_dismissed_notifications_v1');
       localStorage.removeItem('bazaar_guru_complete_settings_v1');
-      const db = await getIDB().catch(() => null);
-      if (db) await db.clear('notifications').catch(() => {});
+      await idbClear('notifications').catch(() => {});
     }
 
     const totalIncoming = Object.values(preview.summary?.details || {}).reduce(
@@ -158,7 +167,6 @@ export class BackupRestorer {
     const raw = sessionStorage.getItem(ROLLBACK_STORAGE_KEY);
     if (!raw) return false;
     const { snapshotData } = JSON.parse(raw);
-    const db = await getIDB();
 
     const pairs: Array<[string, any[]]> = [
       ['parties', snapshotData.parties || []],
@@ -171,16 +179,11 @@ export class BackupRestorer {
     ];
 
     if (snapshotData.profile) {
-      await db.put('profile', { ...snapshotData.profile, id: 'primary_profile' });
+      await idbPut('profile', { ...snapshotData.profile, id: 'primary_profile' });
     }
-    for (const [store, list] of pairs) {
-      const tx = db.transaction(store as any, 'readwrite');
-      await tx.store.clear();
-      for (const item of list) {
-        await tx.store.put(item);
-      }
-      await tx.done;
-    }
+    await Promise.all(
+      pairs.map(([store, list]) => idbPutBatch(store as any, list, true))
+    );
     sessionStorage.removeItem(ROLLBACK_STORAGE_KEY);
     return true;
   }

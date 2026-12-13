@@ -1,4 +1,4 @@
-import { getIDB } from '../storage/idb';
+import { idbGetAll } from '../storage/idb';
 import { BusinessBackupV3 } from '../../types/sync';
 import { BackupFormat, UnifiedRestorePreview } from './BackupTypes';
 
@@ -24,10 +24,11 @@ export class BackupValidator {
       };
     }
 
-    const db = await getIDB();
-    const existingInvoices = await db.getAll('invoices');
-    const existingParties = await db.getAll('parties');
-    const existingItems = await db.getAll('items');
+    const [existingInvoices, existingParties, existingItems] = await Promise.all([
+      idbGetAll('invoices'),
+      idbGetAll('parties'),
+      idbGetAll('items'),
+    ]);
 
     const existingInvNums = new Set(existingInvoices.map((i: any) => i.invoiceNumber));
     const existingPartyIds = new Set(existingParties.map((p: any) => p.id));

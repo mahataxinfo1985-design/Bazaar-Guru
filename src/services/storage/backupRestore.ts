@@ -5,7 +5,7 @@
  * and duplicate-prevention across all 18 business datasets.
  */
 
-import { getIDB, idbPut } from './idb';
+import { getIDB, idbGetAll, idbPut, idbPutBatch, idbClear } from './idb';
 import { calculateSha256 } from '../sync/cryptoUtils';
 import { 
   BusinessBackupV3, 
@@ -16,36 +16,62 @@ import {
 import { BusinessProfile } from '../../types';
 
 /**
- * Gathers complete business data across all 18 IndexedDB tables
+ * Gathers complete business data across all 18 business datasets
  */
 export async function collectCompleteBusinessData(): Promise<BusinessBackupV3['data']> {
-  const db = await getIDB();
+  const [
+    profiles,
+    parties,
+    items,
+    warehouses,
+    invoices,
+    expenses,
+    accounts,
+    journalEntries,
+    paymentVouchers,
+    accountingPeriods,
+    bankAccounts,
+    cashAccounts,
+    fundTransfers,
+    chequeRecords,
+    bankStatements,
+    bankStatementLines,
+    bankReconciliations,
+    stockMovements,
+    inventoryLayers,
+    productBatches,
+    stockTransfers,
+    stockAdjustments,
+    rawAttachments,
+  ] = await Promise.all([
+    idbGetAll('profile'),
+    idbGetAll('parties'),
+    idbGetAll('items'),
+    idbGetAll('warehouses'),
+    idbGetAll('invoices'),
+    idbGetAll('expenses'),
+    idbGetAll('accounts'),
+    idbGetAll('journal_entries'),
+    idbGetAll('payment_vouchers'),
+    idbGetAll('accounting_periods'),
+    idbGetAll('bank_accounts'),
+    idbGetAll('cash_accounts'),
+    idbGetAll('fund_transfers'),
+    idbGetAll('cheque_records'),
+    idbGetAll('bank_statements'),
+    idbGetAll('bank_statement_lines'),
+    idbGetAll('bank_reconciliations'),
+    idbGetAll('stock_movements'),
+    idbGetAll('inventory_layers'),
+    idbGetAll('product_batches'),
+    idbGetAll('stock_transfers'),
+    idbGetAll('stock_adjustments'),
+    idbGetAll('sync_attachments'),
+  ]);
 
-  const profile = (await db.get('profile', 'primary_profile')) || ({} as BusinessProfile);
-  const parties = await db.getAll('parties');
-  const items = await db.getAll('items');
-  const warehouses = await db.getAll('warehouses');
-  const invoices = await db.getAll('invoices');
-  const expenses = await db.getAll('expenses');
-  const accounts = await db.getAll('accounts');
-  const journalEntries = await db.getAll('journal_entries');
-  const paymentVouchers = await db.getAll('payment_vouchers');
-  const accountingPeriods = await db.getAll('accounting_periods');
-  const bankAccounts = await db.getAll('bank_accounts');
-  const cashAccounts = await db.getAll('cash_accounts');
-  const fundTransfers = await db.getAll('fund_transfers');
-  const chequeRecords = await db.getAll('cheque_records');
-  const bankStatements = await db.getAll('bank_statements');
-  const bankStatementLines = await db.getAll('bank_statement_lines');
-  const bankReconciliations = await db.getAll('bank_reconciliations');
-  const stockMovements = await db.getAll('stock_movements');
-  const inventoryLayers = await db.getAll('inventory_layers');
-  const productBatches = await db.getAll('product_batches');
-  const stockTransfers = await db.getAll('stock_transfers');
-  const stockAdjustments = await db.getAll('stock_adjustments');
+  const profile =
+    (profiles.find((p: any) => p.id === 'primary_profile') || profiles[0] || {}) as BusinessProfile;
 
-  // Attachments manifest (omits heavy binary data for the lightweight backup file)
-  const rawAttachments = await db.getAll('sync_attachments');
   const attachmentsManifest = rawAttachments.map(a => ({
     id: a.id,
     fileName: a.fileName,
@@ -395,7 +421,6 @@ export async function restoreBusinessBackup(
     };
   }
 
-  const db = await getIDB();
   let snapshotId: string | undefined;
 
   // Create pre-restore safety snapshot
@@ -407,7 +432,7 @@ export async function restoreBusinessBackup(
     }
   }
 
-  return applyParsedBackupToIDB(validation.parsedData.data as BusinessBackupV3['data'], mode, snapshotId, db);
+  return applyParsedBackupToIDB(validation.parsedData.data as BusinessBackupV3['data'], mode, snapshotId);
 }
 
 /**
@@ -417,10 +442,8 @@ export async function restoreBusinessBackup(
 export async function applyParsedBackupToIDB(
   incoming: BusinessBackupV3['data'],
   mode: 'empty_business' | 'safe_merge' = 'empty_business',
-  snapshotId?: string,
-  existingDb?: any
+  snapshotId?: string
 ): Promise<RestoreExecutionResult> {
-  const db = existingDb || (await getIDB());
   let restoredCount = 0;
 
   const storeNamesMap: Record<string, string> = {
@@ -449,25 +472,22 @@ export async function applyParsedBackupToIDB(
 
   if (mode === 'empty_business') {
     if (incoming.profile) {
-      await db.put('profile', { ...incoming.profile, id: 'primary_profile' });
+      await idbPut('profile', { ...incoming.profile, id: 'primary_profile' });
       restoredCount++;
     }
 
-    for (const [key, storeName] of Object.entries(storeNamesMap)) {
-      const records = (incoming as any)[key] || [];
-      const tx = db.transaction(storeName as any, 'readwrite');
-      await tx.store.clear();
-      if (records.length > 0) {
-        await Promise.all(records.map((item: any) => tx.store.put(item)));
+    await Promise.all(
+      Object.entries(storeNamesMap).map(async ([key, storeName]) => {
+        const records = (incoming as any)[key] || [];
+        await idbPutBatch(storeName as any, records, true);
         restoredCount += records.length;
-      }
-      await tx.done;
-    }
+      })
+    );
   } else {
     for (const [key, storeName] of Object.entries(storeNamesMap)) {
       const records = (incoming as any)[key] || [];
       if (records.length === 0) continue;
-      const existingAll = await (db as any).getAll(storeName);
+      const existingAll = await idbGetAll(storeName as any);
       const existingIds = new Set(existingAll.map((r: any) => r.id));
 
       const toInsert = records.filter((item: any) => {
@@ -477,9 +497,7 @@ export async function applyParsedBackupToIDB(
       });
 
       if (toInsert.length > 0) {
-        const tx = db.transaction(storeName as any, 'readwrite');
-        await Promise.all(toInsert.map((item: any) => tx.store.put(item)));
-        await tx.done;
+        await idbPutBatch(storeName as any, toInsert, false);
         restoredCount += toInsert.length;
       }
     }

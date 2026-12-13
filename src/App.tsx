@@ -151,7 +151,7 @@ export default function App() {
   const [accounts, setAccounts] = useState<Account[]>(DEFAULT_CHART_OF_ACCOUNTS);
   const [journalEntries, setJournalEntries] = useState<JournalEntry[]>([]);
   const [paymentVouchers, setPaymentVouchers] = useState<PaymentVoucher[]>([]);
-  const [accountingPeriods, setAccountingPeriods] = useState<AccountingPeriod[]>(DEFAULT_ACCOUNTING_PERIODS);
+  const [accountingPeriods, setAccountingPeriods] = useState<AccountingPeriod[]>([]);
 
   // Inventory State
   const [warehouses, setWarehouses] = useState<Warehouse[]>([DEFAULT_WAREHOUSE]);
@@ -434,7 +434,7 @@ export default function App() {
             syncStore('bank_accounts', effectiveBanks),
             syncStore('payment_vouchers', effectiveVouchers),
             syncStore('journal_entries', effectiveJournals),
-            ...(effectiveAccounts.length > 0 ? [syncStore('accounts', effectiveAccounts)] : []),
+            syncStore('accounts', effectiveAccounts.length > 0 ? effectiveAccounts : DEFAULT_CHART_OF_ACCOUNTS),
             ...(effectiveWarehouses.length > 0 ? [syncStore('warehouses', effectiveWarehouses)] : []),
           ]);
 
