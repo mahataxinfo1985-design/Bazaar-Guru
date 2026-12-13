@@ -68,8 +68,58 @@ import { BusinessAuditEvent } from '../../types/workspace';
 
 interface SettingsViewProps {
   businessProfile: BusinessProfile;
-  onUpdateProfile: (profile: BusinessProfile) => void;
+  onUpdateProfile: (profile: BusinessProfile, completeSettings?: CompleteBusinessSettings) => void | Promise<void>;
   onRestoreSuccess: () => void | Promise<void>;
+}
+
+/**
+ * Optimizes uploaded logo/signature images to lightweight PNG Data URLs (preserving alpha)
+ * so jsPDF embedding, browser storage, and cloud snapshots all remain fast and reliable.
+ */
+async function optimizeBrandImage(file: File, maxDimension = 640): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please upload a valid image file (PNG, JPG, WebP, or SVG).');
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error('Image size must be 5 MB or smaller.');
+  }
+
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read selected image file.'));
+    reader.readAsDataURL(file);
+  });
+
+  if (file.type === 'image/svg+xml' || typeof document === 'undefined') {
+    return rawDataUrl;
+  }
+
+  return await new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, maxDimension / Math.max(img.width || 1, img.height || 1));
+        const targetW = Math.max(1, Math.round((img.width || maxDimension) * scale));
+        const targetH = Math.max(1, Math.round((img.height || maxDimension) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawDataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const out = canvas.toDataURL('image/png', 0.9);
+        resolve(out.length < rawDataUrl.length ? out : rawDataUrl);
+      } catch {
+        resolve(rawDataUrl);
+      }
+    };
+    img.onerror = () => resolve(rawDataUrl);
+    img.src = rawDataUrl;
+  });
 }
 
 type SettingsTab =
@@ -170,13 +220,18 @@ export default function SettingsView({
     }
   }, [activeTab]);
 
+  // Persist helper used both by Save Changes and immediate asset uploads/removals
+  const persistSettingsImmediately = async (nextSettings: CompleteBusinessSettings, noticeText: string) => {
+    const updatedProfile = await saveCompleteSettings(nextSettings);
+    await onUpdateProfile(updatedProfile, nextSettings);
+    setSaveSuccessMessage(noticeText);
+    setTimeout(() => setSaveSuccessMessage(null), 4000);
+  };
+
   // Handle Save
   const handleSaveAll = async () => {
     try {
-      const updatedProfile = await saveCompleteSettings(settings);
-      onUpdateProfile(updatedProfile);
-      setSaveSuccessMessage('Settings successfully saved and synchronized!');
-      setTimeout(() => setSaveSuccessMessage(null), 4000);
+      await persistSettingsImmediately(settings, 'Settings successfully saved and synchronized!');
     } catch (err: any) {
       alert(`Error saving settings: ${err.message}`);
     }
@@ -212,33 +267,37 @@ export default function SettingsView({
     }
   };
 
-  // Upload Logo
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Upload Logo (optimizes and persists immediately)
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setSettings((prev) => ({
-          ...prev,
-          branding: { ...prev.branding, logoUrl: reader.result as string }
-        }));
+    if (!file) return;
+    try {
+      const dataUrl = await optimizeBrandImage(file, 640);
+      const nextSettings: CompleteBusinessSettings = {
+        ...settings,
+        branding: { ...settings.branding, logoUrl: dataUrl },
       };
-      reader.readAsDataURL(file);
+      setSettings(nextSettings);
+      await persistSettingsImmediately(nextSettings, 'Business logo saved persistently!');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to upload logo.');
     }
   };
 
-  // Upload Signature
-  const handleSignatureUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Upload Signature (optimizes and persists immediately)
+  const handleSignatureUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setSettings((prev) => ({
-          ...prev,
-          branding: { ...prev.branding, signatureUrl: reader.result as string }
-        }));
+    if (!file) return;
+    try {
+      const dataUrl = await optimizeBrandImage(file, 640);
+      const nextSettings: CompleteBusinessSettings = {
+        ...settings,
+        branding: { ...settings.branding, signatureUrl: dataUrl },
       };
-      reader.readAsDataURL(file);
+      setSettings(nextSettings);
+      await persistSettingsImmediately(nextSettings, 'Authorized signature saved persistently!');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to upload signature.');
     }
   };
 
@@ -773,12 +832,14 @@ export default function SettingsView({
                       {settings.branding.logoUrl && (
                         <button
                           type="button"
-                          onClick={() =>
-                            setSettings({
+                          onClick={async () => {
+                            const nextSettings: CompleteBusinessSettings = {
                               ...settings,
-                              branding: { ...settings.branding, logoUrl: '' }
-                            })
-                          }
+                              branding: { ...settings.branding, logoUrl: '' },
+                            };
+                            setSettings(nextSettings);
+                            await persistSettingsImmediately(nextSettings, 'Business logo removed.');
+                          }}
                           className="text-[11px] text-[#C23B3B] hover:underline cursor-pointer"
                         >
                           Remove Logo
@@ -812,12 +873,14 @@ export default function SettingsView({
                       {settings.branding.signatureUrl && (
                         <button
                           type="button"
-                          onClick={() =>
-                            setSettings({
+                          onClick={async () => {
+                            const nextSettings: CompleteBusinessSettings = {
                               ...settings,
-                              branding: { ...settings.branding, signatureUrl: '' }
-                            })
-                          }
+                              branding: { ...settings.branding, signatureUrl: '' },
+                            };
+                            setSettings(nextSettings);
+                            await persistSettingsImmediately(nextSettings, 'Authorized signature removed.');
+                          }}
                           className="text-[11px] text-[#C23B3B] hover:underline cursor-pointer"
                         >
                           Remove Signature
@@ -839,7 +902,7 @@ export default function SettingsView({
                       branding: { ...settings.branding, tagline: e.target.value }
                     })
                   }
-                  placeholder="Reliable GST Invoicing & Accounting Software That Works Offline"
+                  placeholder="Reliable Cloud GST Invoicing & Accounting Software"
                   className="w-full h-10 rounded-lg border border-[#E8DFCF] px-3 text-xs bg-[#FFFBF3] text-[#12263A] focus:bg-white focus:border-[#3BA0E6] focus:outline-hidden"
                 />
               </div>

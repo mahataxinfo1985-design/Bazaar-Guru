@@ -148,6 +148,7 @@ export default function App() {
   const [items, setItems] = useState<Item[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [profile, setProfile] = useState<BusinessProfile>(DEFAULT_BUSINESS_PROFILE);
+  const completeSettingsRef = useRef<any>(null);
   const [accounts, setAccounts] = useState<Account[]>(DEFAULT_CHART_OF_ACCOUNTS);
   const [journalEntries, setJournalEntries] = useState<JournalEntry[]>([]);
   const [paymentVouchers, setPaymentVouchers] = useState<PaymentVoucher[]>([]);
@@ -393,29 +394,36 @@ export default function App() {
           upiId: ''
         };
       }
-      setProfile(activeProfile);
-      setParties(effectiveParties);
-      setItems(effectiveItems);
-      setInvoices(effectiveInvoices);
-      setExpenses(effectiveExpenses);
-      setPaymentVouchers(effectiveVouchers);
-      setJournalEntries(effectiveJournals);
-      setBankAccounts(effectiveBanks);
-      if (effectiveStockMovements.length > 0) {
-        setStockMovements(effectiveStockMovements);
-      }
-      if (effectiveWarehouses.length > 0) {
-        setWarehouses(effectiveWarehouses);
-      }
-      if (effectiveAccounts.length > 0) {
-        setAccounts(effectiveAccounts);
+
+      // Preserve branding assets from snapshot if relational profile omitted them
+      if (cloudSnapshot?.profile) {
+        if (!activeProfile.logoUrl && cloudSnapshot.profile.logoUrl) {
+          activeProfile = { ...activeProfile, logoUrl: cloudSnapshot.profile.logoUrl };
+        }
+        if (!activeProfile.signatureUrl && cloudSnapshot.profile.signatureUrl) {
+          activeProfile = { ...activeProfile, signatureUrl: cloudSnapshot.profile.signatureUrl };
+        }
       }
 
-      // Synchronize local IDB cache cleanly in parallel batches
+      const hydratedCompleteSettings = cloudSnapshot?.completeSettings || null;
+      if (hydratedCompleteSettings) {
+        completeSettingsRef.current = hydratedCompleteSettings;
+        try {
+          localStorage.setItem('bazaar_guru_complete_settings_v1', JSON.stringify(hydratedCompleteSettings));
+        } catch {
+          // ignore localStorage quota overflow; IDB + cloud snapshot are authoritative
+        }
+      }
+
+      // Synchronize local IDB cache BEFORE updating React profile state so SettingsView picks up completeSettings immediately
       const db = await getIDB().catch(() => null);
       if (db) {
         try {
-          await db.put('profile', { ...activeProfile, id: 'primary_profile' });
+          await db.put('profile', {
+            ...activeProfile,
+            id: 'primary_profile',
+            ...(hydratedCompleteSettings ? { completeSettings: hydratedCompleteSettings } : {}),
+          } as any);
 
           const syncStore = async (storeName: string, records: any[]) => {
             const tx = db.transaction(storeName as any, 'readwrite');
@@ -443,6 +451,25 @@ export default function App() {
           console.warn('Could not synchronize IDB cache', dbErr);
         }
       }
+
+      setProfile(activeProfile);
+      setParties(effectiveParties);
+      setItems(effectiveItems);
+      setInvoices(effectiveInvoices);
+      setExpenses(effectiveExpenses);
+      setPaymentVouchers(effectiveVouchers);
+      setJournalEntries(effectiveJournals);
+      setBankAccounts(effectiveBanks);
+      if (effectiveStockMovements.length > 0) {
+        setStockMovements(effectiveStockMovements);
+      }
+      if (effectiveWarehouses.length > 0) {
+        setWarehouses(effectiveWarehouses);
+      }
+      if (effectiveAccounts.length > 0) {
+        setAccounts(effectiveAccounts);
+      }
+
       cloudHydratedRef.current = true;
       window.dispatchEvent(new CustomEvent('bg-data-updated'));
     } catch (err) {
@@ -533,14 +560,18 @@ export default function App() {
         setPaymentVouchers([]);
         setJournalEntries([]);
         setBankAccounts([]);
+        completeSettingsRef.current = null;
         setProfile(DEFAULT_BUSINESS_PROFILE);
         const db = await getIDB().catch(() => null);
         if (db) {
           await Promise.all([
+            db.clear('profile').catch(() => {}),
             db.clear('parties').catch(() => {}),
             db.clear('items').catch(() => {}),
             db.clear('invoices').catch(() => {}),
             db.clear('expenses').catch(() => {}),
+            db.clear('journal_entries').catch(() => {}),
+            db.clear('payment_vouchers').catch(() => {}),
             db.clear('bank_accounts').catch(() => {}),
             db.clear('notifications').catch(() => {}),
           ]);
@@ -564,27 +595,64 @@ export default function App() {
     };
   }, []);
 
-  // Debounced cloud snapshot persistence after initial hydration so normal edits also survive reloads
+  // Always track latest workspace state for immediate snapshot flush without debounce race
+  const latestWorkspaceRef = useRef<any>(null);
+  latestWorkspaceRef.current = {
+    profile,
+    completeSettings: completeSettingsRef.current,
+    parties,
+    items,
+    warehouses,
+    invoices,
+    expenses,
+    accounts,
+    journalEntries,
+    paymentVouchers,
+    bankAccounts,
+    cashAccounts,
+    stockMovements,
+  };
+
+  const flushWorkspaceSnapshot = useCallback(async (overrides?: Record<string, any>) => {
+    if (!user?.id) return;
+    const payload = {
+      ...latestWorkspaceRef.current,
+      ...(overrides || {}),
+    };
+    latestWorkspaceRef.current = payload;
+    await saveCloudWorkspaceSnapshot(payload).catch(() => {});
+  }, [user?.id]);
+
+  // Fast 250ms debounced cloud snapshot persistence after initial hydration so all normal edits survive reloads
   useEffect(() => {
     if (!user?.id || !cloudHydratedRef.current) return;
     const timer = setTimeout(() => {
-      saveCloudWorkspaceSnapshot({
-        profile,
-        parties,
-        items,
-        warehouses,
-        invoices,
-        expenses,
-        accounts,
-        journalEntries,
-        paymentVouchers,
-        bankAccounts,
-        cashAccounts,
-        stockMovements,
-      }).catch(() => {});
-    }, 1200);
+      flushWorkspaceSnapshot().catch(() => {});
+    }, 250);
     return () => clearTimeout(timer);
-  }, [user?.id, profile, parties, items, warehouses, invoices, expenses, accounts, journalEntries, paymentVouchers, bankAccounts, cashAccounts, stockMovements]);
+  }, [user?.id, profile, parties, items, warehouses, invoices, expenses, accounts, journalEntries, paymentVouchers, bankAccounts, cashAccounts, stockMovements, flushWorkspaceSnapshot]);
+
+  // Flush workspace state cleanly with keepalive if user closes or refreshes tab immediately after a change
+  useEffect(() => {
+    const handlePageHide = () => {
+      if (!user?.id || !cloudHydratedRef.current || !session?.access_token) return;
+      try {
+        fetch('/api/workspace/snapshot', {
+          method: 'PUT',
+          keepalive: true,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({ data: latestWorkspaceRef.current }),
+        }).catch(() => {});
+      } catch {
+        // ignore keepalive failure
+      }
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => window.removeEventListener('pagehide', handlePageHide);
+  }, [user?.id, session?.access_token]);
 
   // Sync active view into session storage to preserve state across tab switches
   useEffect(() => {
@@ -1382,14 +1450,23 @@ export default function App() {
     }
   };
 
-  // 9. Settings CRUD
-  const handleSaveSettings = async (newProfile: BusinessProfile) => {
+  // 9. Settings CRUD (persists immediately to IDB + Cloud Snapshot + SQL so logos/signatures/fields survive refresh)
+  const handleSaveSettings = async (newProfile: BusinessProfile, newCompleteSettings?: any) => {
     try {
-      await idbPut('profile', { ...newProfile, id: 'primary_profile' });
-      setProfile(newProfile);
-      if (user?.id) {
-        upsertProfile(newProfile, user.id).catch(() => {});
+      const nextComplete = newCompleteSettings || completeSettingsRef.current;
+      if (nextComplete) {
+        completeSettingsRef.current = nextComplete;
       }
+      await idbPut('profile', {
+        ...newProfile,
+        id: 'primary_profile',
+        ...(nextComplete ? { completeSettings: nextComplete } : {}),
+      } as any);
+      setProfile(newProfile);
+      await Promise.all([
+        user?.id ? upsertProfile(newProfile, user.id).catch(() => {}) : Promise.resolve(),
+        flushWorkspaceSnapshot({ profile: newProfile, completeSettings: nextComplete }),
+      ]);
       await refreshPendingCount();
       if (isOnline) triggerSync();
     } catch (err: any) {

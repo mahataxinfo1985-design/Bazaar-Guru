@@ -8,43 +8,60 @@ import { upsertProfile } from '../../lib/db';
 
 const SETTINGS_STORAGE_KEY = 'bazaar_guru_complete_settings_v1';
 
+function mergeWithDefaults(parsed: any): CompleteBusinessSettings {
+  return {
+    ...DEFAULT_COMPLETE_SETTINGS,
+    ...parsed,
+    identity: { ...DEFAULT_COMPLETE_SETTINGS.identity, ...(parsed?.identity || {}) },
+    contact: { ...DEFAULT_COMPLETE_SETTINGS.contact, ...(parsed?.contact || {}) },
+    branding: { ...DEFAULT_COMPLETE_SETTINGS.branding, ...(parsed?.branding || {}) },
+    primaryBank: { ...DEFAULT_COMPLETE_SETTINGS.primaryBank, ...(parsed?.primaryBank || {}) },
+    secondaryBank: { ...DEFAULT_COMPLETE_SETTINGS.secondaryBank, ...(parsed?.secondaryBank || {}) },
+    financialYear: { ...DEFAULT_COMPLETE_SETTINGS.financialYear, ...(parsed?.financialYear || {}) },
+    regional: { ...DEFAULT_COMPLETE_SETTINGS.regional, ...(parsed?.regional || {}) },
+    invoiceDefaults: { ...DEFAULT_COMPLETE_SETTINGS.invoiceDefaults, ...(parsed?.invoiceDefaults || {}) },
+    invoiceAppearance: { ...DEFAULT_COMPLETE_SETTINGS.invoiceAppearance, ...(parsed?.invoiceAppearance || {}) },
+    documentDefaults: { ...DEFAULT_COMPLETE_SETTINGS.documentDefaults, ...(parsed?.documentDefaults || {}) },
+    printExport: { ...DEFAULT_COMPLETE_SETTINGS.printExport, ...(parsed?.printExport || {}) },
+    taxGst: { ...DEFAULT_COMPLETE_SETTINGS.taxGst, ...(parsed?.taxGst || {}) },
+    inventory: { ...DEFAULT_COMPLETE_SETTINGS.inventory, ...(parsed?.inventory || {}) },
+    paymentsBanking: { ...DEFAULT_COMPLETE_SETTINGS.paymentsBanking, ...(parsed?.paymentsBanking || {}) },
+    notifications: { ...DEFAULT_COMPLETE_SETTINGS.notifications, ...(parsed?.notifications || {}) },
+    security: { ...DEFAULT_COMPLETE_SETTINGS.security, ...(parsed?.security || {}) },
+    team: Array.isArray(parsed?.team) ? parsed.team : DEFAULT_COMPLETE_SETTINGS.team,
+  };
+}
+
 /**
- * Loads the complete settings object, reconciling with the active BusinessProfile.
+ * Loads the complete settings object, reconciling with IDB, localStorage, and the active BusinessProfile.
  */
 export async function loadCompleteSettings(baseProfile: BusinessProfile): Promise<CompleteBusinessSettings> {
   let settings: CompleteBusinessSettings = { ...DEFAULT_COMPLETE_SETTINGS };
+  let loadedFromIdb = false;
 
+  // 1. Prefer IDB 'profile'.completeSettings (not constrained by 5MB localStorage quota & cloud-hydrated)
   try {
-    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      // Purge legacy mock data if detected in local storage
-      if (parsed.identity?.tradeName?.includes('Aditya Retail')) {
-        localStorage.removeItem(SETTINGS_STORAGE_KEY);
-      } else {
-        settings = {
-          ...DEFAULT_COMPLETE_SETTINGS,
-          ...parsed,
-          identity: { ...DEFAULT_COMPLETE_SETTINGS.identity, ...(parsed.identity || {}) },
-          contact: { ...DEFAULT_COMPLETE_SETTINGS.contact, ...(parsed.contact || {}) },
-          branding: { ...DEFAULT_COMPLETE_SETTINGS.branding, ...(parsed.branding || {}) },
-          primaryBank: { ...DEFAULT_COMPLETE_SETTINGS.primaryBank, ...(parsed.primaryBank || {}) },
-          financialYear: { ...DEFAULT_COMPLETE_SETTINGS.financialYear, ...(parsed.financialYear || {}) },
-          regional: { ...DEFAULT_COMPLETE_SETTINGS.regional, ...(parsed.regional || {}) },
-          invoiceDefaults: { ...DEFAULT_COMPLETE_SETTINGS.invoiceDefaults, ...(parsed.invoiceDefaults || {}) },
-          invoiceAppearance: { ...DEFAULT_COMPLETE_SETTINGS.invoiceAppearance, ...(parsed.invoiceAppearance || {}) },
-          documentDefaults: { ...DEFAULT_COMPLETE_SETTINGS.documentDefaults, ...(parsed.documentDefaults || {}) },
-          printExport: { ...DEFAULT_COMPLETE_SETTINGS.printExport, ...(parsed.printExport || {}) },
-          taxGst: { ...DEFAULT_COMPLETE_SETTINGS.taxGst, ...(parsed.taxGst || {}) },
-          inventory: { ...DEFAULT_COMPLETE_SETTINGS.inventory, ...(parsed.inventory || {}) },
-          paymentsBanking: { ...DEFAULT_COMPLETE_SETTINGS.paymentsBanking, ...(parsed.paymentsBanking || {}) },
-          notifications: { ...DEFAULT_COMPLETE_SETTINGS.notifications, ...(parsed.notifications || {}) },
-          security: { ...DEFAULT_COMPLETE_SETTINGS.security, ...(parsed.security || {}) }
-        };
-      }
+    const profiles = await idbGetAll('profile');
+    const primary: any = profiles.find((p: any) => p.id === 'primary_profile') || profiles[0];
+    if (primary?.completeSettings && typeof primary.completeSettings === 'object') {
+      settings = mergeWithDefaults(primary.completeSettings);
+      loadedFromIdb = true;
     }
   } catch (e) {
-    console.warn('Failed to parse stored complete settings, using defaults', e);
+    console.warn('Error loading complete settings from IDB', e);
+  }
+
+  // 2. Fallback to localStorage if not found in IDB
+  if (!loadedFromIdb) {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(SETTINGS_STORAGE_KEY) : null;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        settings = mergeWithDefaults(parsed);
+      }
+    } catch (e) {
+      console.warn('Failed to parse stored complete settings, using defaults', e);
+    }
   }
 
   // Load latest numbering sequences from IDB store
@@ -73,8 +90,8 @@ export async function loadCompleteSettings(baseProfile: BusinessProfile): Promis
     if (baseProfile.state) settings.contact.state = baseProfile.state;
     if (baseProfile.phone) settings.contact.phone = baseProfile.phone;
     if (baseProfile.email) settings.contact.email = baseProfile.email;
-    if (baseProfile.logoUrl !== undefined) settings.branding.logoUrl = baseProfile.logoUrl;
-    if (baseProfile.signatureUrl !== undefined) settings.branding.signatureUrl = baseProfile.signatureUrl;
+    if ('logoUrl' in baseProfile) settings.branding.logoUrl = baseProfile.logoUrl || '';
+    if ('signatureUrl' in baseProfile) settings.branding.signatureUrl = baseProfile.signatureUrl || '';
     if (baseProfile.bankName) settings.primaryBank.bankName = baseProfile.bankName;
     if (baseProfile.bankAccount) settings.primaryBank.bankAccount = baseProfile.bankAccount;
     if (baseProfile.bankIFSC) settings.primaryBank.bankIFSC = baseProfile.bankIFSC;
@@ -102,9 +119,11 @@ export async function saveCompleteSettings(settings: CompleteBusinessSettings): 
     updatedAt: new Date().toISOString()
   };
 
-  // 1. Save locally to localStorage
+  // 1. Save best-effort to localStorage
   try {
-    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(updatedSettings));
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(updatedSettings));
+    }
   } catch (e) {
     console.warn('Error saving settings to localStorage', e);
   }
@@ -124,8 +143,8 @@ export async function saveCompleteSettings(settings: CompleteBusinessSettings): 
     state: updatedSettings.contact.state,
     phone: updatedSettings.contact.phone,
     email: updatedSettings.contact.email,
-    logoUrl: updatedSettings.branding.logoUrl,
-    signatureUrl: updatedSettings.branding.signatureUrl,
+    logoUrl: updatedSettings.branding.logoUrl || '',
+    signatureUrl: updatedSettings.branding.signatureUrl || '',
     bankName: updatedSettings.primaryBank.bankName,
     bankAccount: updatedSettings.primaryBank.bankAccount,
     bankIFSC: updatedSettings.primaryBank.bankIFSC,
@@ -140,9 +159,13 @@ export async function saveCompleteSettings(settings: CompleteBusinessSettings): 
     }
   };
 
-  // 4. Update profile in IDB
+  // 4. Update profile AND completeSettings in IDB
   try {
-    await idbPut('profile', { ...updatedProfile, id: 'primary_profile' });
+    await idbPut('profile', {
+      ...updatedProfile,
+      id: 'primary_profile',
+      completeSettings: updatedSettings,
+    } as any);
   } catch (e) {
     console.warn('Error updating profile in IDB', e);
   }
