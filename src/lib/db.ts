@@ -17,16 +17,134 @@ export interface Expense {
   createdAt: string;
 }
 
+const businessIdCache = new Map<string, string>();
+const MISSING_TABLE_CODES = new Set(['42P01', 'PGRST205']);
+
+export function clearBusinessIdCache(userId?: string): void {
+  if (userId) businessIdCache.delete(userId);
+  else businessIdCache.clear();
+}
+
+export function toCloudScopedId(rawId: string | undefined | null, businessId: string): string {
+  const clean = String(rawId || '').trim();
+  if (!clean) return '';
+  if (!businessId || clean === businessId) return clean;
+  const prefix = `${businessId.slice(0, 8)}_`;
+  return clean.startsWith(prefix) ? clean : `${prefix}${clean}`;
+}
+
+/**
+ * Resolves the authoritative `businesses.id` UUID for a signed-in user,
+ * ensuring the `businesses` & `business_members` rows exist so all FK/RLS policies succeed.
+ */
+export async function resolveActiveBusinessId(
+  userId: string,
+  fallbackBusinessName?: string
+): Promise<string> {
+  if (!userId) return userId;
+  const cached = businessIdCache.get(userId);
+  if (cached) return cached;
+
+  try {
+    const { data: prof, error: profErr } = await supabase
+      .from('profiles')
+      .select('active_business_id')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (!profErr && prof?.active_business_id) {
+      businessIdCache.set(userId, prof.active_business_id);
+      return prof.active_business_id;
+    }
+
+    const { data: member, error: memErr } = await supabase
+      .from('business_members')
+      .select('business_id')
+      .eq('user_id', userId)
+      .eq('is_active', true)
+      .limit(1)
+      .maybeSingle();
+
+    if (!memErr && member?.business_id) {
+      businessIdCache.set(userId, member.business_id);
+      await supabase
+        .from('profiles')
+        .upsert({ id: userId, active_business_id: member.business_id, updated_at: new Date().toISOString() })
+        .then(() => {}, () => {});
+      return member.business_id;
+    }
+
+    const { data: ownedBiz, error: bizErr } = await supabase
+      .from('businesses')
+      .select('id')
+      .eq('owner_id', userId)
+      .limit(1)
+      .maybeSingle();
+
+    if (bizErr && MISSING_TABLE_CODES.has(bizErr.code || '')) {
+      return userId;
+    }
+
+    if (ownedBiz?.id) {
+      await supabase
+        .from('business_members')
+        .upsert(
+          { business_id: ownedBiz.id, user_id: userId, role: 'owner', is_active: true },
+          { onConflict: 'business_id,user_id' }
+        )
+        .then(() => {}, () => {});
+      await supabase
+        .from('profiles')
+        .upsert({ id: userId, active_business_id: ownedBiz.id, updated_at: new Date().toISOString() })
+        .then(() => {}, () => {});
+      businessIdCache.set(userId, ownedBiz.id);
+      return ownedBiz.id;
+    }
+
+    // Create initial business row for user if missing
+    const { data: createdBiz, error: createErr } = await supabase
+      .from('businesses')
+      .insert({
+        owner_id: userId,
+        name: fallbackBusinessName || 'My Business',
+      })
+      .select('id')
+      .single();
+
+    if (!createErr && createdBiz?.id) {
+      await supabase
+        .from('business_members')
+        .upsert(
+          { business_id: createdBiz.id, user_id: userId, role: 'owner', is_active: true },
+          { onConflict: 'business_id,user_id' }
+        )
+        .then(() => {}, () => {});
+      await supabase
+        .from('profiles')
+        .upsert({ id: userId, active_business_id: createdBiz.id, updated_at: new Date().toISOString() })
+        .then(() => {}, () => {});
+      businessIdCache.set(userId, createdBiz.id);
+      return createdBiz.id;
+    }
+  } catch {
+    // fallback safely
+  }
+
+  return userId;
+}
+
 // MAPPING HELPERS
 
-// Profiles
-function mapProfileToDb(profile: BusinessProfile, userId: string) {
+// Profiles / Businesses
+function mapProfileToBusinessDb(profile: BusinessProfile, userId: string, bizId: string) {
   return {
-    id: userId,
-    name: profile.name,
+    id: bizId,
+    owner_id: userId,
+    name: profile.name || 'My Business',
+    trade_name: profile.name || 'My Business',
     gstin: profile.gstin || '',
     address: profile.address || '',
-    state: profile.state || '',
+    state: profile.state || 'Maharashtra',
     phone: profile.phone || '',
     email: profile.email || '',
     logo_url: profile.logoUrl || null,
@@ -43,10 +161,10 @@ function mapProfileToDb(profile: BusinessProfile, userId: string) {
 
 function mapProfileFromDb(db: any): BusinessProfile {
   return {
-    name: db.name || '',
+    name: db.trade_name || db.name || '',
     gstin: db.gstin || '',
     address: db.address || '',
-    state: db.state || '',
+    state: db.state || 'Maharashtra',
     phone: db.phone || '',
     email: db.email || '',
     logoUrl: db.logo_url || undefined,
@@ -61,19 +179,21 @@ function mapProfileFromDb(db: any): BusinessProfile {
 }
 
 // Parties
-function mapPartyToDb(party: Party, userId: string) {
+function mapPartyToDb(party: Party, bizId: string) {
   return {
-    id: party.id,
-    business_id: userId,
-    name: party.name,
-    phone: party.phone,
+    id: toCloudScopedId(party.id, bizId),
+    business_id: bizId,
+    name: party.name || 'Party',
+    phone: party.phone || '',
     email: party.email || null,
     gstin: party.gstin || null,
-    billing_address: party.billingAddress,
+    billing_address: party.billingAddress || party.state || 'India',
     shipping_address: party.shippingAddress || null,
-    state: party.state,
-    outstanding_balance: party.outstandingBalance,
-    type: party.type,
+    state: party.state || 'Maharashtra',
+    opening_balance: Number(party.openingBalance || 0),
+    opening_balance_type: party.openingBalanceType === 'credit' ? 'credit' : 'debit',
+    outstanding_balance: Number(party.outstandingBalance || 0),
+    type: party.type === 'supplier' ? 'supplier' : 'customer',
   };
 }
 
@@ -93,17 +213,19 @@ function mapPartyFromDb(db: any): Party {
 }
 
 // Items
-function mapItemToDb(item: Item, userId: string) {
+function mapItemToDb(item: Item, bizId: string) {
   return {
-    id: item.id,
-    business_id: userId,
-    name: item.name,
-    hsn_code: item.hsnCode || null,
-    unit: item.unit,
-    unit_price: item.unitPrice,
-    mrp: item.mrp,
-    gst_rate: item.gstRate,
-    stock_qty: item.stockQty,
+    id: toCloudScopedId(item.id, bizId),
+    business_id: bizId,
+    name: item.name || 'Item',
+    hsn_code: item.hsnCode || '',
+    unit: item.unit || 'PCS',
+    unit_price: Number(item.unitPrice || 0),
+    purchase_price: Number((item as any).purchasePrice || 0),
+    cost_price: Number((item as any).costPrice || (item as any).purchasePrice || 0),
+    mrp: item.mrp !== undefined ? Number(item.mrp) : 0,
+    gst_rate: Number(item.gstRate || 0),
+    stock_qty: Number(item.stockQty || 0),
   };
 }
 
@@ -114,6 +236,8 @@ function mapItemFromDb(db: any): Item {
     hsnCode: db.hsn_code || '',
     unit: db.unit,
     unitPrice: Number(db.unit_price || 0),
+    purchasePrice: Number(db.purchase_price || 0),
+    costPrice: Number(db.cost_price || 0),
     mrp: Number(db.mrp || 0),
     gstRate: Number(db.gst_rate || 0),
     stockQty: Number(db.stock_qty || 0),
@@ -121,49 +245,46 @@ function mapItemFromDb(db: any): Item {
 }
 
 // Invoices
-function mapInvoiceToDb(invoice: Invoice, userId: string) {
+function normalizePaymentStatus(s: any): 'Paid' | 'Unpaid' | 'Partial' {
+  if (s === 'Paid' || s === 'Partial' || s === 'Unpaid') return s;
+  return 'Unpaid';
+}
+
+function mapInvoiceToDb(invoice: Invoice, bizId: string) {
+  const safeDate = invoice.date || new Date().toISOString().split('T')[0];
   return {
-    id: invoice.id,
-    business_id: userId,
-    invoice_number: invoice.invoiceNumber,
+    id: toCloudScopedId(invoice.id, bizId),
+    business_id: bizId,
+    invoice_number: invoice.invoiceNumber || `DOC-${invoice.id}`,
     reference_number: invoice.referenceNumber || null,
     po_number: invoice.poNumber || null,
-    type: invoice.type,
-    date: invoice.date,
-    due_date: invoice.dueDate,
-    party_id: invoice.partyId,
-    party_type: invoice.partyType,
-    subtotal: invoice.subtotal,
-    discount: invoice.discount,
-    taxable_amount: invoice.taxableAmount,
-    cgst: invoice.cgst,
-    sgst: invoice.sgst,
-    igst: invoice.igst,
-    cess: invoice.cess,
-    round_off: invoice.roundOff,
-    grand_total: invoice.grandTotal,
-    amount_in_words: invoice.amountInWords,
-    payment_mode: invoice.paymentMode,
-    amount_received: invoice.amountReceived,
-    balance_due: invoice.balanceDue,
-    payment_status: invoice.paymentStatus,
+    type: invoice.type || 'Tax Invoice',
+    date: safeDate,
+    due_date: invoice.dueDate || safeDate,
+    party_id: invoice.partyId ? toCloudScopedId(invoice.partyId, bizId) : 'cash_party',
+    party_type: invoice.partyType || 'customer',
+    subtotal: Number(invoice.subtotal || 0),
+    discount: Number(invoice.discount || 0),
+    taxable_amount: Number(invoice.taxableAmount || 0),
+    cgst: Number(invoice.cgst || 0),
+    sgst: Number(invoice.sgst || 0),
+    igst: Number(invoice.igst || 0),
+    cess: Number(invoice.cess || 0),
+    round_off: Number(invoice.roundOff || 0),
+    grand_total: Number(invoice.grandTotal || 0),
+    amount_in_words: invoice.amountInWords || '',
+    payment_mode: invoice.paymentMode || 'Cash',
+    amount_received: Number(invoice.amountReceived || 0),
+    balance_due: Number(invoice.balanceDue || 0),
+    payment_status: normalizePaymentStatus(invoice.paymentStatus),
     notes: invoice.notes || null,
     terms: invoice.terms || null,
-    status: invoice.status,
+    status: invoice.status || 'Active',
     cancel_reason: invoice.cancelReason || null,
-    deleted: invoice.deleted || false,
-    created_at: invoice.createdAt,
+    deleted: Boolean(invoice.deleted),
+    created_at: invoice.createdAt || new Date().toISOString(),
     updated_at: invoice.updatedAt || new Date().toISOString(),
     audit_trail: invoice.auditTrail || [],
-    auto_stock_addition: invoice.autoStockAddition || null,
-    
-    // Phase 1 specific fields
-    bill_of_entry_number: (invoice as any).billOfEntryNumber || null,
-    port_details: (invoice as any).portDetails || null,
-    reverse_charge_applicable: (invoice as any).reverseChargeApplicable || false,
-    delivery_date: (invoice as any).deliveryDate || null,
-    expected_return_date: (invoice as any).expectedReturnDate || null,
-    challan_status: (invoice as any).challanStatus || null,
   };
 }
 
@@ -215,25 +336,25 @@ function mapInvoiceFromDb(db: any, dbItems: any[]): Invoice {
 }
 
 // Invoice Items
-function mapInvoiceItemToDb(item: InvoiceItem, invoiceId: string) {
+function mapInvoiceItemToDb(item: InvoiceItem, invoiceId: string, bizId: string) {
   return {
-    id: item.id,
-    invoice_id: invoiceId,
-    item_id: item.itemId || null,
-    name: item.name,
+    id: toCloudScopedId(item.id, bizId),
+    invoice_id: toCloudScopedId(invoiceId, bizId),
+    item_id: item.itemId ? toCloudScopedId(item.itemId, bizId) : null,
+    name: item.name || 'Item',
     hsn_code: item.hsnCode || '',
-    qty: item.qty,
-    unit: item.unit,
-    unit_price: item.unitPrice,
-    mrp: item.mrp || null,
-    discount: item.discount,
-    discount_type: item.discountType,
-    taxable_value: item.taxableValue,
-    gst_rate: item.gstRate,
-    cgst: item.cgst,
-    sgst: item.sgst,
-    igst: item.igst,
-    total: item.total,
+    qty: Number(item.qty || 0),
+    unit: item.unit || 'PCS',
+    unit_price: Number(item.unitPrice || 0),
+    mrp: item.mrp !== undefined && item.mrp !== null ? Number(item.mrp) : null,
+    discount: Number(item.discount || 0),
+    discount_type: item.discountType || 'percentage',
+    taxable_value: Number(item.taxableValue || 0),
+    gst_rate: Number(item.gstRate || 0),
+    cgst: Number(item.cgst || 0),
+    sgst: Number(item.sgst || 0),
+    igst: Number(item.igst || 0),
+    total: Number(item.total || 0),
     batch_number: item.batchNumber || null,
     expiry_date: item.expiryDate || null,
     manufacturing_date: item.manufacturingDate || null,
@@ -265,18 +386,18 @@ function mapInvoiceItemFromDb(db: any): InvoiceItem {
 }
 
 // Expenses
-function mapExpenseToDb(expense: Expense, userId: string) {
+function mapExpenseToDb(expense: Expense, bizId: string) {
   return {
-    id: expense.id,
-    business_id: userId,
-    date: expense.date,
-    category: expense.category,
-    amount: expense.amount,
-    payment_mode: expense.paymentMode,
-    vendor_name: expense.vendorName,
+    id: toCloudScopedId(expense.id, bizId),
+    business_id: bizId,
+    date: expense.date || new Date().toISOString().split('T')[0],
+    category: expense.category || 'Others',
+    amount: Math.max(Number(expense.amount || 0), 0.01),
+    payment_mode: expense.paymentMode || 'Cash',
+    vendor_name: expense.vendorName || 'Vendor',
     description: expense.description || null,
     receipt_url: expense.receiptUrl || null,
-    gst_amount: expense.gstAmount || 0,
+    gst_amount: Number(expense.gstAmount || 0),
     vendor_gstin: expense.vendorGstin || null,
     created_at: expense.createdAt || new Date().toISOString(),
   };
@@ -303,25 +424,75 @@ function mapExpenseFromDb(db: any): Expense {
 
 // Business Profile
 export async function fetchProfile(userId: string): Promise<BusinessProfile | null> {
+  const bizId = await resolveActiveBusinessId(userId);
+  if (bizId && bizId !== userId) {
+    const { data: biz, error: bizErr } = await supabase
+      .from('businesses')
+      .select('*')
+      .eq('id', bizId)
+      .maybeSingle();
+    if (!bizErr && biz) {
+      return mapProfileFromDb(biz);
+    }
+  }
+
+  const { data: ownedBiz, error: ownedErr } = await supabase
+    .from('businesses')
+    .select('*')
+    .eq('owner_id', userId)
+    .limit(1)
+    .maybeSingle();
+  if (!ownedErr && ownedBiz) {
+    return mapProfileFromDb(ownedBiz);
+  }
+
   const { data, error } = await supabase
     .from('profiles')
     .select('*')
     .eq('id', userId)
-    .single();
+    .maybeSingle();
 
-  if (error) {
-    if (error.code === 'PGRST116') return null; // No profile found
-    throw error;
+  if (error || !data) {
+    return null;
   }
   return mapProfileFromDb(data);
 }
 
 export async function upsertProfile(profile: BusinessProfile, userId: string): Promise<void> {
-  const dbProfile = mapProfileToDb(profile, userId);
+  const bizId = await resolveActiveBusinessId(userId, profile.name);
+  if (bizId && bizId !== userId) {
+    const dbBiz = mapProfileToBusinessDb(profile, userId, bizId);
+    const { error: bizErr } = await supabase
+      .from('businesses')
+      .upsert(dbBiz, { onConflict: 'id' });
+    if (bizErr) throw bizErr;
+
+    await supabase
+      .from('profiles')
+      .upsert(
+        {
+          id: userId,
+          name: profile.name || 'Business Owner',
+          email: profile.email || null,
+          phone: profile.phone || null,
+          active_business_id: bizId,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' }
+      )
+      .then(() => {}, () => {});
+    return;
+  }
+
   const { error } = await supabase
     .from('profiles')
-    .upsert(dbProfile);
-
+    .upsert({
+      id: userId,
+      name: profile.name || 'Business Owner',
+      email: profile.email || null,
+      phone: profile.phone || null,
+      updated_at: new Date().toISOString(),
+    });
   if (error) throw error;
 }
 
@@ -337,7 +508,8 @@ export async function fetchParties(): Promise<Party[]> {
 }
 
 export async function upsertParty(party: Party, userId: string): Promise<void> {
-  const dbParty = mapPartyToDb(party, userId);
+  const bizId = await resolveActiveBusinessId(userId);
+  const dbParty = mapPartyToDb(party, bizId);
   const { error } = await supabase
     .from('parties')
     .upsert(dbParty);
@@ -366,7 +538,8 @@ export async function fetchItems(): Promise<Item[]> {
 }
 
 export async function upsertItem(item: Item, userId: string): Promise<void> {
-  const dbItem = mapItemToDb(item, userId);
+  const bizId = await resolveActiveBusinessId(userId);
+  const dbItem = mapItemToDb(item, bizId);
   const { error } = await supabase
     .from('items')
     .upsert(dbItem);
@@ -385,17 +558,19 @@ export async function deleteItem(id: string): Promise<void> {
 
 // Invoices
 export async function fetchInvoices(): Promise<Invoice[]> {
-  // Fetch both invoices and all invoice items
+  // Fetch both invoices and all invoice items (raise limit above default 1000 rows)
   const { data: invData, error: invError } = await supabase
     .from('invoices')
     .select('*')
-    .order('created_at', { ascending: false });
+    .order('created_at', { ascending: false })
+    .limit(5000);
 
   if (invError) throw invError;
 
   const { data: itemsData, error: itemsError } = await supabase
     .from('invoice_items')
-    .select('*');
+    .select('*')
+    .limit(10000);
 
   if (itemsError) throw itemsError;
 
@@ -414,7 +589,9 @@ export async function fetchInvoices(): Promise<Invoice[]> {
 }
 
 export async function upsertInvoice(invoice: Invoice, userId: string): Promise<void> {
-  const dbInvoice = mapInvoiceToDb(invoice, userId);
+  const bizId = await resolveActiveBusinessId(userId);
+  const dbInvoice = mapInvoiceToDb(invoice, bizId);
+  const scopedInvId = dbInvoice.id;
   
   // Upsert the main invoice
   const { error: invError } = await supabase
@@ -427,13 +604,13 @@ export async function upsertInvoice(invoice: Invoice, userId: string): Promise<v
   const { error: delError } = await supabase
     .from('invoice_items')
     .delete()
-    .eq('invoice_id', invoice.id);
+    .eq('invoice_id', scopedInvId);
 
   if (delError) throw delError;
 
   // Insert current items
   if (invoice.items && invoice.items.length > 0) {
-    const dbItems = invoice.items.map(item => mapInvoiceItemToDb(item, invoice.id));
+    const dbItems = invoice.items.map(item => mapInvoiceItemToDb(item, invoice.id, bizId));
     const { error: itemsError } = await supabase
       .from('invoice_items')
       .insert(dbItems);
@@ -463,7 +640,8 @@ export async function fetchExpenses(): Promise<Expense[]> {
 }
 
 export async function upsertExpense(expense: Expense, userId: string): Promise<void> {
-  const dbExpense = mapExpenseToDb(expense, userId);
+  const bizId = await resolveActiveBusinessId(userId);
+  const dbExpense = mapExpenseToDb(expense, bizId);
   const { error } = await supabase
     .from('expenses')
     .upsert(dbExpense);
@@ -532,21 +710,23 @@ export async function fetchAccounts(): Promise<Account[]> {
 }
 
 export async function upsertAccount(account: Account, userId: string): Promise<void> {
+  const bizId = await resolveActiveBusinessId(userId);
   const { error } = await supabase
     .from('accounts')
     .upsert({
-      id: account.id,
-      business_id: userId,
+      id: toCloudScopedId(account.id, bizId),
+      business_id: bizId,
       code: account.code,
       name: account.name,
       type: account.type,
       subtype: account.subtype,
+      parent_id: account.parentId ? toCloudScopedId(account.parentId, bizId) : null,
       opening_balance: account.openingBalance,
       current_balance: account.currentBalance,
       is_system: account.isSystem,
       is_active: account.isActive,
       created_at: account.createdAt,
-    });
+    }, { onConflict: 'business_id,code' });
 
   if (error) throw error;
 }
@@ -600,16 +780,18 @@ export async function fetchJournalEntries(): Promise<JournalEntry[]> {
 }
 
 export async function insertJournalEntry(entry: JournalEntry, userId: string): Promise<void> {
+  const bizId = await resolveActiveBusinessId(userId);
+  const scopedId = toCloudScopedId(entry.id, bizId);
   const { error: entryErr } = await supabase
     .from('journal_entries')
     .upsert({
-      id: entry.id,
-      business_id: userId,
+      id: scopedId,
+      business_id: bizId,
       entry_number: entry.entryNumber,
       date: entry.date,
       source_type: entry.sourceType,
-      source_id: entry.sourceId,
-      party_id: entry.partyId || null,
+      source_id: toCloudScopedId(entry.sourceId, bizId) || entry.sourceId,
+      party_id: entry.partyId ? toCloudScopedId(entry.partyId, bizId) : null,
       narration: entry.narration,
       total_debit: entry.totalDebit,
       total_credit: entry.totalCredit,
@@ -621,13 +803,13 @@ export async function insertJournalEntry(entry: JournalEntry, userId: string): P
   if (entryErr) throw entryErr;
 
   if (entry.lines && entry.lines.length > 0) {
-    await supabase.from('journal_lines').delete().eq('entry_id', entry.id);
+    await supabase.from('journal_lines').delete().eq('entry_id', scopedId);
     const dbLines = entry.lines.map((l) => ({
-      id: l.id,
-      entry_id: entry.id,
-      business_id: userId,
-      account_id: l.accountId,
-      party_id: l.partyId || null,
+      id: toCloudScopedId(l.id, bizId),
+      entry_id: scopedId,
+      business_id: bizId,
+      account_id: toCloudScopedId(l.accountId, bizId),
+      party_id: l.partyId ? toCloudScopedId(l.partyId, bizId) : null,
       description: l.description || null,
       debit: l.debit,
       credit: l.credit,
@@ -684,18 +866,20 @@ export async function fetchPaymentVouchers(): Promise<PaymentVoucher[]> {
 }
 
 export async function insertPaymentVoucher(voucher: PaymentVoucher, userId: string): Promise<void> {
+  const bizId = await resolveActiveBusinessId(userId);
+  const scopedId = toCloudScopedId(voucher.id, bizId);
   const { error: vError } = await supabase
     .from('payment_vouchers')
     .upsert({
-      id: voucher.id,
-      business_id: userId,
+      id: scopedId,
+      business_id: bizId,
       voucher_number: voucher.voucherNumber,
       type: voucher.type,
-      party_id: voucher.partyId,
+      party_id: toCloudScopedId(voucher.partyId, bizId) || voucher.partyId,
       date: voucher.date,
       payment_mode: voucher.paymentMode,
-      account_id: voucher.accountId,
-      amount: voucher.amount,
+      account_id: toCloudScopedId(voucher.accountId, bizId) || voucher.accountId,
+      amount: Math.max(Number(voucher.amount || 0), 0.01),
       reference_number: voucher.referenceNumber || null,
       notes: voucher.notes || null,
       status: voucher.status,
@@ -706,14 +890,14 @@ export async function insertPaymentVoucher(voucher: PaymentVoucher, userId: stri
 
   if (voucher.allocations && voucher.allocations.length > 0) {
     const dbAlloc = voucher.allocations.map((a) => ({
-      id: a.id,
-      voucher_id: voucher.id,
-      invoice_id: a.invoiceId,
-      business_id: userId,
-      amount: a.amount,
+      id: toCloudScopedId(a.id, bizId),
+      voucher_id: scopedId,
+      invoice_id: toCloudScopedId(a.invoiceId, bizId) || a.invoiceId,
+      business_id: bizId,
+      amount: Math.max(Number(a.amount || 0), 0.01),
       created_at: voucher.createdAt,
     }));
-    await supabase.from('payment_allocations').delete().eq('voucher_id', voucher.id);
+    await supabase.from('payment_allocations').delete().eq('voucher_id', scopedId);
     const { error: aError } = await supabase.from('payment_allocations').insert(dbAlloc);
     if (aError) throw aError;
   }
@@ -724,10 +908,11 @@ export async function dbCreateSalesInvoiceAtomic(
   invoice: Invoice,
   userId: string
 ): Promise<void> {
+  const bizId = await resolveActiveBusinessId(userId);
   const { error } = await supabase.rpc('create_sales_invoice_atomic', {
-    p_invoice: invoice,
-    p_items: invoice.items || [],
-    p_business_id: userId,
+    p_invoice: { ...invoice, id: toCloudScopedId(invoice.id, bizId) },
+    p_items: (invoice.items || []).map(it => ({ ...it, id: toCloudScopedId(it.id, bizId) })),
+    p_business_id: bizId,
   });
 
   if (error) {
@@ -741,10 +926,11 @@ export async function dbRecordPaymentVoucherAtomic(
   voucher: PaymentVoucher,
   userId: string
 ): Promise<void> {
+  const bizId = await resolveActiveBusinessId(userId);
   const { error } = await supabase.rpc('record_payment_voucher_atomic', {
-    p_voucher: voucher,
-    p_allocations: voucher.allocations || [],
-    p_business_id: userId,
+    p_voucher: { ...voucher, id: toCloudScopedId(voucher.id, bizId) },
+    p_allocations: (voucher.allocations || []).map(a => ({ ...a, id: toCloudScopedId(a.id, bizId) })),
+    p_business_id: bizId,
   });
 
   if (error) {
@@ -753,63 +939,398 @@ export async function dbRecordPaymentVoucherAtomic(
   }
 }
 
+export async function fetchBankAccounts(): Promise<any[]> {
+  const { data, error } = await supabase
+    .from('bank_accounts')
+    .select('*')
+    .order('created_at', { ascending: false });
+
+  if (error) {
+    if (MISSING_TABLE_CODES.has(error.code || '')) return [];
+    throw error;
+  }
+  return (data || []).map((b: any) => ({
+    id: b.id,
+    businessId: b.business_id,
+    accountName: b.account_name,
+    bankName: b.bank_name,
+    accountHolderName: b.account_holder_name || '',
+    accountNumber: b.account_number,
+    ifscCode: b.ifsc_code || '',
+    branchName: b.branch_name || '',
+    accountType: b.account_type || 'current',
+    openingBalance: Number(b.opening_balance || 0),
+    openingBalanceDate: b.opening_balance_date,
+    currentBalance: Number(b.current_balance || 0),
+    upiId: b.upi_id || undefined,
+    isDefault: Boolean(b.is_default),
+    isActive: b.is_active !== false,
+    createdAt: b.created_at,
+  }));
+}
+
+export async function fetchWarehouses(): Promise<any[]> {
+  const { data, error } = await supabase
+    .from('warehouses')
+    .select('*');
+
+  if (error) {
+    if (MISSING_TABLE_CODES.has(error.code || '')) return [];
+    throw error;
+  }
+  return (data || []).map((w: any) => ({
+    id: w.id,
+    businessId: w.business_id,
+    name: w.name,
+    code: w.code,
+    address: w.address || '',
+    isDefault: Boolean(w.is_default),
+    isActive: w.is_active !== false,
+    createdAt: w.created_at,
+    updatedAt: w.updated_at,
+  }));
+}
+
 export async function upsertBankAccount(bankAccount: any, userId: string): Promise<void> {
+  const bizId = await resolveActiveBusinessId(userId);
   const { error } = await supabase.from('bank_accounts').upsert({
-    id: bankAccount.id,
-    business_id: bankAccount.businessId || userId,
-    account_name: bankAccount.accountName,
-    bank_name: bankAccount.bankName,
-    account_holder_name: bankAccount.accountHolderName,
-    account_number: bankAccount.accountNumber,
-    ifsc_code: bankAccount.ifscCode,
-    branch_name: bankAccount.branchName,
-    account_type: bankAccount.accountType,
-    opening_balance: bankAccount.openingBalance,
-    opening_balance_date: bankAccount.openingBalanceDate,
-    current_balance: bankAccount.currentBalance,
-    linked_account_id: bankAccount.linkedAccountId,
-    is_default: bankAccount.isDefault,
-    is_active: bankAccount.isActive,
-    created_at: bankAccount.createdAt
+    id: toCloudScopedId(bankAccount.id, bizId),
+    business_id: bizId,
+    account_name: bankAccount.accountName || bankAccount.bankName || 'Bank Account',
+    bank_name: bankAccount.bankName || 'Bank',
+    account_holder_name: bankAccount.accountHolderName || null,
+    account_number: bankAccount.accountNumber || '',
+    ifsc_code: bankAccount.ifscCode || null,
+    branch_name: bankAccount.branchName || null,
+    account_type: ['savings', 'current', 'overdraft', 'cash_credit'].includes(bankAccount.accountType)
+      ? bankAccount.accountType
+      : 'current',
+    opening_balance: Number(bankAccount.openingBalance || 0),
+    opening_balance_date: bankAccount.openingBalanceDate || new Date().toISOString().split('T')[0],
+    current_balance: Number(bankAccount.currentBalance || 0),
+    is_default: Boolean(bankAccount.isDefault),
+    is_active: bankAccount.isActive !== false,
+    created_at: bankAccount.createdAt || new Date().toISOString()
   });
-  if (error && error.code !== '42P01') throw error;
+  if (error && !MISSING_TABLE_CODES.has(error.code || '')) throw error;
 }
 
 export async function insertFundTransfer(transfer: any, userId: string): Promise<void> {
+  const bizId = await resolveActiveBusinessId(userId);
   const { error } = await supabase.from('fund_transfers').insert({
-    id: transfer.id,
-    business_id: transfer.businessId || userId,
+    id: toCloudScopedId(transfer.id, bizId),
+    business_id: bizId,
     transfer_number: transfer.transferNumber,
     date: transfer.date,
-    source_account_id: transfer.sourceAccountId,
-    destination_account_id: transfer.destinationAccountId,
+    source_account_id: toCloudScopedId(transfer.sourceAccountId, bizId) || transfer.sourceAccountId,
+    source_account_type: transfer.sourceAccountType || 'bank',
+    destination_account_id: toCloudScopedId(transfer.destinationAccountId, bizId) || transfer.destinationAccountId,
+    destination_account_type: transfer.destinationAccountType || 'bank',
     amount: transfer.amount,
-    reference_number: transfer.referenceNumber,
-    narration: transfer.narration,
-    status: transfer.status,
+    transfer_mode: transfer.transferMode || 'internal',
+    reference_number: transfer.referenceNumber || null,
+    narration: transfer.narration || null,
+    status: transfer.status || 'completed',
     created_by: userId,
-    created_at: transfer.createdAt
+    created_at: transfer.createdAt || new Date().toISOString()
   });
-  if (error && error.code !== '42P01') throw error;
+  if (error && !MISSING_TABLE_CODES.has(error.code || '')) throw error;
 }
 
 export async function insertChequeRecord(cheque: any, userId: string): Promise<void> {
+  const bizId = await resolveActiveBusinessId(userId);
   const { error } = await supabase.from('cheque_records').upsert({
-    id: cheque.id,
-    business_id: cheque.businessId || userId,
+    id: toCloudScopedId(cheque.id, bizId),
+    business_id: bizId,
     cheque_number: cheque.chequeNumber,
     cheque_date: cheque.chequeDate,
     amount: cheque.amount,
-    party_id: cheque.partyId,
-    type: cheque.type,
-    bank_name: cheque.bankName,
-    status: cheque.status,
-    deposit_date: cheque.depositDate,
-    clearing_date: cheque.clearingDate,
-    bounce_reason: cheque.bounceReason,
-    bounce_charges: cheque.bounceCharges,
-    voucher_id: cheque.voucherId,
-    created_at: cheque.createdAt
+    party_id: cheque.partyId ? toCloudScopedId(cheque.partyId, bizId) : 'cash_party',
+    type: cheque.type || cheque.chequeType || 'received',
+    bank_name: cheque.bankName || 'Bank',
+    status: cheque.status || 'received',
+    deposit_date: cheque.depositDate || null,
+    clearing_date: cheque.clearingDate || null,
+    bounce_reason: cheque.bounceReason || null,
+    bounce_charges: cheque.bounceCharges || 0,
+    voucher_id: cheque.voucherId ? toCloudScopedId(cheque.voucherId, bizId) : null,
+    created_at: cheque.createdAt || new Date().toISOString()
   });
-  if (error && error.code !== '42P01') throw error;
+  if (error && !MISSING_TABLE_CODES.has(error.code || '')) throw error;
+}
+
+/**
+ * High-speed chunked batch restore directly into Supabase PostgreSQL.
+ * Replaces hundreds of sequential HTTP requests with batched parallel upserts.
+ */
+export async function bulkRestoreToCloud(
+  data: any,
+  userId: string,
+  mode: 'empty_business' | 'safe_merge' = 'empty_business'
+): Promise<{
+  success: boolean;
+  businessId: string;
+  syncedCounts: Record<string, number>;
+  errors: string[];
+}> {
+  const errors: string[] = [];
+  const syncedCounts: Record<string, number> = {};
+  const bizId = await resolveActiveBusinessId(userId, data?.profile?.name);
+
+  async function chunkedUpsert(
+    table: string,
+    rows: any[],
+    onConflict?: string,
+    chunkSize = 100
+  ): Promise<number> {
+    if (!rows || rows.length === 0) return 0;
+    const chunks: any[][] = [];
+    for (let i = 0; i < rows.length; i += chunkSize) {
+      chunks.push(rows.slice(i, i + chunkSize));
+    }
+    const results = await Promise.all(
+      chunks.map((chunk) =>
+        onConflict
+          ? supabase.from(table).upsert(chunk, { onConflict })
+          : supabase.from(table).upsert(chunk)
+      )
+    );
+    let inserted = 0;
+    results.forEach((res, idx) => {
+      if (res.error) {
+        if (!MISSING_TABLE_CODES.has(res.error.code || '')) {
+          errors.push(`${table}[${idx}]: ${res.error.message}`);
+        }
+      } else {
+        inserted += chunks[idx].length;
+      }
+    });
+    return inserted;
+  }
+
+  // 1. Update business profile
+  if (data?.profile) {
+    try {
+      await upsertProfile(data.profile, userId);
+      syncedCounts.profile = 1;
+    } catch (err: any) {
+      errors.push(`profile: ${err.message}`);
+    }
+  }
+
+  // 2. If Clean Workspace Replace, clear existing cloud tables for this business in dependency order
+  if (mode === 'empty_business') {
+    const childDeletes = ['invoices', 'expenses', 'payment_vouchers', 'journal_entries'];
+    await Promise.all(
+      childDeletes.map((tbl) =>
+        supabase
+          .from(tbl)
+          .delete()
+          .eq('business_id', bizId)
+          .then((r) => {
+            if (r.error && !MISSING_TABLE_CODES.has(r.error.code || '')) {
+              errors.push(`clear ${tbl}: ${r.error.message}`);
+            }
+          })
+      )
+    );
+    const parentDeletes = ['parties', 'items', 'bank_accounts', 'accounts', 'warehouses'];
+    await Promise.all(
+      parentDeletes.map((tbl) =>
+        supabase
+          .from(tbl)
+          .delete()
+          .eq('business_id', bizId)
+          .then((r) => {
+            if (r.error && !MISSING_TABLE_CODES.has(r.error.code || '')) {
+              errors.push(`clear ${tbl}: ${r.error.message}`);
+            }
+          })
+      )
+    );
+  }
+
+  // 3. Prepare normalized & tenant-scoped payloads
+  const whRows = (data?.warehouses || []).map((w: any, idx: number) => ({
+    id: toCloudScopedId(w.id || `wh_${idx + 1}`, bizId),
+    business_id: bizId,
+    name: w.name || 'Main Warehouse',
+    code: w.code || `WH${idx + 1}`,
+    address: w.address || '',
+    is_default: Boolean(w.isDefault),
+    is_active: w.isActive !== false,
+    created_at: w.createdAt || new Date().toISOString(),
+    updated_at: w.updatedAt || new Date().toISOString(),
+  }));
+
+  // Deduplicate accounts by code to honor unique_biz_account_code
+  const accByCode = new Map<string, any>();
+  for (const acc of data?.accounts || []) {
+    if (!acc?.code || accByCode.has(acc.code)) continue;
+    accByCode.set(acc.code, {
+      id: toCloudScopedId(acc.id || `acc_${acc.code}`, bizId),
+      business_id: bizId,
+      code: acc.code,
+      name: acc.name || acc.code,
+      type: ['asset', 'liability', 'equity', 'income', 'expense'].includes(acc.type)
+        ? acc.type
+        : 'asset',
+      subtype: acc.subtype || 'other',
+      parent_id: null,
+      opening_balance: Number(acc.openingBalance || 0),
+      opening_balance_type: acc.openingBalanceType === 'credit' ? 'credit' : 'debit',
+      current_balance: Number(acc.currentBalance || 0),
+      is_system: Boolean(acc.isSystem),
+      is_active: acc.isActive !== false,
+      created_at: acc.createdAt || new Date().toISOString(),
+    });
+  }
+  const accRows = Array.from(accByCode.values());
+
+  const partyRows = (data?.parties || []).map((p: any) => mapPartyToDb(p, bizId));
+  const itemRows = (data?.items || []).map((it: any) => mapItemToDb(it, bizId));
+  const bankRows = (data?.bankAccounts || []).map((b: any) => ({
+    id: toCloudScopedId(b.id, bizId),
+    business_id: bizId,
+    account_name: b.accountName || b.bankName || 'Bank Account',
+    bank_name: b.bankName || 'Bank',
+    account_holder_name: b.accountHolderName || null,
+    account_number: b.accountNumber || '',
+    ifsc_code: b.ifscCode || null,
+    branch_name: b.branchName || null,
+    account_type: ['savings', 'current', 'overdraft', 'cash_credit'].includes(b.accountType)
+      ? b.accountType
+      : 'current',
+    opening_balance: Number(b.openingBalance || 0),
+    opening_balance_date: b.openingBalanceDate || new Date().toISOString().split('T')[0],
+    current_balance: Number(b.currentBalance || 0),
+    is_default: Boolean(b.isDefault),
+    is_active: b.isActive !== false,
+    created_at: b.createdAt || new Date().toISOString(),
+  }));
+
+  // Deduplicate invoice numbers safely so unique_business_inv_num never rejects batch
+  const seenInvNumbers = new Set<string>();
+  const invoiceRows: any[] = [];
+  const invoiceItemRows: any[] = [];
+
+  (data?.invoices || []).forEach((inv: any, idx: number) => {
+    let invNum = String(inv.invoiceNumber || '').trim() || `DOC-${idx + 1}`;
+    if (seenInvNumbers.has(invNum)) {
+      invNum = `${invNum}-${idx + 1}`;
+    }
+    seenInvNumbers.add(invNum);
+
+    const mappedInv = mapInvoiceToDb({ ...inv, invoiceNumber: invNum }, bizId);
+    invoiceRows.push(mappedInv);
+
+    if (Array.isArray(inv.items) && inv.items.length > 0) {
+      inv.items.forEach((li: any, liIdx: number) => {
+        const liWithId = li.id ? li : { ...li, id: `${inv.id}_li_${liIdx}` };
+        invoiceItemRows.push(mapInvoiceItemToDb(liWithId, inv.id, bizId));
+      });
+    }
+  });
+
+  const expenseRows = (data?.expenses || []).map((e: any) => mapExpenseToDb(e, bizId));
+
+  // 4. Execute independent parent batch upserts in parallel!
+  const [whCnt, accCnt, partyCnt, itemCnt, bankCnt, expCnt, invCnt] = await Promise.all([
+    chunkedUpsert('warehouses', whRows, 'business_id,code'),
+    chunkedUpsert('accounts', accRows, 'business_id,code'),
+    chunkedUpsert('parties', partyRows),
+    chunkedUpsert('items', itemRows),
+    chunkedUpsert('bank_accounts', bankRows),
+    chunkedUpsert('expenses', expenseRows),
+    chunkedUpsert('invoices', invoiceRows, 'business_id,invoice_number'),
+  ]);
+
+  syncedCounts.warehouses = whCnt;
+  syncedCounts.accounts = accCnt;
+  syncedCounts.parties = partyCnt;
+  syncedCounts.items = itemCnt;
+  syncedCounts.bankAccounts = bankCnt;
+  syncedCounts.expenses = expCnt;
+  syncedCounts.invoices = invCnt;
+
+  // 5. Batch insert invoice line items (after invoices exist)
+  if (invoiceItemRows.length > 0) {
+    if (mode === 'safe_merge') {
+      const invIds = invoiceRows.map((i) => i.id);
+      for (let i = 0; i < invIds.length; i += 100) {
+        await supabase.from('invoice_items').delete().in('invoice_id', invIds.slice(i, i + 100));
+      }
+    }
+    syncedCounts.invoiceItems = await chunkedUpsert('invoice_items', invoiceItemRows, undefined, 150);
+  }
+
+  // 6. Vouchers & Journals
+  const pvList = data?.paymentVouchers || [];
+  if (pvList.length > 0) {
+    const pvRows = pvList.map((pv: any) => ({
+      id: toCloudScopedId(pv.id, bizId),
+      business_id: bizId,
+      voucher_number: pv.voucherNumber,
+      type: pv.type === 'payment_out' ? 'payment_out' : 'payment_in',
+      party_id: pv.partyId ? toCloudScopedId(pv.partyId, bizId) : 'cash_party',
+      date: pv.date || new Date().toISOString().split('T')[0],
+      payment_mode: pv.paymentMode || 'cash',
+      account_id: toCloudScopedId(pv.accountId || 'acc_1010', bizId),
+      amount: Math.max(Number(pv.amount || 0), 0.01),
+      reference_number: pv.referenceNumber || null,
+      notes: pv.notes || null,
+      status: pv.status || 'posted',
+      created_at: pv.createdAt || new Date().toISOString(),
+    }));
+    syncedCounts.paymentVouchers = await chunkedUpsert('payment_vouchers', pvRows);
+  }
+
+  const jeList = data?.journalEntries || [];
+  if (jeList.length > 0) {
+    const jeRows = jeList.map((e: any) => ({
+      id: toCloudScopedId(e.id, bizId),
+      business_id: bizId,
+      entry_number: e.entryNumber,
+      date: e.date || new Date().toISOString().split('T')[0],
+      source_type: e.sourceType || 'manual',
+      source_id: toCloudScopedId(e.sourceId || e.id, bizId),
+      party_id: e.partyId ? toCloudScopedId(e.partyId, bizId) : null,
+      narration: e.narration || '',
+      total_debit: Number(e.totalDebit || 0),
+      total_credit: Number(e.totalCredit || 0),
+      status: e.status || 'posted',
+      created_at: e.createdAt || new Date().toISOString(),
+      created_by: userId,
+    }));
+    syncedCounts.journalEntries = await chunkedUpsert('journal_entries', jeRows);
+
+    const accIdSet = new Set(accRows.map((a) => a.id));
+    const lineRows: any[] = [];
+    for (const e of jeList) {
+      for (const l of e.lines || []) {
+        const mappedAccId = toCloudScopedId(l.accountId, bizId);
+        if (!accIdSet.has(mappedAccId)) continue;
+        lineRows.push({
+          id: toCloudScopedId(l.id, bizId),
+          entry_id: toCloudScopedId(e.id, bizId),
+          business_id: bizId,
+          account_id: mappedAccId,
+          party_id: l.partyId ? toCloudScopedId(l.partyId, bizId) : null,
+          description: l.description || null,
+          debit: Number(l.debit || 0),
+          credit: Number(l.credit || 0),
+        });
+      }
+    }
+    if (lineRows.length > 0) {
+      syncedCounts.journalLines = await chunkedUpsert('journal_lines', lineRows, undefined, 150);
+    }
+  }
+
+  return {
+    success: errors.length === 0,
+    businessId: bizId,
+    syncedCounts,
+    errors,
+  };
 }

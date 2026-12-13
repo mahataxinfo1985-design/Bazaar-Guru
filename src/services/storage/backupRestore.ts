@@ -407,92 +407,81 @@ export async function restoreBusinessBackup(
     }
   }
 
-  const incoming = validation.parsedData.data as BusinessBackupV3['data'];
+  return applyParsedBackupToIDB(validation.parsedData.data as BusinessBackupV3['data'], mode, snapshotId, db);
+}
+
+/**
+ * Fast batched IDB writer that commits parsed backup datasets in parallel store writes
+ * without re-serializing JSON or awaiting every row sequentially.
+ */
+export async function applyParsedBackupToIDB(
+  incoming: BusinessBackupV3['data'],
+  mode: 'empty_business' | 'safe_merge' = 'empty_business',
+  snapshotId?: string,
+  existingDb?: any
+): Promise<RestoreExecutionResult> {
+  const db = existingDb || (await getIDB());
   let restoredCount = 0;
 
-  if (mode === 'empty_business') {
-    // Mode A: Clean restore (replace entire dataset)
-    const storeNamesMap: Record<string, string> = {
-      parties: 'parties',
-      items: 'items',
-      warehouses: 'warehouses',
-      invoices: 'invoices',
-      expenses: 'expenses',
-      accounts: 'accounts',
-      journalEntries: 'journal_entries',
-      paymentVouchers: 'payment_vouchers',
-      accountingPeriods: 'accounting_periods',
-      bankAccounts: 'bank_accounts',
-      cashAccounts: 'cash_accounts',
-      fundTransfers: 'fund_transfers',
-      chequeRecords: 'cheque_records',
-      bankStatements: 'bank_statements',
-      bankStatementLines: 'bank_statement_lines',
-      bankReconciliations: 'bank_reconciliations',
-      stockMovements: 'stock_movements',
-      inventoryLayers: 'inventory_layers',
-      productBatches: 'product_batches',
-      stockTransfers: 'stock_transfers',
-      stockAdjustments: 'stock_adjustments'
-    };
+  const storeNamesMap: Record<string, string> = {
+    parties: 'parties',
+    items: 'items',
+    warehouses: 'warehouses',
+    invoices: 'invoices',
+    expenses: 'expenses',
+    accounts: 'accounts',
+    journalEntries: 'journal_entries',
+    paymentVouchers: 'payment_vouchers',
+    accountingPeriods: 'accounting_periods',
+    bankAccounts: 'bank_accounts',
+    cashAccounts: 'cash_accounts',
+    fundTransfers: 'fund_transfers',
+    chequeRecords: 'cheque_records',
+    bankStatements: 'bank_statements',
+    bankStatementLines: 'bank_statement_lines',
+    bankReconciliations: 'bank_reconciliations',
+    stockMovements: 'stock_movements',
+    inventoryLayers: 'inventory_layers',
+    productBatches: 'product_batches',
+    stockTransfers: 'stock_transfers',
+    stockAdjustments: 'stock_adjustments'
+  };
 
-    // Update Profile
+  if (mode === 'empty_business') {
     if (incoming.profile) {
       await db.put('profile', { ...incoming.profile, id: 'primary_profile' });
       restoredCount++;
     }
 
-    // Clear and restore each store
     for (const [key, storeName] of Object.entries(storeNamesMap)) {
       const records = (incoming as any)[key] || [];
       const tx = db.transaction(storeName as any, 'readwrite');
       await tx.store.clear();
-      for (const item of records) {
-        await tx.store.put(item);
-        restoredCount++;
+      if (records.length > 0) {
+        await Promise.all(records.map((item: any) => tx.store.put(item)));
+        restoredCount += records.length;
       }
       await tx.done;
     }
-  } else if (mode === 'safe_merge') {
-    // Mode B: Non-destructive merge (Skip existing IDs, prevent duplicate journals/invoices)
-    const storeNamesMap: Record<string, string> = {
-      parties: 'parties',
-      items: 'items',
-      warehouses: 'warehouses',
-      invoices: 'invoices',
-      expenses: 'expenses',
-      accounts: 'accounts',
-      journalEntries: 'journal_entries',
-      paymentVouchers: 'payment_vouchers',
-      accountingPeriods: 'accounting_periods',
-      bankAccounts: 'bank_accounts',
-      cashAccounts: 'cash_accounts',
-      fundTransfers: 'fund_transfers',
-      chequeRecords: 'cheque_records',
-      bankStatements: 'bank_statements',
-      bankStatementLines: 'bank_statement_lines',
-      bankReconciliations: 'bank_reconciliations',
-      stockMovements: 'stock_movements',
-      inventoryLayers: 'inventory_layers',
-      productBatches: 'product_batches',
-      stockTransfers: 'stock_transfers',
-      stockAdjustments: 'stock_adjustments'
-    };
-
+  } else {
     for (const [key, storeName] of Object.entries(storeNamesMap)) {
       const records = (incoming as any)[key] || [];
+      if (records.length === 0) continue;
       const existingAll = await (db as any).getAll(storeName);
       const existingIds = new Set(existingAll.map((r: any) => r.id));
 
-      const tx = db.transaction(storeName as any, 'readwrite');
-      for (const item of records) {
-        if (!existingIds.has(item.id)) {
-          await tx.store.put(item);
-          existingIds.add(item.id);
-          restoredCount++;
-        }
+      const toInsert = records.filter((item: any) => {
+        if (existingIds.has(item.id)) return false;
+        existingIds.add(item.id);
+        return true;
+      });
+
+      if (toInsert.length > 0) {
+        const tx = db.transaction(storeName as any, 'readwrite');
+        await Promise.all(toInsert.map((item: any) => tx.store.put(item)));
+        await tx.done;
+        restoredCount += toInsert.length;
       }
-      await tx.done;
     }
   }
 

@@ -29,7 +29,14 @@ export default function NotificationCenter({ onNavigate }: NotificationCenterPro
   useEffect(() => {
     loadNotifications();
     const interval = setInterval(loadNotifications, 60000); // refresh every minute
-    return () => clearInterval(interval);
+    const handleDataUpdated = () => {
+      loadNotifications();
+    };
+    window.addEventListener('bg-data-updated', handleDataUpdated);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('bg-data-updated', handleDataUpdated);
+    };
   }, []);
 
   useEffect(() => {

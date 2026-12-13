@@ -48,8 +48,8 @@ export default function LandingPage({ onEnterApp, onLoginClick }: LandingPagePro
     },
     {
       icon: RefreshCw,
-      title: "Offline-First & Cloud Sync",
-      desc: "Operate uninterrupted without internet connectivity using local storage, with cryptographic multi-device cloud synchronization."
+      title: "Automatic Cloud Persistence",
+      desc: "All invoices, ledgers, inventory movements, and business backups save securely to your cloud workspace across devices."
     }
   ];
 
@@ -73,8 +73,8 @@ export default function LandingPage({ onEnterApp, onLoginClick }: LandingPagePro
 
   const faqs = [
     {
-      q: "Does Bazaar-Guru work without an active internet connection?",
-      a: "Yes. Bazaar-Guru features full offline resilience. You can record sales, create invoices, and check stock even without internet connectivity. When internet is restored, all records synchronize automatically with the cloud."
+      q: "Can I access my business records from multiple devices?",
+      a: "Yes. Your invoices, parties, stock, and ledgers are securely stored in your cloud workspace, so authorized team members stay in sync everywhere."
     },
     {
       q: "How does the GST calculation engine handle inter-state transactions?",
@@ -82,7 +82,7 @@ export default function LandingPage({ onEnterApp, onLoginClick }: LandingPagePro
     },
     {
       q: "Where is my business data stored?",
-      a: "Your data is protected with 256-bit encryption in your secure cloud database and synchronized in real time with high-availability automated backups."
+      a: "Your data is isolated per business account in our encrypted cloud database with authenticated access controls and one-click backup archives."
     },
     {
       q: "Can I export invoices and reports to Excel and JSON?",
@@ -214,11 +214,11 @@ export default function LandingPage({ onEnterApp, onLoginClick }: LandingPagePro
           </div>
 
           <h1 className="text-3xl sm:text-5xl lg:text-6xl font-bold tracking-tight text-[#12263A] max-w-4xl leading-tight">
-            Reliable GST Invoicing & Accounting Software That Works Offline
+            Reliable Cloud GST Invoicing & Accounting Software
           </h1>
 
           <p className="mt-5 text-base sm:text-lg text-[#3E5368] max-w-2xl leading-relaxed">
-            Manage customer sales, vendor bills, inventory valuation, and multi-bank reconciliation in a fast, privacy-respecting workspace.
+            Manage customer sales, vendor bills, inventory valuation, and multi-bank reconciliation in a fast, secure business workspace.
           </p>
 
           <div className="mt-8 flex flex-col sm:flex-row items-center gap-3 w-full sm:w-auto">
@@ -242,14 +242,14 @@ export default function LandingPage({ onEnterApp, onLoginClick }: LandingPagePro
             </a>
           </div>
 
-          {/* CSS Mockup of Dashboard UI */}
+          {/* Workspace Capabilities Preview Card (no fabricated demo metrics) */}
           <div className="mt-14 w-full max-w-4xl bg-white rounded-xl border border-[#E8DFCF] shadow-lg overflow-hidden text-left">
             <div className="bg-[#FFFBF3] border-b border-[#E8DFCF] px-4 py-2.5 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span className="w-3 h-3 rounded-full bg-[#C23B3B]/30" />
                 <span className="w-3 h-3 rounded-full bg-[#F28C28]/30" />
                 <span className="w-3 h-3 rounded-full bg-[#1E8E5A]/30" />
-                <span className="ml-2 text-[12px] text-[#3E5368] font-mono">bazaarguru.local / dashboard</span>
+                <span className="ml-2 text-[12px] text-[#3E5368] font-mono">bazaar-guru / workspace</span>
               </div>
               <span className="text-[11px] font-semibold text-[#1E8E5A] bg-[#E6F6EE] px-2 py-0.5 rounded">
                 Double-Entry Verified
@@ -258,19 +258,19 @@ export default function LandingPage({ onEnterApp, onLoginClick }: LandingPagePro
             
             <div className="p-6 grid grid-cols-1 sm:grid-cols-3 gap-4 bg-white">
               <div className="p-4 rounded-lg border border-[#E8DFCF] bg-[#FFFBF3]">
-                <div className="text-[12px] font-medium text-[#3E5368]">Total Sales (MTD)</div>
-                <div className="text-2xl font-bold text-[#12263A] mt-1">₹12,293.00</div>
-                <div className="text-[11px] text-[#1E8E5A] mt-2 font-medium">↑ Realtime voucher sync</div>
+                <div className="text-[12px] font-medium text-[#3E5368]">Sales & Tax Billing</div>
+                <div className="text-lg font-bold text-[#12263A] mt-1">CGST · SGST · IGST</div>
+                <div className="text-[11px] text-[#1E8E5A] mt-2 font-medium">Validated HSN & POS engine</div>
               </div>
               <div className="p-4 rounded-lg border border-[#E8DFCF] bg-[#FFFBF3]">
-                <div className="text-[12px] font-medium text-[#3E5368]">GST Liability Due</div>
-                <div className="text-2xl font-bold text-[#12263A] mt-1">₹2,704.48</div>
-                <div className="text-[11px] text-[#14689F] mt-2 font-medium">CGST + SGST + IGST Net</div>
+                <div className="text-[12px] font-medium text-[#3E5368]">Inventory & Warehouses</div>
+                <div className="text-lg font-bold text-[#12263A] mt-1">Stock & Valuation</div>
+                <div className="text-[11px] text-[#14689F] mt-2 font-medium">FIFO & Weighted Average</div>
               </div>
               <div className="p-4 rounded-lg border border-[#E8DFCF] bg-[#FFFBF3]">
-                <div className="text-[12px] font-medium text-[#3E5368]">Bank & Cash Vault</div>
-                <div className="text-2xl font-bold text-[#12263A] mt-1">₹1,53,74,940.00</div>
-                <div className="text-[11px] text-[#3E5368] mt-2 font-medium">Balanced & Reconciled</div>
+                <div className="text-[12px] font-medium text-[#3E5368]">Accounting & Ledgers</div>
+                <div className="text-lg font-bold text-[#12263A] mt-1">Audit-Ready Books</div>
+                <div className="text-[11px] text-[#3E5368] mt-2 font-medium">Real-time P&amp;L &amp; Balance Sheet</div>
               </div>
             </div>
           </div>
@@ -410,7 +410,7 @@ export default function LandingPage({ onEnterApp, onLoginClick }: LandingPagePro
             Ready to Streamline Your Business Accounting?
           </h2>
           <p className="mt-3 text-white/80 text-[14px]">
-            No credit card required. Works directly in your browser with secure local storage.
+            No credit card required. Start managing your GST billing and accounts in your cloud workspace.
           </p>
           <div className="mt-6 flex justify-center">
             <StarBorder
@@ -437,7 +437,7 @@ export default function LandingPage({ onEnterApp, onLoginClick }: LandingPagePro
           </div>
           <div className="flex items-center gap-6">
             <span className="text-slate-400">Privacy First</span>
-            <span className="text-slate-400">Offline Enabled</span>
+            <span className="text-slate-400">Cloud Synchronized</span>
             <span className="text-slate-400">Double-Entry Certified</span>
           </div>
         </div>

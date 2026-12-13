@@ -1,14 +1,15 @@
 import { getIDB } from '../storage/idb';
-import { createPreRestoreSnapshot, restoreBusinessBackup } from '../storage/backupRestore';
+import { createPreRestoreSnapshot, applyParsedBackupToIDB } from '../storage/backupRestore';
 import { pushLocalDataToCloud } from '../storage/cloudMigrator';
+import { supabase } from '../../lib/supabase';
 import { UnifiedRestoreMode, UnifiedRestorePreview, UnifiedRestoreReport } from './BackupTypes';
 
 const ROLLBACK_STORAGE_KEY = 'bazaar_guru_pre_restore_rollback_v1';
 
 export class BackupRestorer {
   /**
-   * Executes restoration with safety snapshot, duplicate/conflict prevention,
-   * rollback-on-failure, and optional cloud synchronization.
+   * Executes restoration with safety snapshot, fast batched IDB & cloud persistence,
+   * duplicate/conflict prevention, and rollback-on-failure.
    */
   public async executeRestore(
     preview: UnifiedRestorePreview,
@@ -69,7 +70,6 @@ export class BackupRestorer {
       // ignore if sessionStorage quota exceeded
     }
 
-    // Map new_business mode -> isolate new IDs if needed & clean restore
     const effectiveMode: 'empty_business' | 'safe_merge' =
       mode === 'new_business' ? 'empty_business' : mode;
 
@@ -84,11 +84,33 @@ export class BackupRestorer {
           }
         : preview.parsedBackup;
 
-    const result = await restoreBusinessBackup(
-      JSON.stringify(payloadToRestore),
-      effectiveMode,
-      false // already created snapshot above
-    );
+    // 1. Push directly to Supabase cloud FIRST (when authenticated) using chunked batch upserts
+    let cloudSynced = false;
+    const { data: { session } } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+    if (session?.user) {
+      const cloudRes = await pushLocalDataToCloud(payloadToRestore.data, effectiveMode);
+      cloudSynced = cloudRes.success;
+      if (!cloudRes.success) {
+        return {
+          success: false,
+          mode: effectiveMode,
+          format: preview.format,
+          restoredAt: new Date().toISOString(),
+          recordsRestored: 0,
+          countsByModule: preview.summary?.details || {},
+          skippedDuplicates: 0,
+          idMappingsCount: preview.idMappingsCount || 0,
+          hsnAuditSummary: preview.hsnAudit,
+          unmappedTablesCount: preview.unmappedTables?.length || 0,
+          cloudSynced: false,
+          message: `Cloud restore failed: ${cloudRes.errors[0] || cloudRes.message}`,
+          errors: cloudRes.errors,
+        };
+      }
+    }
+
+    // 2. Persist into local IndexedDB workspace cache in parallel batches
+    const result = await applyParsedBackupToIDB(payloadToRestore.data, effectiveMode, snapshotId);
 
     if (!result.success) {
       await this.rollbackFromLastSnapshot().catch(() => {});
@@ -104,12 +126,12 @@ export class BackupRestorer {
       };
     }
 
-    let cloudSynced = false;
-    try {
-      const cloudRes = await pushLocalDataToCloud();
-      cloudSynced = cloudRes.success;
-    } catch {
-      cloudSynced = false;
+    // Clear stale dismissed notifications / old settings when replacing workspace cleanly
+    if (effectiveMode === 'empty_business' && typeof localStorage !== 'undefined') {
+      localStorage.removeItem('bazaar_guru_dismissed_notifications_v1');
+      localStorage.removeItem('bazaar_guru_complete_settings_v1');
+      const db = await getIDB().catch(() => null);
+      if (db) await db.clear('notifications').catch(() => {});
     }
 
     const totalIncoming = Object.values(preview.summary?.details || {}).reduce(

@@ -131,10 +131,22 @@ export async function generateSystemNotifications(): Promise<BusinessNotificatio
     }
   }
 
-  // Persist generated notifications (only non-dismissed ones)
+  // Prune stale notifications that are no longer active or were dismissed
+  const activeIds = new Set(notifications.map(n => n.id));
+  const existingNotifs = await idbGetAll('notifications');
+  const existingMap = new Map(existingNotifs.map(n => [n.id, n]));
+
+  for (const old of existingNotifs) {
+    if (!activeIds.has(old.id) || dismissedIds.has(old.id)) {
+      await idbDelete('notifications', old.id);
+    }
+  }
+
+  // Persist generated notifications (preserving existing read status)
   for (const notif of notifications) {
     if (!dismissedIds.has(notif.id)) {
-      await idbPut('notifications', notif);
+      const prev = existingMap.get(notif.id);
+      await idbPut('notifications', prev ? { ...notif, isRead: prev.isRead } : notif);
     }
   }
 

@@ -1,7 +1,6 @@
 import { InvBakAdapter } from './InvBakAdapter';
 import { JsonBackupAdapter } from './JsonBackupAdapter';
 import { VybImportAdapter } from './VybImportAdapter';
-import { VybExportAdapter } from './VybExportAdapter';
 import { BackupValidator } from './BackupValidator';
 import { BackupRestorer } from './BackupRestorer';
 import { BackupMigrationService } from './BackupMigrationService';
@@ -16,25 +15,14 @@ export class BackupManager {
   public readonly invBak = new InvBakAdapter();
   public readonly jsonAdapter = new JsonBackupAdapter();
   public readonly vybImport = new VybImportAdapter();
-  public readonly vybExport = new VybExportAdapter();
   public readonly validator = new BackupValidator();
   public readonly restorer = new BackupRestorer();
   public readonly migrationService = new BackupMigrationService();
 
   public async exportBackup(
-    format: BackupFormat,
+    format: 'invbak' | 'json',
     businessName?: string
-  ): Promise<{ filename: string; format: BackupFormat; checksum?: string; notice?: string }> {
-    if (format === 'vyb') {
-      const res = await this.vybExport.exportBackup(businessName);
-      return {
-        filename: res.filename,
-        format: 'vyb',
-        checksum: res.metadata?.checksumSha256,
-        notice: res.metadata?.compatibilityNotice,
-      };
-    }
-
+  ): Promise<{ filename: string; format: 'invbak' | 'json'; checksum?: string; notice?: string }> {
     if (format === 'json') {
       const res = await this.jsonAdapter.exportBackup(businessName);
       return {

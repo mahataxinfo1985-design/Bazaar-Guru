@@ -23,6 +23,7 @@ import {
 import { 
   fetchProfile, fetchParties, fetchItems, fetchInvoices, 
   fetchExpenses, fetchAccounts, fetchJournalEntries, fetchPaymentVouchers,
+  fetchBankAccounts, fetchWarehouses, clearBusinessIdCache,
   upsertInvoice, upsertParty, upsertItem, upsertExpense, 
   insertPaymentVoucher, softDeleteInvoice, deleteParty, deleteItem, deleteExpense,
   upsertProfile
@@ -327,7 +328,9 @@ export default function App() {
         cloudExpenses,
         cloudAccounts,
         cloudJournals,
-        cloudVouchers
+        cloudVouchers,
+        cloudBanks,
+        cloudWarehouses,
       ] = await Promise.all([
         fetchProfile(userId).catch(() => null),
         fetchParties().catch(() => []),
@@ -337,16 +340,18 @@ export default function App() {
         fetchAccounts().catch(() => []),
         fetchJournalEntries().catch(() => []),
         fetchPaymentVouchers().catch(() => []),
+        fetchBankAccounts().catch(() => []),
+        fetchWarehouses().catch(() => []),
       ]);
 
+      let activeProfile: BusinessProfile;
       if (cloudProfile && cloudProfile.name) {
-        setProfile(cloudProfile);
+        activeProfile = cloudProfile;
       } else {
-        // Fresh cloud user profile - Clean state without mock company data
         const activeUser = authUser || user || session?.user;
         const userEmail = activeUser?.email || '';
         const userBizName = activeUser?.user_metadata?.business_name || activeUser?.user_metadata?.name || '';
-        const cleanProfile: BusinessProfile = {
+        activeProfile = {
           name: userBizName || (userEmail ? userEmail.split('@')[0] : ''),
           gstin: '',
           address: '',
@@ -360,47 +365,55 @@ export default function App() {
           termsTemplate: '1. Goods once sold will not be returned or exchanged.\n2. Please mention Invoice Number on payment transfers.\n3. Payment is due within standard terms.',
           upiId: ''
         };
-        setProfile(cleanProfile);
       }
+      setProfile(activeProfile);
       setParties(cloudParties || []);
       setItems(cloudItems || []);
       setInvoices(cloudInvoices || []);
       setExpenses(cloudExpenses || []);
       setPaymentVouchers(cloudVouchers || []);
       setJournalEntries(cloudJournals || []);
-      // Filter out any stale mock bank accounts
-      setBankAccounts(prev => prev.filter(ba => ba.id !== 'bank_default_1' && ba.accountNumber !== '50200012345678'));
+      setBankAccounts(cloudBanks || []);
+      if (cloudWarehouses && cloudWarehouses.length > 0) {
+        setWarehouses(cloudWarehouses);
+      }
       if (cloudAccounts && cloudAccounts.length > 0) {
         setAccounts(cloudAccounts);
       }
 
-      // Synchronize local IDB stores to strictly mirror authoritative cloud records
+      // Synchronize local IDB cache cleanly in parallel batches
       const db = await getIDB().catch(() => null);
       if (db) {
         try {
-          await db.clear('parties');
-          for (const p of (cloudParties || [])) await db.put('parties', p);
+          await db.put('profile', { ...activeProfile, id: 'primary_profile' });
 
-          await db.clear('items');
-          for (const it of (cloudItems || [])) await db.put('items', it);
+          const syncStore = async (storeName: string, records: any[]) => {
+            const tx = db.transaction(storeName as any, 'readwrite');
+            await tx.store.clear();
+            if (records.length > 0) {
+              await Promise.all(records.map(r => tx.store.put(r)));
+            }
+            await tx.done;
+          };
 
-          await db.clear('invoices');
-          for (const inv of (cloudInvoices || [])) await db.put('invoices', inv);
+          await Promise.all([
+            syncStore('parties', cloudParties || []),
+            syncStore('items', cloudItems || []),
+            syncStore('invoices', cloudInvoices || []),
+            syncStore('expenses', cloudExpenses || []),
+            syncStore('bank_accounts', cloudBanks || []),
+            ...(cloudAccounts && cloudAccounts.length > 0 ? [syncStore('accounts', cloudAccounts)] : []),
+            ...(cloudWarehouses && cloudWarehouses.length > 0 ? [syncStore('warehouses', cloudWarehouses)] : []),
+          ]);
 
-          await db.clear('expenses');
-          for (const exp of (cloudExpenses || [])) await db.put('expenses', exp);
-
-          // If user has no active items or invoices, purge stale mock notifications
-          if ((!cloudItems || cloudItems.length === 0) && (!cloudInvoices || cloudInvoices.length === 0)) {
-            await db.clear('notifications').catch(() => {});
-          }
+          await db.clear('notifications').catch(() => {});
         } catch (dbErr) {
           console.warn('Could not synchronize IDB cache', dbErr);
         }
       }
+      window.dispatchEvent(new CustomEvent('bg-data-updated'));
     } catch (err) {
       console.error('Error loading authoritative cloud data:', err);
-      // Fallback to local cache if offline
       const localData = await initializeLocalDatabase().catch(() => null);
       if (localData) {
         if (localData.invoices) setInvoices(localData.invoices);
@@ -476,6 +489,7 @@ export default function App() {
         setIsAuthModalOpen(false);
       } else if (event === 'SIGNED_OUT') {
         currentUserIdRef.current = null;
+        clearBusinessIdCache();
         setUser(null);
         setSession(null);
         setInvoices([]);
@@ -1315,7 +1329,7 @@ export default function App() {
   // 9. Settings CRUD
   const handleSaveSettings = async (newProfile: BusinessProfile) => {
     try {
-      await idbPut('profile', { ...newProfile, id: 'business_profile' });
+      await idbPut('profile', { ...newProfile, id: 'primary_profile' });
       setProfile(newProfile);
       if (user?.id) {
         upsertProfile(newProfile, user.id).catch(() => {});
@@ -2339,9 +2353,25 @@ export default function App() {
             <SettingsView
               businessProfile={profile}
               onUpdateProfile={handleSaveSettings}
-              onRestoreSuccess={() => {
-                alert('Database restored successfully! Reloading...');
-                window.location.reload();
+              onRestoreSuccess={async () => {
+                if (user?.id) {
+                  await loadCloudBusinessData(user.id, user);
+                } else {
+                  const localData = await initializeLocalDatabase().catch(() => null);
+                  if (localData) {
+                    if (localData.profile) setProfile(localData.profile);
+                    setParties(localData.parties || []);
+                    setItems(localData.items || []);
+                    setInvoices(localData.invoices || []);
+                    setExpenses(localData.expenses || []);
+                    setAccounts(localData.accounts || []);
+                    setJournalEntries(localData.journalEntries || []);
+                    setPaymentVouchers(localData.paymentVouchers || []);
+                    setBankAccounts(localData.bankAccounts || []);
+                    setWarehouses(localData.warehouses || []);
+                  }
+                }
+                window.dispatchEvent(new CustomEvent('bg-data-updated'));
               }}
             />
           )}

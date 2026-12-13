@@ -4,6 +4,7 @@ import { CompleteBusinessSettings, DEFAULT_COMPLETE_SETTINGS } from '../../types
 import { idbGetAll, idbPut } from '../storage/idb';
 import { getNumberingConfig, saveNumberingConfig } from './numberingService';
 import { supabase } from '../../lib/supabase';
+import { upsertProfile } from '../../lib/db';
 
 const SETTINGS_STORAGE_KEY = 'bazaar_guru_complete_settings_v1';
 
@@ -141,7 +142,7 @@ export async function saveCompleteSettings(settings: CompleteBusinessSettings): 
 
   // 4. Update profile in IDB
   try {
-    await idbPut('profile', { ...updatedProfile, id: 'business_profile' });
+    await idbPut('profile', { ...updatedProfile, id: 'primary_profile' });
   } catch (e) {
     console.warn('Error updating profile in IDB', e);
   }
@@ -150,23 +151,7 @@ export async function saveCompleteSettings(settings: CompleteBusinessSettings): 
   try {
     const { data: { session } } = await supabase.auth.getSession();
     if (session?.user) {
-      await supabase.from('businesses').upsert({
-        id: session.user.id,
-        user_id: session.user.id,
-        name: updatedProfile.name,
-        gstin: updatedProfile.gstin,
-        address: updatedProfile.address,
-        state: updatedProfile.state,
-        phone: updatedProfile.phone,
-        email: updatedProfile.email,
-        bank_name: updatedProfile.bankName,
-        bank_account: updatedProfile.bankAccount,
-        bank_ifsc: updatedProfile.bankIFSC,
-        bank_branch: updatedProfile.bankBranch,
-        upi_id: updatedProfile.upiId,
-        settings_payload: updatedSettings,
-        updated_at: new Date().toISOString()
-      }, { onConflict: 'id' });
+      await upsertProfile(updatedProfile, session.user.id);
     }
   } catch (cloudErr) {
     console.info('Supabase cloud settings sync skipped or offline:', cloudErr);

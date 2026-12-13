@@ -68,7 +68,7 @@ import { BusinessAuditEvent } from '../../types/workspace';
 interface SettingsViewProps {
   businessProfile: BusinessProfile;
   onUpdateProfile: (profile: BusinessProfile) => void;
-  onRestoreSuccess: () => void;
+  onRestoreSuccess: () => void | Promise<void>;
 }
 
 type SettingsTab =
@@ -99,8 +99,8 @@ export default function SettingsView({
   const [newPassword, setNewPassword] = useState('');
   const [passwordChangeStatus, setPasswordChangeStatus] = useState<string | null>(null);
 
-  // Backup & Restore states (Unified Engine: .invbak, .json, .vyb)
-  const [exportFormat, setExportFormat] = useState<BackupFormat>('invbak');
+  // Backup & Restore states (Export: .invbak / .json | Restore: .invbak / .json / .vyb)
+  const [exportFormat, setExportFormat] = useState<'invbak' | 'json'>('invbak');
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [restoreMessage, setRestoreMessage] = useState<string | null>(null);
@@ -275,7 +275,7 @@ export default function SettingsView({
     }));
   };
 
-  // Unified Export Handler (.invbak | .json | .vyb)
+  // Unified Export Handler (.invbak | .json)
   const handleExportSelectedFormat = async () => {
     try {
       setIsExporting(true);
@@ -284,11 +284,7 @@ export default function SettingsView({
         exportFormat,
         settings.identity.tradeName || settings.identity.legalName || businessProfile.name
       );
-      setExportNotice(
-        res.notice
-          ? `Exported ${res.filename}. Notice: ${res.notice}`
-          : `Successfully generated & downloaded ${res.filename}.`
-      );
+      setExportNotice(`Successfully generated & downloaded ${res.filename}.`);
     } catch (err: any) {
       alert(`Backup export failed: ${err?.message || 'Unknown error'}`);
     } finally {
@@ -314,17 +310,22 @@ export default function SettingsView({
   const handleExecuteRestore = async () => {
     if (!restorePreviewData) return;
     setIsRestoring(true);
-    const res = await backupManager.restore(restorePreviewData, restoreMode);
-    setIsRestoring(false);
-    setRestoreReport(res);
-    if (res.success) {
-      setRestoreMessage(res.message);
-      if (restoreMode !== 'validate_only') {
-        setRestorePreviewData(null);
-        onRestoreSuccess();
+    try {
+      const res = await backupManager.restore(restorePreviewData, restoreMode);
+      setRestoreReport(res);
+      if (res.success) {
+        setRestoreMessage(res.message);
+        if (restoreMode !== 'validate_only') {
+          setRestorePreviewData(null);
+          await onRestoreSuccess();
+        }
+      } else {
+        alert(res.message);
       }
-    } else {
-      alert(res.message);
+    } catch (err: any) {
+      alert(`Restore failed: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setIsRestoring(false);
     }
   };
 
@@ -2250,10 +2251,10 @@ export default function SettingsView({
         {/* ========================================================================= */}
         {activeTab === 'backup' && (
           <div className="space-y-6 animate-in fade-in duration-150">
-            {/* J1. Unified Multi-Format Backup Engine */}
+            {/* J1. Business Data Backup (.invbak, .json) */}
             <div>
               <h3 className="font-bold text-[#12263A] text-sm border-b border-[#E8DFCF] pb-2 flex items-center gap-2">
-                <Database size={16} className="text-[#1F86CC]" /> J1. Complete Business Data Backup (.invbak, JSON, .vyb)
+                <Database size={16} className="text-[#1F86CC]" /> J1. Complete Business Data Backup (.invbak, .json)
               </h3>
               <p className="text-xs text-[#3E5368] mt-1 leading-relaxed">
                 Generate a complete snapshot of your business profile, parties, products, invoices, bills, inventory movements, banking, and accounting ledgers.
@@ -2262,12 +2263,11 @@ export default function SettingsView({
               <div className="mt-3 flex flex-wrap items-center gap-3">
                 <select
                   value={exportFormat}
-                  onChange={(e) => setExportFormat(e.target.value as BackupFormat)}
+                  onChange={(e) => setExportFormat(e.target.value as 'invbak' | 'json')}
                   className="h-9 rounded-lg border border-[#E8DFCF] bg-[#FFFBF3] px-3 text-xs font-semibold text-[#12263A]"
                 >
                   <option value="invbak">Bazaar-Guru Archive (.invbak · v3.0 SHA-256)</option>
                   <option value="json">Structured JSON Backup (.json · v3.0)</option>
-                  <option value="vyb">Vyapar Compatible Archive (.vyb · SQLite Best-Effort v111)</option>
                 </select>
 
                 <button
@@ -2539,7 +2539,7 @@ export default function SettingsView({
                   type="text"
                   value={newMember.name}
                   onChange={(e) => setNewMember({ ...newMember, name: e.target.value })}
-                  placeholder="e.g. Ramesh Kulkarni"
+                  placeholder="Enter full name"
                   className="w-full h-9 rounded-lg border border-[#E8DFCF] px-3 bg-[#FFFBF3]"
                 />
               </div>
@@ -2550,7 +2550,7 @@ export default function SettingsView({
                   type="email"
                   value={newMember.email}
                   onChange={(e) => setNewMember({ ...newMember, email: e.target.value })}
-                  placeholder="user@example.com"
+                  placeholder="member@company.com"
                   className="w-full h-9 rounded-lg border border-[#E8DFCF] px-3 bg-[#FFFBF3]"
                 />
               </div>
