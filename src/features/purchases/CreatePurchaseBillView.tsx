@@ -3,6 +3,8 @@ import { Plus, Trash2, ArrowLeft, Save } from 'lucide-react';
 import { Invoice, InvoiceItem, Party, Item, BusinessProfile, PaymentMode, InvoiceStatus } from '../../types';
 import { calculateInvoiceTotals } from '../../utils/gstEngine';
 import { safeSub } from '../../utils/decimal';
+import HsnSelector from '../../components/shared/HsnSelector';
+import { validateDocumentViaBackend } from '../../services/hsn/hsnClientService';
 
 interface CreatePurchaseBillViewProps {
   businessProfile: BusinessProfile;
@@ -94,7 +96,7 @@ export default function CreatePurchaseBillView({
     );
   };
 
-  const handleSave = (status: InvoiceStatus) => {
+  const handleSave = async (status: InvoiceStatus) => {
     if (!partyId) {
       alert('Please select a Supplier first!');
       return;
@@ -148,6 +150,12 @@ export default function CreatePurchaseBillView({
         },
       ],
     };
+
+    const hsnCheck = await validateDocumentViaBackend('purchase', payload);
+    if (!hsnCheck.valid) {
+      alert(hsnCheck.error || 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.');
+      return;
+    }
 
     onSave(payload, status);
   };
@@ -375,6 +383,17 @@ export default function CreatePurchaseBillView({
                         >
                           <Trash2 size={16} />
                         </button>
+                      </div>
+
+                      <div className="mb-2">
+                        <label className="block text-[11px] font-medium text-[#3E5368] mb-1">HSN / SAC Code *</label>
+                        <HsnSelector
+                          value={item.hsnCode}
+                          asOfDate={billDate}
+                          compact
+                          required
+                          onChange={(code) => handleUpdateLineItem(item.id, 'hsnCode', code)}
+                        />
                       </div>
 
                       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">

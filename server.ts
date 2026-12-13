@@ -2,45 +2,68 @@ import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
+import { createHsnRouter } from './server/routes/hsnRoutes';
+import { createEntityRouter } from './server/routes/entityRoutes';
+import { createBackupRouter } from './server/routes/backupRoutes';
+import { TokenVerifier } from './server/auth/authMiddleware';
+import { HsnRepository } from './server/hsn/hsnRepository';
 
 // Load environmental parameters
 dotenv.config();
 
-const app = express();
+export function createApp(options?: {
+  hsnRepo?: HsnRepository;
+  tokenVerifier?: TokenVerifier;
+}) {
+  const app = express();
+
+  // Disable fingerprinting header
+  app.disable('x-powered-by');
+
+  // Security Headers Middleware
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('X-XSS-Protection', '1; mode=block');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
+  // Binary upload endpoints MUST mount before general JSON body parser or use matching Content-Type
+  app.use('/api/backup', express.json({ limit: '50mb' }), createBackupRouter(options));
+
+  app.use(express.json({ limit: '15mb' }));
+  app.use(express.urlencoded({ limit: '15mb', extended: true }));
+
+  // REST Health Check Endpoint
+  app.get('/api/health', (req, res) => {
+    res.status(200).json({
+      status: 'ok',
+      app: 'Bazaar-Guru',
+      uptime: process.uptime(),
+      timestamp: new Date().toISOString(),
+      environment: process.env.NODE_ENV || 'development',
+    });
+  });
+
+  // Authoritative HSN Master Validation & Dataset Routes
+  app.use('/api/hsn', createHsnRouter({ repo: options?.hsnRepo, tokenVerifier: options?.tokenVerifier }));
+
+  // Server-side HSN-enforced Entity Write Routes (Products, Bulk Import, Invoices, Purchases)
+  app.use('/api', createEntityRouter({ repo: options?.hsnRepo, tokenVerifier: options?.tokenVerifier }));
+
+  return app;
+}
+
 const PORT = Number(process.env.PORT || 3001);
 
-// Disable fingerprinting header
-app.disable('x-powered-by');
-
-// Security Headers Middleware
-app.use((req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('X-XSS-Protection', '1; mode=block');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  if (process.env.NODE_ENV === 'production') {
-    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-  }
-  next();
-});
-
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ limit: '10mb', extended: true }));
-
-// REST Health Check Endpoint
-app.get('/api/health', (req, res) => {
-  res.status(200).json({
-    status: 'ok',
-    app: 'Bazaar-Guru',
-    uptime: process.uptime(),
-    timestamp: new Date().toISOString(),
-    environment: process.env.NODE_ENV || 'development',
-  });
-});
-
-// Configure Vite or Static Production Files
 async function setupViteOrStatic() {
+  const app = createApp();
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -76,4 +99,13 @@ async function setupViteOrStatic() {
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-setupViteOrStatic();
+// Only start HTTP listener when executed as entrypoint, not when imported by automated tests
+const isMainModule =
+  typeof process !== 'undefined' &&
+  Array.isArray(process.argv) &&
+  process.argv[1] &&
+  (process.argv[1].endsWith('server.ts') || process.argv[1].endsWith('server.cjs'));
+
+if (isMainModule) {
+  setupViteOrStatic();
+}

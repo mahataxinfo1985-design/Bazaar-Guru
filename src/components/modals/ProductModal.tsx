@@ -5,6 +5,8 @@ import {
 } from 'lucide-react';
 import { Product, ItemType, Warehouse } from '../../types/inventory';
 import { getAutomatedHsn } from '../ItemModal';
+import HsnSelector from '../shared/HsnSelector';
+import { validateHsnViaBackend } from '../../services/hsn/hsnClientService';
 
 interface ProductModalProps {
   isOpen: boolean;
@@ -152,6 +154,15 @@ export default function ProductModal({
     try {
       setIsSubmitting(true);
       setError('');
+
+      // Authoritative backend HSN master verification
+      const hsnCheck = await validateHsnViaBackend(hsnCode.trim());
+      if (!hsnCheck.valid) {
+        setActiveTab('tax');
+        setError(hsnCheck.error || 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.');
+        setIsSubmitting(false);
+        return;
+      }
 
       const productPayload: Partial<Product> = {
         id: editingProduct?.id || `item_${Date.now()}`,
@@ -445,13 +456,11 @@ export default function ProductModal({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">HSN Code (Goods) / SAC (Services) *</label>
-                  <input
-                    type="text"
+                  <HsnSelector
                     value={hsnCode}
-                    onChange={(e) => setHsnCode(e.target.value.trim())}
+                    onChange={(code) => setHsnCode(code)}
                     required
-                    placeholder="e.g. 2501, 8504, 9983"
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 font-mono font-bold text-slate-900 focus:ring-2 focus:ring-blue-600 outline-none"
+                    placeholder="Search code or description (e.g. 4016, 8471, 9983)"
                   />
                 </div>
                 <div>

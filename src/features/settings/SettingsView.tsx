@@ -53,6 +53,13 @@ import {
   previewBackup,
   restoreBusinessBackup
 } from '../../services/storage/backupRestore';
+import { backupManager } from '../../services/backup/BackupManager';
+import {
+  BackupFormat,
+  UnifiedRestoreMode,
+  UnifiedRestorePreview,
+  UnifiedRestoreReport,
+} from '../../services/backup/BackupTypes';
 import { idbClear, idbGetAll } from '../../services/storage/idb';
 import { supabase } from '../../lib/supabase';
 import { ROLE_PERMISSIONS } from '../../services/auth/rbacService';
@@ -92,10 +99,14 @@ export default function SettingsView({
   const [newPassword, setNewPassword] = useState('');
   const [passwordChangeStatus, setPasswordChangeStatus] = useState<string | null>(null);
 
-  // Backup & Restore states
+  // Backup & Restore states (Unified Engine: .invbak, .json, .vyb)
+  const [exportFormat, setExportFormat] = useState<BackupFormat>('invbak');
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [isExporting, setIsExporting] = useState(false);
   const [restoreMessage, setRestoreMessage] = useState<string | null>(null);
-  const [restorePreviewData, setRestorePreviewData] = useState<any | null>(null);
-  const [restoreFileRaw, setRestoreFileRaw] = useState<string | null>(null);
+  const [restorePreviewData, setRestorePreviewData] = useState<UnifiedRestorePreview | null>(null);
+  const [restoreMode, setRestoreMode] = useState<UnifiedRestoreMode>('empty_business');
+  const [restoreReport, setRestoreReport] = useState<UnifiedRestoreReport | null>(null);
   const [isRestoring, setIsRestoring] = useState(false);
 
   // Local DB Reset confirmation
@@ -264,33 +275,67 @@ export default function SettingsView({
     }));
   };
 
-  // Restore file selection with manifest preview
+  // Unified Export Handler (.invbak | .json | .vyb)
+  const handleExportSelectedFormat = async () => {
+    try {
+      setIsExporting(true);
+      setExportNotice(null);
+      const res = await backupManager.exportBackup(
+        exportFormat,
+        settings.identity.tradeName || settings.identity.legalName || businessProfile.name
+      );
+      setExportNotice(
+        res.notice
+          ? `Exported ${res.filename}. Notice: ${res.notice}`
+          : `Successfully generated & downloaded ${res.filename}.`
+      );
+    } catch (err: any) {
+      alert(`Backup export failed: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  // Restore file selection with unified format auto-detection (.invbak, .json, .vyb)
   const handleRestoreFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = async (evt) => {
-      const content = evt.target?.result as string;
-      setRestoreFileRaw(content);
-      const previewRes = await previewBackup(content);
+    try {
+      setRestoreMessage(null);
+      setRestoreReport(null);
+      const previewRes = await backupManager.previewBackupFile(file);
       setRestorePreviewData(previewRes);
-    };
-    reader.readAsText(file);
+    } catch (err: any) {
+      alert(`Failed to inspect backup file: ${err?.message || 'Invalid archive'}`);
+    }
   };
 
   const handleExecuteRestore = async () => {
-    if (!restoreFileRaw) return;
+    if (!restorePreviewData) return;
     setIsRestoring(true);
-    const res = await restoreBusinessBackup(restoreFileRaw);
+    const res = await backupManager.restore(restorePreviewData, restoreMode);
     setIsRestoring(false);
+    setRestoreReport(res);
     if (res.success) {
       setRestoreMessage(res.message);
-      setRestorePreviewData(null);
-      setRestoreFileRaw(null);
-      onRestoreSuccess();
+      if (restoreMode !== 'validate_only') {
+        setRestorePreviewData(null);
+        onRestoreSuccess();
+      }
     } else {
       alert(res.message);
+    }
+  };
+
+  const handleRollbackRestore = async () => {
+    const ok = await backupManager.rollback();
+    if (ok) {
+      setRestoreMessage('Reverted to pre-restore safety snapshot cleanly.');
+      setRestoreReport(null);
+      onRestoreSuccess();
+    } else {
+      alert('No pre-restore safety snapshot found in this session.');
     }
   };
 
@@ -2205,40 +2250,57 @@ export default function SettingsView({
         {/* ========================================================================= */}
         {activeTab === 'backup' && (
           <div className="space-y-6 animate-in fade-in duration-150">
-            {/* J1. Backup Engine */}
+            {/* J1. Unified Multi-Format Backup Engine */}
             <div>
               <h3 className="font-bold text-[#12263A] text-sm border-b border-[#E8DFCF] pb-2 flex items-center gap-2">
-                <Database size={16} className="text-[#1F86CC]" /> J1. Complete Business Data Backup (v3.0)
+                <Database size={16} className="text-[#1F86CC]" /> J1. Complete Business Data Backup (.invbak, JSON, .vyb)
               </h3>
               <p className="text-xs text-[#3E5368] mt-1 leading-relaxed">
-                Generates a SHA-256 integrity-verified snapshot of all 18 database stores (invoices, ledgers, inventory, banking, and numbering).
+                Generate a complete snapshot of your business profile, parties, products, invoices, bills, inventory movements, banking, and accounting ledgers.
               </p>
 
-              <div className="mt-3">
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <select
+                  value={exportFormat}
+                  onChange={(e) => setExportFormat(e.target.value as BackupFormat)}
+                  className="h-9 rounded-lg border border-[#E8DFCF] bg-[#FFFBF3] px-3 text-xs font-semibold text-[#12263A]"
+                >
+                  <option value="invbak">Bazaar-Guru Archive (.invbak · v3.0 SHA-256)</option>
+                  <option value="json">Structured JSON Backup (.json · v3.0)</option>
+                  <option value="vyb">Vyapar Compatible Archive (.vyb · SQLite Best-Effort v111)</option>
+                </select>
+
                 <button
                   type="button"
-                  onClick={() => exportBusinessBackup()}
-                  className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#E8DFCF] bg-white hover:bg-[#FFFBF3] text-xs font-semibold text-[#12263A] transition cursor-pointer shadow-2xs"
+                  disabled={isExporting}
+                  onClick={handleExportSelectedFormat}
+                  className="flex items-center gap-2 px-4 py-2 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] text-xs font-semibold text-white transition cursor-pointer shadow-2xs disabled:opacity-50"
                 >
-                  <Download size={15} className="text-[#1F86CC]" />
-                  <span>Download Complete Backup Archive (.invbak)</span>
+                  <Download size={14} />
+                  <span>{isExporting ? 'Generating Archive...' : `Download Backup (.${exportFormat})`}</span>
                 </button>
               </div>
+
+              {exportNotice && (
+                <p className="mt-2.5 text-xs font-medium text-[#14689F] bg-[#EAF5FD] p-2.5 rounded-lg border border-[#3BA0E6]/30">
+                  {exportNotice}
+                </p>
+              )}
             </div>
 
-            {/* J2. Restore Engine with Manifest Preview */}
+            {/* J2. Unified Restore Engine (.invbak, .json, .vyb) */}
             <div>
               <h3 className="font-bold text-[#12263A] text-sm border-b border-[#E8DFCF] pb-2 flex items-center gap-2">
-                <Upload size={16} className="text-[#1F86CC]" /> J2. Restore from Backup Archive
+                <Upload size={16} className="text-[#1F86CC]" /> J2. Restore from Backup Archive (.invbak, .json, .vyb)
               </h3>
               <p className="text-xs text-[#3E5368] mt-1 leading-relaxed">
-                Select a valid <code>.invbak</code> or <code>.json</code> backup archive. You will see a manifest preview before applying changes.
+                Upload a Bazaar-Guru (<code>.invbak</code> / <code>.json</code>) or Vyapar (<code>.vyb</code>) backup file. Format, schema version, record counts, conflicts, and historical HSN codes are inspected before restoration.
               </p>
 
               <div className="mt-3">
                 <input
                   type="file"
-                  accept=".invbak,.json"
+                  accept=".invbak,.json,.vyb"
                   onChange={handleRestoreFileSelected}
                   className="w-full sm:w-auto text-xs text-[#3E5368] file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#EAF5FD] file:text-[#1F86CC] hover:file:bg-[#D4EBFA] cursor-pointer"
                 />
@@ -2247,58 +2309,128 @@ export default function SettingsView({
               {/* Restore Manifest Preview Card */}
               {restorePreviewData && (
                 <div className="mt-4 p-4 rounded-xl border border-[#3BA0E6]/30 bg-[#EAF5FD]/40 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-bold text-[#12263A] text-xs flex items-center gap-1.5">
-                      <CheckCircle2 size={15} className="text-[#1E8E5A]" /> Backup Manifest Verified
+                      {restorePreviewData.valid ? (
+                        <CheckCircle2 size={15} className="text-[#1E8E5A]" />
+                      ) : (
+                        <AlertTriangle size={15} className="text-[#C23B3B]" />
+                      )}
+                      {restorePreviewData.valid ? 'Backup Archive Verified' : 'Validation Failed'} · Format: .{restorePreviewData.format}
                     </span>
                     <span className="text-[10px] font-semibold text-[#3E5368]">
-                      Exported: {new Date(restorePreviewData.metadata?.exportedAt).toLocaleString()}
+                      {restorePreviewData.schemaVersionLabel}
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                    <div className="p-2 rounded bg-white border border-[#E8DFCF]">
-                      <span className="text-[10px] text-[#3E5368] block">Business Name</span>
-                      <strong className="text-[#12263A] truncate block">{restorePreviewData.summary?.businessName}</strong>
+                  {restorePreviewData.validationErrors?.length > 0 && (
+                    <div className="p-2.5 rounded-lg bg-[#FDECEC] border border-[#C23B3B]/30 text-xs text-[#C23B3B] space-y-1">
+                      {restorePreviewData.validationErrors.map((errMsg, idx) => (
+                        <p key={idx}>• {errMsg}</p>
+                      ))}
                     </div>
-                    <div className="p-2 rounded bg-white border border-[#E8DFCF]">
-                      <span className="text-[10px] text-[#3E5368] block">Corporate GSTIN</span>
-                      <strong className="text-[#12263A] block">{restorePreviewData.summary?.gstin || 'N/A'}</strong>
-                    </div>
-                    <div className="p-2 rounded bg-white border border-[#E8DFCF]">
-                      <span className="text-[10px] text-[#3E5368] block">Total Records</span>
-                      <strong className="text-[#1F86CC] block">{restorePreviewData.summary?.totalRecords}</strong>
-                    </div>
-                    <div className="p-2 rounded bg-white border border-[#E8DFCF]">
-                      <span className="text-[10px] text-[#3E5368] block">Integrity Check</span>
-                      <strong className="text-[#1E8E5A] block">SHA-256 Valid</strong>
-                    </div>
-                  </div>
+                  )}
 
-                  <div className="flex justify-end gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => { setRestorePreviewData(null); setRestoreFileRaw(null); }}
-                      className="px-3 py-1.5 rounded-lg border border-[#E8DFCF] bg-white text-xs font-semibold text-[#3E5368] hover:bg-[#FFFBF3]"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isRestoring}
-                      onClick={handleExecuteRestore}
-                      className="px-4 py-1.5 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] text-xs font-semibold text-white shadow-2xs transition cursor-pointer"
-                    >
-                      {isRestoring ? 'Applying Restore...' : 'Confirm & Restore Records'}
-                    </button>
-                  </div>
+                  {restorePreviewData.valid && (
+                    <>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                        <div className="p-2 rounded bg-white border border-[#E8DFCF]">
+                          <span className="text-[10px] text-[#3E5368] block">Business Name</span>
+                          <strong className="text-[#12263A] truncate block">{restorePreviewData.summary?.businessName}</strong>
+                        </div>
+                        <div className="p-2 rounded bg-white border border-[#E8DFCF]">
+                          <span className="text-[10px] text-[#3E5368] block">Corporate GSTIN</span>
+                          <strong className="text-[#12263A] block">{restorePreviewData.summary?.gstin || 'N/A'}</strong>
+                        </div>
+                        <div className="p-2 rounded bg-white border border-[#E8DFCF]">
+                          <span className="text-[10px] text-[#3E5368] block">Total Records</span>
+                          <strong className="text-[#1F86CC] block">{restorePreviewData.summary?.totalRecords}</strong>
+                        </div>
+                        <div className="p-2 rounded bg-white border border-[#E8DFCF]">
+                          <span className="text-[10px] text-[#3E5368] block">Conflicts Detected</span>
+                          <strong className="text-[#B7791F] block">{restorePreviewData.conflicts?.totalConflicts ?? 0}</strong>
+                        </div>
+                      </div>
+
+                      {/* Module Breakdown */}
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-[11px]">
+                        {Object.entries(restorePreviewData.summary?.details || {})
+                          .filter(([, count]) => Number(count) > 0)
+                          .map(([mod, count]) => (
+                            <div key={mod} className="px-2 py-1 rounded bg-white border border-[#E8DFCF] flex justify-between">
+                              <span className="text-[#3E5368] capitalize">{mod}</span>
+                              <strong className="text-[#12263A]">{Number(count)}</strong>
+                            </div>
+                          ))}
+                      </div>
+
+                      {/* Warnings, Unmapped Tables & HSN Review */}
+                      {(restorePreviewData.warnings?.length > 0 || (restorePreviewData.unmappedTables?.length || 0) > 0) && (
+                        <div className="p-2.5 rounded-lg bg-[#FFF3DC] border border-[#B7791F]/30 text-[11px] text-[#12263A] space-y-1">
+                          {restorePreviewData.warnings.map((w, i) => (
+                            <p key={i}>• {w}</p>
+                          ))}
+                          {restorePreviewData.unmappedTables && restorePreviewData.unmappedTables.length > 0 && (
+                            <p>
+                              • Unmapped source tables ({restorePreviewData.unmappedTables.length}):{' '}
+                              {restorePreviewData.unmappedTables.map(u => `${u.table} (${u.rowCount})`).join(', ')}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Safe Restore Mode Selector */}
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                        <div className="flex items-center gap-2">
+                          <label className="text-xs font-semibold text-[#12263A]">Restore Mode:</label>
+                          <select
+                            value={restoreMode}
+                            onChange={(e) => setRestoreMode(e.target.value as UnifiedRestoreMode)}
+                            className="h-8 rounded-lg border border-[#E8DFCF] bg-white px-2.5 text-xs font-medium text-[#12263A]"
+                          >
+                            <option value="empty_business">Clean Workspace Replace (Empty Business)</option>
+                            <option value="safe_merge">Safe Non-Destructive Merge (Skip Existing)</option>
+                            <option value="new_business">Import as Isolated New Business</option>
+                            <option value="validate_only">Validate Only (Dry Run)</option>
+                          </select>
+                        </div>
+
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setRestorePreviewData(null)}
+                            className="px-3 py-1.5 rounded-lg border border-[#E8DFCF] bg-white text-xs font-semibold text-[#3E5368] hover:bg-[#FFFBF3]"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isRestoring}
+                            onClick={handleExecuteRestore}
+                            className="px-4 py-1.5 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] text-xs font-semibold text-white shadow-2xs transition cursor-pointer"
+                          >
+                            {isRestoring ? 'Applying Restore...' : 'Confirm & Restore Records'}
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
 
               {restoreMessage && (
-                <p className="mt-3 text-xs font-semibold text-[#1E8E5A] bg-[#E6F6EE] p-2.5 rounded-lg border border-[#1E8E5A]/20">
-                  {restoreMessage}
-                </p>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#1E8E5A] bg-[#E6F6EE] p-2.5 rounded-lg border border-[#1E8E5A]/20">
+                  <span>{restoreMessage}</span>
+                  {restoreReport && restoreReport.mode !== 'validate_only' && (
+                    <button
+                      type="button"
+                      onClick={handleRollbackRestore}
+                      className="px-2.5 py-1 rounded bg-white border border-[#C23B3B]/40 text-[#C23B3B] hover:bg-[#FDECEC] text-[11px] font-semibold cursor-pointer"
+                    >
+                      Undo / Rollback Snapshot
+                    </button>
+                  )}
+                </div>
               )}
             </div>
 

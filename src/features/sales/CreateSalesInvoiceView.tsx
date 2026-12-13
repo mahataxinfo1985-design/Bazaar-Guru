@@ -3,6 +3,8 @@ import { Plus, Trash2, ArrowLeft, Save } from 'lucide-react';
 import { Invoice, InvoiceItem, Party, Item, BusinessProfile, InvoiceType, PaymentMode, InvoiceStatus } from '../../types';
 import { calculateInvoiceTotals, INDIAN_STATES } from '../../utils/gstEngine';
 import { round2, safeSub } from '../../utils/decimal';
+import HsnSelector from '../../components/shared/HsnSelector';
+import { validateDocumentViaBackend } from '../../services/hsn/hsnClientService';
 
 interface CreateSalesInvoiceViewProps {
   businessProfile: BusinessProfile;
@@ -131,7 +133,7 @@ export default function CreateSalesInvoiceView({
     );
   };
 
-  const handleSave = (status: InvoiceStatus) => {
+  const handleSave = async (status: InvoiceStatus) => {
     if (!partyId) {
       alert('Please select a Customer first!');
       return;
@@ -186,6 +188,12 @@ export default function CreateSalesInvoiceView({
         },
       ],
     };
+
+    const hsnCheck = await validateDocumentViaBackend('sales', payload);
+    if (!hsnCheck.valid) {
+      alert(hsnCheck.error || 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.');
+      return;
+    }
 
     onSave(payload, status);
   };
@@ -429,6 +437,17 @@ export default function CreateSalesInvoiceView({
                         >
                           <Trash2 size={16} />
                         </button>
+                      </div>
+
+                      <div className="mb-2">
+                        <label className="block text-[11px] font-medium text-[#3E5368] mb-1">HSN / SAC Code *</label>
+                        <HsnSelector
+                          value={item.hsnCode}
+                          asOfDate={invoiceDate}
+                          compact
+                          required
+                          onChange={(code) => handleUpdateLineItem(item.id, 'hsnCode', code)}
+                        />
                       </div>
 
                       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">

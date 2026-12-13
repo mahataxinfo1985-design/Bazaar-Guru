@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { X, Plus, Package } from 'lucide-react';
 import { Item } from '../types';
+import HsnSelector from './shared/HsnSelector';
+import { validateHsnViaBackend } from '../services/hsn/hsnClientService';
 
 interface ItemModalProps {
   isOpen: boolean;
@@ -28,6 +30,7 @@ export default function ItemModal({ isOpen, onClose, onSave }: ItemModalProps) {
   const [gstRate, setGstRate] = useState<number>(18);
   const [stockQty, setStockQty] = useState<number>(0);
   const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Auto-detect HSN from product name when user finishes typing
   const handleNameBlur = () => {
@@ -41,35 +44,48 @@ export default function ItemModal({ isOpen, onClose, onSave }: ItemModalProps) {
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return setError('Product or Service Name is required');
     if (!hsnCode.trim()) return setError('HSN code is required (e.g., 2501)');
     if (unitPrice < 0) return setError('Unit Price cannot be negative');
     if (mrp < unitPrice && mrp > 0) return setError('MRP should generally be greater than or equal to unit price');
 
-    const newItem: Item = {
-      id: `item_${Date.now()}`,
-      name: name.trim(),
-      hsnCode: hsnCode.trim(),
-      unit,
-      unitPrice: Number(unitPrice),
-      mrp: mrp > 0 ? Number(mrp) : Number(unitPrice),
-      gstRate: Number(gstRate),
-      stockQty: Number(stockQty)
-    };
+    try {
+      setIsSubmitting(true);
+      setError('');
+      const hsnCheck = await validateHsnViaBackend(hsnCode.trim());
+      if (!hsnCheck.valid) {
+        setError(hsnCheck.error || 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.');
+        return;
+      }
 
-    onSave(newItem);
-    // Reset state
-    setName('');
-    setHsnCode('');
-    setUnit('PCS');
-    setUnitPrice(0);
-    setMrp(0);
-    setGstRate(18);
-    setStockQty(0);
-    setError('');
-    onClose();
+      const newItem: Item = {
+        id: `item_${Date.now()}`,
+        name: name.trim(),
+        hsnCode: hsnCheck.code || hsnCode.trim(),
+        unit,
+        unitPrice: Number(unitPrice),
+        mrp: mrp > 0 ? Number(mrp) : Number(unitPrice),
+        gstRate: Number(gstRate),
+        stockQty: Number(stockQty)
+      };
+
+      await onSave(newItem);
+      setName('');
+      setHsnCode('');
+      setUnit('PCS');
+      setUnitPrice(0);
+      setMrp(0);
+      setGstRate(18);
+      setStockQty(0);
+      setError('');
+      onClose();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to validate/save item.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const gstRates = [0, 5, 12, 18, 28];
@@ -123,17 +139,16 @@ export default function ItemModal({ isOpen, onClose, onSave }: ItemModalProps) {
 
             <div className="grid grid-cols-2 gap-3.5">
               {/* HSN CODE */}
-              <div>
+              <div className="col-span-2">
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                   HSN / SAC Code <span className="text-red-500">*</span>
                 </label>
-                <input
-                  type="text"
-                  required
+                <HsnSelector
                   value={hsnCode}
-                  onChange={(e) => setHsnCode(e.target.value)}
-                  placeholder="e.g. 2106"
-                  className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-blue-500 focus:outline-hidden"
+                  onChange={(code) => setHsnCode(code)}
+                  compact
+                  required
+                  placeholder="Search HSN/SAC (e.g. 2501, 4016, 9983)"
                 />
               </div>
 
@@ -231,10 +246,11 @@ export default function ItemModal({ isOpen, onClose, onSave }: ItemModalProps) {
             </button>
             <button
               type="submit"
-              className="flex items-center gap-1.5 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] px-5 py-2 text-xs font-semibold text-white shadow-2xs transition cursor-pointer"
+              disabled={isSubmitting}
+              className="flex items-center gap-1.5 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] px-5 py-2 text-xs font-semibold text-white shadow-2xs transition cursor-pointer disabled:opacity-50"
             >
               <Plus size={15} />
-              <span>Save Product</span>
+              <span>{isSubmitting ? 'Validating...' : 'Save Product'}</span>
             </button>
           </div>
         </form>

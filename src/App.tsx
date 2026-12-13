@@ -77,6 +77,7 @@ import {
 } from './services/accounting/journalEngine';
 import { safeAdd, safeSub } from './utils/decimal';
 import { exportInvoicesExcel, exportInvoicesCSV, exportBulkInvoicesJSON } from './utils/exportHelpers';
+import { validateProductViaBackend, validateDocumentViaBackend } from './services/hsn/hsnClientService';
 
 // Supabase
 import { supabase } from './lib/supabase';
@@ -555,6 +556,11 @@ export default function App() {
   const handleSaveSalesInvoice = async (invoice: Invoice, status: InvoiceStatus) => {
     try {
       if (!checkPeriodOpen(invoice.date)) return;
+      const hsnCheck = await validateDocumentViaBackend('sales', invoice);
+      if (!hsnCheck.valid) {
+        alert(hsnCheck.error || 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.');
+        return;
+      }
       const finalInvoice: Invoice = { ...invoice, status };
       const customer = parties.find(p => p.id === invoice.partyId);
       const customerName = customer?.name || 'Customer';
@@ -697,6 +703,11 @@ export default function App() {
   const handleSavePurchaseBill = async (bill: Invoice, status: InvoiceStatus) => {
     try {
       if (!checkPeriodOpen(bill.date)) return;
+      const hsnCheck = await validateDocumentViaBackend('purchase', bill);
+      if (!hsnCheck.valid) {
+        alert(hsnCheck.error || 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.');
+        return;
+      }
       const finalBill: Invoice = { ...bill, status };
       const supplier = parties.find(p => p.id === bill.partyId);
       const supplierName = supplier?.name || 'Supplier';
@@ -1012,6 +1023,11 @@ export default function App() {
   // 7. Product Master CRUD (Goods, Services, Inventory Tracking)
   const handleSaveProduct = async (productData: Partial<Product>) => {
     try {
+      const hsnValidation = await validateProductViaBackend(productData);
+      if (!hsnValidation.valid) {
+        alert(hsnValidation.error || 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.');
+        return;
+      }
       const product: Product = {
         id: productData.id || `prod_${Date.now()}`,
         name: productData.name || 'Unnamed Product',
@@ -1235,6 +1251,11 @@ export default function App() {
   // 7. Item CRUD (Legacy Support)
   const handleSaveItem = async (item: Item) => {
     try {
+      const hsnValidation = await validateProductViaBackend(item);
+      if (!hsnValidation.valid) {
+        alert(hsnValidation.error || 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.');
+        return;
+      }
       await idbPut('items', item);
       if (user?.id) {
         upsertItem(item, user.id).catch(e => console.error('Cloud item sync error:', e));
