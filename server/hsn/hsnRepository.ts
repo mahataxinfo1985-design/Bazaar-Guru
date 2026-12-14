@@ -162,6 +162,7 @@ export class HsnRepository {
   private warnings: SheetQualityWarning[] = [];
   private lastUpdated: string | null = null;
   private supabaseAvailable: boolean | null = null;
+  private supabaseHasRows: boolean | null = null;
   public readonly isolatedMode: boolean;
 
   constructor(optionsOrPath?: string | { workbookPath?: string | null; isolated?: boolean }) {
@@ -653,11 +654,18 @@ export class HsnRepository {
         .eq('hsn_code', clean)
         .maybeSingle();
       if (error) {
-        if (error.code === 'PGRST205') this.supabaseAvailable = false;
+        if (error.code === 'PGRST205' || error.code === '42501') this.supabaseAvailable = false;
         return null;
       }
       this.supabaseAvailable = true;
-      if (!data) return null;
+      if (!data) {
+        if (this.supabaseHasRows === null) {
+          const { data: anyRow } = await admin.from('hsn_master').select('hsn_code').limit(1);
+          this.supabaseHasRows = Boolean(anyRow && anyRow.length > 0);
+        }
+        return null;
+      }
+      this.supabaseHasRows = true;
       return toLegacyMasterRecord(
         {
           code: data.hsn_code,
@@ -672,7 +680,7 @@ export class HsnRepository {
     });
 
     if (dbRes) return dbRes;
-    if (this.supabaseAvailable === true) return null;
+    if (this.supabaseAvailable === true && this.supabaseHasRows === true) return null;
     return this.getHSNDetails(clean);
   }
 
@@ -688,11 +696,18 @@ export class HsnRepository {
         .eq('sac_code', clean)
         .maybeSingle();
       if (error) {
-        if (error.code === 'PGRST205') this.supabaseAvailable = false;
+        if (error.code === 'PGRST205' || error.code === '42501') this.supabaseAvailable = false;
         return null;
       }
       this.supabaseAvailable = true;
-      if (!data) return null;
+      if (!data) {
+        if (this.supabaseHasRows === null) {
+          const { data: anyRow } = await admin.from('sac_master').select('sac_code').limit(1);
+          this.supabaseHasRows = Boolean(anyRow && anyRow.length > 0);
+        }
+        return null;
+      }
+      this.supabaseHasRows = true;
       return toLegacyMasterRecord(
         {
           code: data.sac_code,
@@ -707,7 +722,7 @@ export class HsnRepository {
     });
 
     if (dbRes) return dbRes;
-    if (this.supabaseAvailable === true) return null;
+    if (this.supabaseAvailable === true && this.supabaseHasRows === true) return null;
     return this.getSACDetails(clean);
   }
 
