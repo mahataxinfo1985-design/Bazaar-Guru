@@ -71,7 +71,7 @@ export function createStaffClientRouter(options?: {
         const granted = await service.grantClientAccess({
           businessId: req.businessId!,
           grantedBy: req.userId!,
-          userId: String(req.body?.userId || ''),
+          userId: req.body?.userId ? String(req.body.userId) : undefined,
           clientEmail: String(req.body?.clientEmail || ''),
           clientName: String(req.body?.clientName || ''),
           accessRole: req.body?.accessRole || 'client_uploader',

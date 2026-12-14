@@ -80,6 +80,7 @@ export class SupabasePortalStorageAdapter implements PortalStorageAdapter {
 
 export interface ClientPortalStore {
   getBusinessName(businessId: string): Promise<string>;
+  resolveUserIdByEmail?(email: string): Promise<string | null>;
   listClientAccessForUser(userId: string): Promise<ClientBusinessAccess[]>;
   listClientAccessForBusiness(businessId: string): Promise<ClientBusinessAccess[]>;
   getActiveClientAccess(userId: string, businessId: string): Promise<ClientBusinessAccess | null>;
@@ -128,6 +129,18 @@ export class SupabaseClientPortalStore implements ClientPortalStore {
     return data?.name ? String(data.name) : 'Business Workspace';
   }
 
+  public async resolveUserIdByEmail(email: string): Promise<string | null> {
+    const clean = String(email || '').trim().toLowerCase();
+    if (!clean) return null;
+    const admin = getSupabaseAdmin();
+    const { data } = await admin
+      .from('profiles')
+      .select('id')
+      .ilike('email', clean)
+      .maybeSingle();
+    return data?.id ? String(data.id) : null;
+  }
+
   public async listClientAccessForUser(userId: string): Promise<ClientBusinessAccess[]> {
     const admin = getSupabaseAdmin();
     const { data, error } = await admin
@@ -141,7 +154,7 @@ export class SupabaseClientPortalStore implements ClientPortalStore {
       businessId: String(r.business_id),
       businessName: r.businesses?.name ? String(r.businesses.name) : undefined,
       partyId: r.party_id || null,
-      userId: String(r.user_id),
+      userId: r.user_id ? String(r.user_id) : null,
       clientEmail: String(r.client_email),
       clientName: String(r.client_name),
       accessRole: r.access_role as ClientPortalRole,
@@ -166,7 +179,7 @@ export class SupabaseClientPortalStore implements ClientPortalStore {
       id: String(r.id),
       businessId: String(r.business_id),
       partyId: r.party_id || null,
-      userId: String(r.user_id),
+      userId: r.user_id ? String(r.user_id) : null,
       clientEmail: String(r.client_email),
       clientName: String(r.client_name),
       accessRole: r.access_role as ClientPortalRole,
@@ -212,7 +225,7 @@ export class SupabaseClientPortalStore implements ClientPortalStore {
           id: record.id,
           business_id: record.businessId,
           party_id: record.partyId || null,
-          user_id: record.userId,
+          user_id: record.userId || null,
           client_email: record.clientEmail,
           client_name: record.clientName,
           access_role: record.accessRole,
@@ -220,12 +233,16 @@ export class SupabaseClientPortalStore implements ClientPortalStore {
           granted_by: record.grantedBy,
           updated_at: new Date().toISOString(),
         },
-        { onConflict: 'business_id,user_id' }
+        { onConflict: 'business_id,client_email' }
       )
       .select('*')
       .single();
     if (error) throw new Error(error.message);
-    return { ...record, id: String(data.id) };
+    return {
+      ...record,
+      id: String(data.id),
+      userId: data.user_id ? String(data.user_id) : null,
+    };
   }
 
   public async revokeClientAccess(
@@ -251,7 +268,7 @@ export class SupabaseClientPortalStore implements ClientPortalStore {
     return {
       id: String(data.id),
       businessId: String(data.business_id),
-      userId: String(data.user_id),
+      userId: data.user_id ? String(data.user_id) : null,
       clientEmail: String(data.client_email),
       clientName: String(data.client_name),
       accessRole: data.access_role,
@@ -271,15 +288,32 @@ export class SupabaseClientPortalStore implements ClientPortalStore {
       .eq('business_id', businessId)
       .eq('is_active', true);
     if (error) throw new Error(error.message);
-    return (data || []).map((r: any) => ({
-      id: String(r.id),
-      businessId: String(r.business_id),
-      userId: String(r.user_id),
-      assignmentRole: r.assignment_role,
-      isActive: Boolean(r.is_active),
-      assignedBy: String(r.assigned_by),
-      createdAt: String(r.created_at),
-    }));
+    const rows = data || [];
+    const userIds = Array.from(new Set(rows.map((r: any) => String(r.user_id))));
+    const profileMap = new Map<string, { name?: string; email?: string }>();
+    if (userIds.length > 0) {
+      const { data: profs } = await admin
+        .from('profiles')
+        .select('id, name, email')
+        .in('id', userIds);
+      for (const p of profs || []) {
+        profileMap.set(String(p.id), { name: p.name || undefined, email: p.email || undefined });
+      }
+    }
+    return rows.map((r: any) => {
+      const prof = profileMap.get(String(r.user_id));
+      return {
+        id: String(r.id),
+        businessId: String(r.business_id),
+        userId: String(r.user_id),
+        staffEmail: prof?.email,
+        staffName: prof?.name,
+        assignmentRole: r.assignment_role,
+        isActive: Boolean(r.is_active),
+        assignedBy: String(r.assigned_by),
+        createdAt: String(r.created_at),
+      };
+    });
   }
 
   public async upsertStaffAssignment(record: StaffClientAssignment): Promise<StaffClientAssignment> {
@@ -708,24 +742,34 @@ export class ClientPortalService {
   public async grantClientAccess(params: {
     businessId: string;
     grantedBy: string;
-    userId: string;
+    userId?: string | null;
     clientEmail: string;
     clientName: string;
     accessRole: ClientPortalRole;
     partyId?: string | null;
   }): Promise<ClientBusinessAccess> {
-    if (!params.userId || !params.clientEmail?.trim() || !params.clientName?.trim()) {
-      throw new ClientPortalError('userId, clientEmail, and clientName are required.', 'INVALID_CLIENT_ACCESS', 400);
+    const cleanEmail = String(params.clientEmail || '').trim().toLowerCase();
+    const cleanName = String(params.clientName || '').trim();
+    if (!cleanName || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new ClientPortalError(
+        'Valid client name and email address are required.',
+        'INVALID_CLIENT_ACCESS',
+        400
+      );
     }
+    const resolvedUserId =
+      params.userId?.trim() ||
+      (this.store.resolveUserIdByEmail ? await this.store.resolveUserIdByEmail(cleanEmail) : null);
+
     const rec: ClientBusinessAccess = {
       id: `cba_${crypto.randomUUID()}`,
       businessId: params.businessId,
       partyId: params.partyId || null,
-      userId: params.userId.trim(),
-      clientEmail: params.clientEmail.trim().toLowerCase(),
-      clientName: params.clientName.trim(),
+      userId: resolvedUserId || null,
+      clientEmail: cleanEmail,
+      clientName: cleanName,
       accessRole: params.accessRole || 'client_uploader',
-      accessStatus: 'active',
+      accessStatus: resolvedUserId ? 'active' : 'pending',
       grantedBy: params.grantedBy,
       createdAt: new Date().toISOString(),
     };
@@ -747,18 +791,22 @@ export class ClientPortalService {
   public async assignStaffToClientBusiness(params: {
     businessId: string;
     assignedBy: string;
-    userId: string;
+    userId?: string;
     staffEmail?: string;
     staffName?: string;
     assignmentRole: 'lead_ca' | 'reviewer' | 'preparer';
   }): Promise<StaffClientAssignment> {
-    if (!params.userId) {
-      throw new ClientPortalError('Staff userId is required.', 'VALIDATION_ERROR', 400);
+    let resolvedUserId = String(params.userId || '').trim();
+    if (!resolvedUserId && params.staffEmail && this.store.resolveUserIdByEmail) {
+      resolvedUserId = (await this.store.resolveUserIdByEmail(params.staffEmail)) || '';
+    }
+    if (!resolvedUserId) {
+      throw new ClientPortalError('Please select a valid team member to assign.', 'VALIDATION_ERROR', 400);
     }
     return this.store.upsertStaffAssignment({
       id: `sca_${crypto.randomUUID()}`,
       businessId: params.businessId,
-      userId: params.userId,
+      userId: resolvedUserId,
       staffEmail: params.staffEmail,
       staffName: params.staffName,
       assignmentRole: params.assignmentRole || 'preparer',

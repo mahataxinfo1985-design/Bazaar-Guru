@@ -53,6 +53,8 @@ export function canAccessNavigationTab(
       return hasPermission(role, 'view', 'accounting');
     case 'reports':
       return hasPermission(role, 'view', 'reports');
+    case 'team_members':
+      return hasPermission(role, 'view', 'team');
     case 'client_collab':
       return hasPermission(role, 'view', 'documents');
     case 'expenses':

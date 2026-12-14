@@ -27,10 +27,13 @@ export interface EmailProvider {
 }
 
 /**
- * Resolves configurable public application base URL without hardcoding localhost in production.
+ * Resolves configurable public application base URL (`APP_BASE_URL` / `APP_URL`)
+ * without hardcoding localhost in production.
  */
 export function resolveAppBaseUrl(requestOrigin?: string): string {
-  const configured = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  const configured = (process.env.APP_BASE_URL || process.env.APP_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
   if (configured) return configured;
   if (requestOrigin && /^https?:\/\//i.test(requestOrigin)) {
     return requestOrigin.replace(/\/+$/, '');
@@ -53,40 +56,56 @@ export function renderInvitationEmailTemplate(payload: InvitationEmailPayload): 
   const expiryDate = new Date(payload.expiresAt).toUTCString();
   const greeting = payload.recipientName ? `Hi ${payload.recipientName},` : 'Hello,';
 
-  const subject = `Invitation to join ${payload.businessName} on Bazaar-Guru (${roleLabel})`;
+  const subject = `${payload.businessName} invited you to join Bazaar-Guru as ${roleLabel}`;
 
   const text = [
+    'Bazaar-Guru — Team Invitation',
+    '================================',
+    '',
     greeting,
     '',
-    `${payload.inviterIdentity} has invited you to collaborate on "${payload.businessName}" in Bazaar-Guru as "${roleLabel}".`,
+    `${payload.inviterIdentity} has invited you to join "${payload.businessName}" on Bazaar-Guru with the role "${roleLabel}".`,
     '',
-    `Accept your invitation using this single-use link:`,
-    payload.acceptUrl,
+    'How to accept:',
+    `1. Open your personal invitation link: ${payload.acceptUrl}`,
+    `2. Sign in or create a Bazaar-Guru account using your invited email address (${payload.toEmail}).`,
+    '3. Click "Accept Invitation" to access the business workspace.',
     '',
-    `This invitation expires at: ${expiryDate}.`,
-    `Note: You must sign in or register using ${payload.toEmail} to accept this invitation.`,
-    '',
-    'If you did not expect this invitation, you can safely ignore or decline it.',
+    `This single-use link expires on: ${expiryDate}.`,
+    'If you did not expect this invitation, you can safely ignore this email.',
   ].join('\n');
 
   const html = `
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; background: #FFFBF3; border: 1px solid #E8DFCF; border-radius: 12px; color: #12263A;">
-      <h2 style="margin: 0 0 12px; color: #12263A;">Join ${escapeHtml(payload.businessName)} on Bazaar-Guru</h2>
-      <p style="font-size: 14px; line-height: 1.5; color: #3E5368;">${escapeHtml(greeting)}</p>
-      <p style="font-size: 14px; line-height: 1.5; color: #12263A;">
-        <strong>${escapeHtml(payload.inviterIdentity)}</strong> invited you to collaborate on
-        <strong>${escapeHtml(payload.businessName)}</strong> with the role
-        <span style="display:inline-block;padding:2px 8px;border-radius:6px;background:#EAF5FD;color:#1F86CC;font-weight:700;">${escapeHtml(roleLabel)}</span>.
-      </p>
-      <div style="margin: 24px 0;">
-        <a href="${escapeHtml(payload.acceptUrl)}" style="display:inline-block;padding:12px 20px;background:#E0771A;color:#FFFFFF;text-decoration:none;font-weight:600;border-radius:8px;font-size:14px;">
-          Accept Invitation
-        </a>
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 580px; margin: 0 auto; padding: 28px; background: #FFF8EC; border: 1px solid #E8DFCF; border-radius: 14px; color: #12263A;">
+      <div style="padding: 18px 22px; background: #FFFFFF; border: 1px solid #E8DFCF; border-radius: 12px;">
+        <div style="display:flex; align-items:center; gap:8px; margin-bottom:14px;">
+          <span style="display:inline-block; padding:4px 10px; border-radius:6px; background:#E0771A; color:#FFFFFF; font-weight:700; font-size:12px;">Bazaar-Guru</span>
+          <span style="font-size:12px; color:#3E5368; font-weight:600;">Team Access Invitation</span>
+        </div>
+        <h2 style="margin: 0 0 10px; font-size: 20px; color: #12263A;">
+          Join ${escapeHtml(payload.businessName)} on Bazaar-Guru
+        </h2>
+        <p style="font-size: 14px; line-height: 1.6; color: #3E5368; margin: 0 0 12px;">
+          ${escapeHtml(greeting)}
+        </p>
+        <p style="font-size: 14px; line-height: 1.6; color: #12263A; margin: 0 0 18px;">
+          <strong>${escapeHtml(payload.inviterIdentity)}</strong> invited you to collaborate on
+          <strong>${escapeHtml(payload.businessName)}</strong> as
+          <span style="display:inline-block;padding:2px 9px;border-radius:6px;background:#EAF5FD;color:#1F86CC;font-weight:700;">${escapeHtml(roleLabel)}</span>.
+        </p>
+        <div style="margin: 22px 0;">
+          <a href="${escapeHtml(payload.acceptUrl)}" style="display:inline-block;padding:12px 22px;background:#E0771A;color:#FFFFFF;text-decoration:none;font-weight:700;border-radius:8px;font-size:14px;">
+            Accept Invitation
+          </a>
+        </div>
+        <div style="background:#FFFBF3; border:1px solid #E8DFCF; border-radius:8px; padding:12px 14px; font-size:12px; color:#3E5368; line-height:1.6;">
+          <strong>How to join:</strong><br/>
+          1. Click the button above or open <a href="${escapeHtml(payload.acceptUrl)}" style="color:#1F86CC;">the invitation link</a>.<br/>
+          2. Sign in or register using <strong>${escapeHtml(payload.toEmail)}</strong>.<br/>
+          3. Confirm to join <strong>${escapeHtml(payload.businessName)}</strong>.<br/><br/>
+          <strong>Expires:</strong> ${escapeHtml(expiryDate)} (single-use invitation).
+        </div>
       </div>
-      <p style="font-size: 12px; color: #3E5368; line-height: 1.5;">
-        Sign in or create an account using <strong>${escapeHtml(payload.toEmail)}</strong> to join.<br/>
-        Expires: <strong>${escapeHtml(expiryDate)}</strong> (single-use link).
-      </p>
     </div>
   `.trim();
 
@@ -103,7 +122,95 @@ function escapeHtml(value: string): string {
 }
 
 /**
- * Production Resend HTTP Email Provider (`RESEND_API_KEY` + `EMAIL_FROM`).
+ * Official Brevo Transactional Email API Provider (`BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, `BREVO_SENDER_NAME`).
+ */
+export class BrevoEmailProvider implements EmailProvider {
+  public readonly name = 'brevo';
+
+  constructor(
+    private readonly apiKey = (process.env.BREVO_API_KEY || '').trim(),
+    private readonly senderEmail = (process.env.BREVO_SENDER_EMAIL || '').trim(),
+    private readonly senderName = (process.env.BREVO_SENDER_NAME || 'Bazaar-Guru').trim()
+  ) {}
+
+  public isConfigured(): boolean {
+    return Boolean(this.apiKey && this.senderEmail);
+  }
+
+  public async sendInvitationEmail(payload: InvitationEmailPayload): Promise<EmailDeliveryResult> {
+    if (!this.isConfigured()) {
+      return {
+        ok: false,
+        configured: false,
+        provider: this.name,
+        error:
+          'Brevo email delivery is not configured on this server. Set BREVO_API_KEY and BREVO_SENDER_EMAIL.',
+        retryable: false,
+      };
+    }
+
+    const { subject, html, text } = renderInvitationEmailTemplate(payload);
+
+    try {
+      const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': this.apiKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender: {
+            name: this.senderName || 'Bazaar-Guru',
+            email: this.senderEmail,
+          },
+          to: [
+            {
+              email: payload.toEmail,
+              ...(payload.recipientName ? { name: payload.recipientName } : {}),
+            },
+          ],
+          subject,
+          htmlContent: html,
+          textContent: text,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const retryable = response.status === 429 || response.status >= 500;
+        return {
+          ok: false,
+          configured: true,
+          provider: this.name,
+          error:
+            data?.message ||
+            data?.code ||
+            `Brevo email service returned HTTP ${response.status}`,
+          retryable,
+        };
+      }
+
+      return {
+        ok: true,
+        configured: true,
+        provider: this.name,
+        messageId: data?.messageId ? String(data.messageId) : undefined,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        configured: true,
+        provider: this.name,
+        error: err?.message || 'Network failure contacting Brevo email service.',
+        retryable: true,
+      };
+    }
+  }
+}
+
+/**
+ * Legacy Resend HTTP Email Provider kept for backward compatibility if BREVO_API_KEY is absent.
  */
 export class ResendEmailProvider implements EmailProvider {
   public readonly name = 'resend';
@@ -123,7 +230,7 @@ export class ResendEmailProvider implements EmailProvider {
         ok: false,
         configured: false,
         provider: this.name,
-        error: 'Email delivery provider is not configured. Set RESEND_API_KEY and EMAIL_FROM on the server.',
+        error: 'Email delivery provider is not configured on the server.',
         retryable: false,
       };
     }
@@ -192,13 +299,15 @@ export class UnconfiguredEmailProvider implements EmailProvider {
       configured: false,
       provider: this.name,
       error:
-        'Email invitation delivery is not configured on this server. Configure RESEND_API_KEY and EMAIL_FROM in environment variables.',
+        'Email invitation delivery is not configured on this server. Configure BREVO_API_KEY and BREVO_SENDER_EMAIL in server environment variables.',
       retryable: false,
     };
   }
 }
 
 export function getDefaultEmailProvider(): EmailProvider {
+  const brevo = new BrevoEmailProvider();
+  if (brevo.isConfigured()) return brevo;
   const resend = new ResendEmailProvider();
   if (resend.isConfigured()) return resend;
   return new UnconfiguredEmailProvider();

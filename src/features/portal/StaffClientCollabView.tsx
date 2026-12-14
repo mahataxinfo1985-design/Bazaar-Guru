@@ -36,6 +36,18 @@ import {
   updatePortalTaskStatus,
 } from '../../services/portal/portalClientService';
 import { subscribeToBusinessPortalUpdates } from '../../services/portal/portalRealtime';
+import { fetchTeamOverview, TeamMemberDTO } from '../../services/team/teamClientService';
+
+function formatFriendlyCollabError(raw: string): string {
+  const lower = (raw || '').toLowerCase();
+  if (lower.includes('schema_not_ready') || lower.includes('pgrst205') || lower.includes('could not find the table')) {
+    return 'Client Collaboration tables are not initialized on this workspace database yet. Run the pending database migrations to enable document requests and portal access.';
+  }
+  if (lower.includes('no_active_membership') || lower.includes('active business membership')) {
+    return 'Your workspace profile is being set up or has no active business selected. Switch or create a business workspace first.';
+  }
+  return raw || 'Failed to load client collaboration desk.';
+}
 
 interface StaffClientCollabViewProps {
   businessId: string | null;
@@ -53,6 +65,7 @@ export default function StaffClientCollabView({
 
   const [clientAccess, setClientAccess] = useState<ClientBusinessAccess[]>([]);
   const [staffAssignments, setStaffAssignments] = useState<StaffClientAssignment[]>([]);
+  const [teamMembers, setTeamMembers] = useState<TeamMemberDTO[]>([]);
   const [requests, setRequests] = useState<DocumentRequestRecord[]>([]);
   const [documents, setDocuments] = useState<ClientDocumentRecord[]>([]);
   const [tasks, setTasks] = useState<PortalTaskRecord[]>([]);
@@ -73,12 +86,11 @@ export default function StaffClientCollabView({
   const [commentTextByEntity, setCommentTextByEntity] = useState<Record<string, string>>({});
   const [commentVisByEntity, setCommentVisByEntity] = useState<Record<string, 'client_visible' | 'internal_only'>>({});
 
-  const [clientUserId, setClientUserId] = useState('');
   const [clientEmail, setClientEmail] = useState('');
   const [clientName, setClientName] = useState('');
   const [clientRole, setClientRole] = useState<ClientPortalRole>('client_uploader');
 
-  const [staffUserId, setStaffUserId] = useState('');
+  const [selectedStaffUserId, setSelectedStaffUserId] = useState('');
   const [staffRole, setStaffRole] = useState<'lead_ca' | 'reviewer' | 'preparer'>('preparer');
 
   const loadOverview = async () => {
@@ -86,15 +98,21 @@ export default function StaffClientCollabView({
     setLoading(true);
     setError('');
     try {
-      const data = await fetchStaffCollaborationOverview();
+      const [data, teamData] = await Promise.all([
+        fetchStaffCollaborationOverview(),
+        fetchTeamOverview(businessId).catch(() => null),
+      ]);
       setClientAccess(data.clientAccess || []);
       setStaffAssignments(data.staffAssignments || []);
       setRequests(data.requests || []);
       setDocuments(data.documents || []);
       setTasks(data.tasks || []);
       setComments(data.comments || []);
+      if (teamData?.members) {
+        setTeamMembers(teamData.members.filter((m) => m.isActive));
+      }
     } catch (err: any) {
-      setError(err?.message || 'Failed to load client collaboration hub.');
+      setError(formatFriendlyCollabError(err?.message || ''));
     } finally {
       setLoading(false);
     }
@@ -499,23 +517,18 @@ export default function StaffClientCollabView({
               <h3 className="text-sm font-bold text-[#12263A]">Grant External Client Portal Access</h3>
             </div>
             <p className="text-[11px] text-[#3E5368]">
-              Clients stay strictly isolated inside `client_business_access` and cannot access internal staff accounting, banking, or RBAC administration.
+              External clients receive portal-only access to upload requested files and track compliance tasks without accessing staff accounting or banking.
             </p>
             <div className="space-y-2 text-xs">
               <input
-                placeholder="Client Supabase Auth User UUID *"
-                value={clientUserId}
-                onChange={(e) => setClientUserId(e.target.value)}
-                className="w-full rounded-lg border border-[#E8DFCF] bg-[#FFFBF3] px-3 py-2 font-mono"
-              />
-              <input
-                placeholder="Client Name *"
+                placeholder="Client Full Name *"
                 value={clientName}
                 onChange={(e) => setClientName(e.target.value)}
                 className="w-full rounded-lg border border-[#E8DFCF] bg-[#FFFBF3] px-3 py-2"
               />
               <input
-                placeholder="Client Email *"
+                type="email"
+                placeholder="Client Email Address *"
                 value={clientEmail}
                 onChange={(e) => setClientEmail(e.target.value)}
                 className="w-full rounded-lg border border-[#E8DFCF] bg-[#FFFBF3] px-3 py-2"
@@ -534,12 +547,10 @@ export default function StaffClientCollabView({
                 onClick={() =>
                   runAction(async () => {
                     await grantClientPortalAccess({
-                      userId: clientUserId,
                       clientName,
                       clientEmail,
                       accessRole: clientRole,
                     });
-                    setClientUserId('');
                     setClientName('');
                     setClientEmail('');
                   }, 'External client portal access granted.')
@@ -586,12 +597,18 @@ export default function StaffClientCollabView({
               Once explicit staff assignments exist for this business, non-admin staff members can view portal threads only if assigned here.
             </p>
             <div className="space-y-2 text-xs">
-              <input
-                placeholder="Staff Auth User UUID *"
-                value={staffUserId}
-                onChange={(e) => setStaffUserId(e.target.value)}
-                className="w-full rounded-lg border border-[#E8DFCF] bg-[#FFFBF3] px-3 py-2 font-mono"
-              />
+              <select
+                value={selectedStaffUserId}
+                onChange={(e) => setSelectedStaffUserId(e.target.value)}
+                className="w-full rounded-lg border border-[#E8DFCF] bg-[#FFFBF3] px-3 py-2 text-[#12263A]"
+              >
+                <option value="">Select a Team Member *</option>
+                {teamMembers.map((member) => (
+                  <option key={member.id} value={member.userId}>
+                    {member.name || member.email || 'Team Member'} {member.email ? `(${member.email})` : ''}
+                  </option>
+                ))}
+              </select>
               <select
                 value={staffRole}
                 onChange={(e) => setStaffRole(e.target.value as any)}
@@ -603,16 +620,20 @@ export default function StaffClientCollabView({
               </select>
               <button
                 type="button"
+                disabled={!selectedStaffUserId}
                 onClick={() =>
                   runAction(async () => {
+                    const chosen = teamMembers.find((m) => m.userId === selectedStaffUserId);
                     await assignStaffToClient({
-                      userId: staffUserId,
+                      userId: selectedStaffUserId,
+                      staffName: chosen?.name,
+                      staffEmail: chosen?.email,
                       assignmentRole: staffRole,
                     });
-                    setStaffUserId('');
+                    setSelectedStaffUserId('');
                   }, 'Staff member assigned to client collaboration desk.')
                 }
-                className="w-full rounded-lg bg-[#1F86CC] hover:bg-[#166EA8] py-2 font-semibold text-white cursor-pointer"
+                className="w-full rounded-lg bg-[#1F86CC] hover:bg-[#166EA8] disabled:opacity-50 py-2 font-semibold text-white cursor-pointer"
               >
                 Assign Staff Member
               </button>
@@ -622,14 +643,26 @@ export default function StaffClientCollabView({
               {staffAssignments.length === 0 ? (
                 <p className="text-xs text-[#3E5368]">No restrictive staff assignments (all business staff permitted).</p>
               ) : (
-                staffAssignments.map((sa) => (
-                  <div key={sa.id} className="py-2 flex items-center justify-between text-xs">
-                    <span className="font-mono text-[#12263A]">{sa.userId}</span>
-                    <span className="px-2 py-0.5 rounded-sm text-[10px] font-semibold bg-[#EAF5FD] text-[#1F86CC] uppercase">
-                      {sa.assignmentRole}
-                    </span>
-                  </div>
-                ))
+                staffAssignments.map((sa) => {
+                  const matchedMember = teamMembers.find((m) => m.userId === sa.userId);
+                  return (
+                    <div key={sa.id} className="py-2 flex items-center justify-between text-xs">
+                      <div>
+                        <div className="font-semibold text-[#12263A]">
+                          {sa.staffName || matchedMember?.name || sa.staffEmail || matchedMember?.email || 'Team Member'}
+                        </div>
+                        {(sa.staffEmail || matchedMember?.email) && (
+                          <div className="text-[11px] text-[#3E5368]">
+                            {sa.staffEmail || matchedMember?.email}
+                          </div>
+                        )}
+                      </div>
+                      <span className="px-2 py-0.5 rounded-sm text-[10px] font-semibold bg-[#EAF5FD] text-[#1F86CC] uppercase">
+                        {sa.assignmentRole.replace('_', ' ')}
+                      </span>
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>

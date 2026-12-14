@@ -1,6 +1,6 @@
 import React from 'react';
 import { 
-  LayoutDashboard, Receipt, ShoppingCart, Landmark, Users, 
+  LayoutDashboard, Receipt, ShoppingCart, Landmark, Users, UserPlus,
   Boxes, BookOpen, BarChart3, Wallet, Settings, FolderKanban,
   X, ChevronLeft, ChevronRight
 } from 'lucide-react';
@@ -40,6 +40,7 @@ export default function Sidebar({
     { id: 'items', label: 'Product Inventory', icon: Boxes },
     { id: 'accounting', label: 'Accounting & Ledgers', icon: BookOpen },
     { id: 'reports', label: 'GST & Sales Reports', icon: BarChart3 },
+    { id: 'team_members', label: 'Team Members', icon: UserPlus },
     { id: 'client_collab', label: 'Client Collaboration', icon: FolderKanban },
     { id: 'expenses', label: 'Expenses', icon: Wallet },
     { id: 'settings', label: 'Business Profile', icon: Settings },

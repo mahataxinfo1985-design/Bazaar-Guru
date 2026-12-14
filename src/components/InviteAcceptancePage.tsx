@@ -4,11 +4,9 @@ import {
   CheckCircle2,
   Clock,
   Mail,
-  Phone,
   ShieldCheck,
   AlertTriangle,
   XCircle,
-  KeyRound,
   ArrowRight,
   RefreshCw,
 } from 'lucide-react';
@@ -19,8 +17,6 @@ import {
   acceptInvitationToken,
   declineInvitationToken,
   previewInvitationToken,
-  sendInvitationPhoneOtp,
-  verifyInvitationPhoneOtp,
 } from '../services/team/teamClientService';
 
 interface InviteAcceptancePageProps {
@@ -40,12 +36,6 @@ export default function InviteAcceptancePage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
-
-  // Phone OTP workflow state
-  const [otpSent, setOtpSent] = useState(false);
-  const [otpCode, setOtpCode] = useState('');
-  const [phoneVerified, setPhoneVerified] = useState(false);
-  const [otpNotice, setOtpNotice] = useState<string | null>(null);
 
   // Declined / Success end state
   const [completedMessage, setCompletedMessage] = useState<string | null>(null);
@@ -68,37 +58,6 @@ export default function InviteAcceptancePage({
       active = false;
     };
   }, [token]);
-
-  const handleSendOtp = async () => {
-    setActionBusy(true);
-    setError(null);
-    setOtpNotice(null);
-    try {
-      const res = await sendInvitationPhoneOtp(token);
-      setOtpSent(true);
-      setOtpNotice(`Verification SMS dispatched to ${res.maskedPhone}.`);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to send verification OTP.');
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleVerifyOtp = async () => {
-    setActionBusy(true);
-    setError(null);
-    try {
-      const res = await verifyInvitationPhoneOtp(token, otpCode);
-      if (res.verified) {
-        setPhoneVerified(true);
-        setOtpNotice('Phone number verified. You may now accept the invitation.');
-      }
-    } catch (err: any) {
-      setError(err?.message || 'Invalid verification code.');
-    } finally {
-      setActionBusy(false);
-    }
-  };
 
   const handleAccept = async () => {
     setActionBusy(true);
@@ -210,12 +169,8 @@ export default function InviteAcceptancePage({
                     </strong>
                   </p>
                   <p className="flex items-center gap-1.5">
-                    {preview.invitationMethod === 'email' ? (
-                      <Mail size={14} className="text-[#1F86CC]" />
-                    ) : (
-                      <Phone size={14} className="text-[#1F86CC]" />
-                    )}
-                    Target: <strong className="font-mono text-[#12263A]">{preview.maskedContact}</strong>
+                    <Mail size={14} className="text-[#1F86CC]" />
+                    Invited Email: <strong className="font-mono text-[#12263A]">{preview.maskedContact}</strong>
                   </p>
                 </div>
 
@@ -232,16 +187,12 @@ export default function InviteAcceptancePage({
                 </div>
               )}
 
-              {otpNotice && (
-                <div className="rounded-lg border border-[#1E8E5A]/30 bg-[#E6F6EE] p-3 text-xs font-medium text-[#1E8E5A]">
-                  {otpNotice}
-                </div>
-              )}
-
-              {!preview.valid ? (
+              {!preview.valid || preview.invitationMethod !== 'email' ? (
                 <div className="text-center py-2 space-y-3">
                   <p className="text-xs text-[#3E5368]">
-                    This invitation is <strong>{preview.status}</strong> and can no longer be accepted. Please request a fresh invitation from the business owner or administrator.
+                    {preview.invitationMethod !== 'email'
+                      ? 'This invitation link is no longer supported. Please ask the business owner to send a new email invitation.'
+                      : <>This invitation is <strong>{preview.status}</strong> and can no longer be accepted. Please request a fresh invitation from the business owner or administrator.</>}
                   </p>
                   <button
                     type="button"
@@ -254,7 +205,7 @@ export default function InviteAcceptancePage({
               ) : !sessionUser ? (
                 <div className="space-y-3 border-t border-[#E8DFCF] pt-4">
                   <p className="text-xs font-semibold text-[#12263A]">
-                    Sign in or create an account to accept this invitation:
+                    Sign in or create an account with your invited email address to accept this invitation:
                   </p>
                   <AuthScreen
                     initialMode="signin"
@@ -265,45 +216,8 @@ export default function InviteAcceptancePage({
               ) : (
                 <div className="space-y-4">
                   <div className="rounded-lg border border-[#E8DFCF] p-3 bg-white text-xs text-[#3E5368]">
-                    Signed in as <strong className="text-[#12263A]">{sessionUser.email || sessionUser.id}</strong>
+                    Signed in as <strong className="text-[#12263A]">{sessionUser.email || 'Authenticated User'}</strong>
                   </div>
-
-                  {preview.invitationMethod === 'phone' && !phoneVerified && (
-                    <div className="rounded-xl border border-[#E8DFCF] bg-[#FFFBF3] p-4 space-y-3">
-                      <p className="text-xs font-bold text-[#12263A] flex items-center gap-1.5">
-                        <KeyRound size={14} className="text-[#E0771A]" /> Phone Ownership Verification Required
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          disabled={actionBusy}
-                          onClick={handleSendOtp}
-                          className="px-3 py-1.5 rounded-lg bg-[#1F86CC] hover:bg-[#14689F] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                        >
-                          {otpSent ? 'Resend SMS OTP' : 'Send SMS Verification OTP'}
-                        </button>
-                      </div>
-
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          maxLength={6}
-                          value={otpCode}
-                          onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
-                          placeholder="Enter 6-digit OTP"
-                          className="flex-1 h-9 rounded-lg border border-[#E8DFCF] px-3 bg-white text-xs font-mono"
-                        />
-                        <button
-                          type="button"
-                          disabled={actionBusy || otpCode.length !== 6}
-                          onClick={handleVerifyOtp}
-                          className="px-4 h-9 rounded-lg bg-[#1E8E5A] hover:bg-[#177047] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                        >
-                          Verify Code
-                        </button>
-                      </div>
-                    </div>
-                  )}
 
                   <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E8DFCF]">
                     <button
@@ -316,7 +230,7 @@ export default function InviteAcceptancePage({
                     </button>
                     <button
                       type="button"
-                      disabled={actionBusy || (preview.invitationMethod === 'phone' && !phoneVerified)}
+                      disabled={actionBusy}
                       onClick={handleAccept}
                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] text-white text-xs font-semibold shadow-2xs disabled:opacity-50 cursor-pointer"
                     >

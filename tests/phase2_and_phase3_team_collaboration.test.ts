@@ -604,18 +604,20 @@ describe('Phase 2 & Phase 3: Multi-Business Switching & Team Collaboration E2E S
       assert.strictEqual(res.delivery.configured, false);
       assert.strictEqual(res.invitation.deliveryStatus, 'skipped_unconfigured');
 
-      // Unconfigured phone OTP must fail with 503 SMS_PROVIDER_NOT_CONFIGURED
-      const phoneRes = await svc.createAndSendInvitation({
-        businessId: 'biz_alpha',
-        actorUserId: 'uid_owner_a',
-        actorEmail: 'owner@alpha.in',
-        actorRole: 'owner',
-        invitationMethod: 'phone',
-        invitedPhone: '9876500001',
-        assignedRole: 'cashier',
-      });
-      assert.strictEqual(phoneRes.delivery.ok, false);
-      assert.strictEqual(phoneRes.invitation.deliveryStatus, 'skipped_unconfigured');
+      // Phone/SMS invitations must be strictly rejected under Email-Only Policy
+      await assert.rejects(
+        () =>
+          svc.createAndSendInvitation({
+            businessId: 'biz_alpha',
+            actorUserId: 'uid_owner_a',
+            actorEmail: 'owner@alpha.in',
+            actorRole: 'owner',
+            invitationMethod: 'phone',
+            invitedPhone: '9876500001',
+            assignedRole: 'cashier',
+          }),
+        (err: any) => err?.code === 'EMAIL_ONLY_POLICY'
+      );
     });
   });
 
@@ -746,129 +748,39 @@ describe('Phase 2 & Phase 3: Multi-Business Switching & Team Collaboration E2E S
   });
 
   // =========================================================================
-  // 4. PHONE NORMALIZATION, OTP VERIFICATION, BRUTE-FORCE & RATE LIMITS
+  // 4. EMAIL-ONLY INVITATION POLICY & PHONE/SMS ENDPOINT REJECTION
   // =========================================================================
-  describe('4. Phone E.164 Normalization, OTP Verification & Rate Limiting', () => {
-    it('normalizes numbers to E.164 and verifies salted OTP before granting membership', async () => {
-      assert.strictEqual(normalizePhoneE164('9876543210'), '+919876543210');
-      assert.strictEqual(normalizePhoneE164('098765 43210'), '+919876543210');
-      assert.strictEqual(normalizePhoneE164('+1 (415) 555-2671'), '+14155552671');
-      assert.strictEqual(normalizePhoneE164('12345'), null);
-
-      const createPhone = await apiCall(
+  describe('4. Email-Only Policy & Disabled Phone/SMS Routes', () => {
+    it('rejects phone/SMS team invitation creation and OTP endpoints with 400 EMAIL_ONLY_POLICY', async () => {
+      const rejectPhoneInvite = await apiCall(
         server,
         'POST',
         '/api/businesses/biz_alpha/invitations',
         { invitationMethod: 'phone', phone: '9876543210', assignedRole: 'sales_staff' },
         { Authorization: 'Bearer jwt_owner_a', 'x-business-id': 'biz_alpha' }
       );
-      assert.strictEqual(createPhone.status, 201);
-      assert.strictEqual(createPhone.json.invitation.invitedPhone, '+919876543210');
+      assert.strictEqual(rejectPhoneInvite.status, 400);
+      assert.strictEqual(rejectPhoneInvite.json.code, 'EMAIL_ONLY_POLICY');
 
-      const phoneToken = new URL(
-        sentSmsMessages[0].body.match(/https?:\/\/[^\s]+|\/\?invite=[^\s]+/)![0],
-        'https://app.bazaarguru.in'
-      ).searchParams.get('invite')!;
-
-      // Cannot accept phone invite without completing OTP verification
-      const unverifiedAccept = await apiCall(
+      const rejectOtpSend = await apiCall(
         server,
         'POST',
-        `/api/invitations/${phoneToken}/accept`,
+        '/api/invitations/some_arbitrary_token_value/phone-otp/send',
         {},
         { Authorization: 'Bearer jwt_invitee_phone' }
       );
-      assert.strictEqual(unverifiedAccept.status, 403);
-      assert.strictEqual(unverifiedAccept.json.code, 'PHONE_VERIFICATION_REQUIRED');
+      assert.strictEqual(rejectOtpSend.status, 400);
+      assert.strictEqual(rejectOtpSend.json.code, 'EMAIL_ONLY_POLICY');
 
-      // Send OTP
-      const otpSend = await apiCall(
+      const rejectOtpVerify = await apiCall(
         server,
         'POST',
-        `/api/invitations/${phoneToken}/phone-otp/send`,
-        {},
+        '/api/invitations/some_arbitrary_token_value/phone-otp/verify',
+        { code: '123456' },
         { Authorization: 'Bearer jwt_invitee_phone' }
       );
-      assert.strictEqual(otpSend.status, 200);
-      assert.strictEqual((otpSend.json as any).otp, undefined, 'Raw OTP must NEVER appear in API JSON');
-
-      const otpSmsBody = sentSmsMessages[sentSmsMessages.length - 1].body;
-      const otpMatch = otpSmsBody.match(/is (\d{6})\./);
-      assert.ok(otpMatch, '6-digit OTP sent cleanly via SMS provider');
-      const realOtp = otpMatch![1];
-
-      // Bad OTP fails and counts attempts
-      const badOtp = await apiCall(
-        server,
-        'POST',
-        `/api/invitations/${phoneToken}/phone-otp/verify`,
-        { code: '000000' },
-        { Authorization: 'Bearer jwt_invitee_phone' }
-      );
-      assert.strictEqual(badOtp.status, 400);
-
-      // Valid OTP succeeds & cannot be reused
-      const goodOtp = await apiCall(
-        server,
-        'POST',
-        `/api/invitations/${phoneToken}/phone-otp/verify`,
-        { code: realOtp },
-        { Authorization: 'Bearer jwt_invitee_phone' }
-      );
-      assert.strictEqual(goodOtp.status, 200);
-      assert.strictEqual(goodOtp.json.verified, true);
-
-      const reuseOtp = await apiCall(
-        server,
-        'POST',
-        `/api/invitations/${phoneToken}/phone-otp/verify`,
-        { code: realOtp },
-        { Authorization: 'Bearer jwt_invitee_phone' }
-      );
-      assert.strictEqual(reuseOtp.status, 400);
-
-      // Now acceptance succeeds
-      const phoneAccept = await apiCall(
-        server,
-        'POST',
-        `/api/invitations/${phoneToken}/accept`,
-        {},
-        { Authorization: 'Bearer jwt_invitee_phone' }
-      );
-      assert.strictEqual(phoneAccept.status, 200);
-      assert.strictEqual(phoneAccept.json.role, 'sales_staff');
-    });
-
-    it('enforces OTP brute-force lockout and send rate limit cleanly', async () => {
-      const invRes = await apiCall(
-        server,
-        'POST',
-        '/api/businesses/biz_alpha/invitations',
-        { invitationMethod: 'phone', phone: '9876511111', assignedRole: 'cashier' },
-        { Authorization: 'Bearer jwt_owner_a', 'x-business-id': 'biz_alpha' }
-      );
-      const tok = new URL(
-        sentSmsMessages[sentSmsMessages.length - 1].body.match(/https?:\/\/[^\s]+|\/\?invite=[^\s]+/)![0],
-        'https://app.bazaarguru.in'
-      ).searchParams.get('invite')!;
-
-      // Exhaust 5 OTP sends -> 6th hits 429 OTP_RATE_LIMITED
-      for (let i = 0; i < 5; i++) {
-        const r = await apiCall(server, 'POST', `/api/invitations/${tok}/phone-otp/send`, {}, { Authorization: 'Bearer jwt_invitee_phone' });
-        assert.strictEqual(r.status, 200);
-      }
-      const rateBlocked = await apiCall(server, 'POST', `/api/invitations/${tok}/phone-otp/send`, {}, { Authorization: 'Bearer jwt_invitee_phone' });
-      assert.strictEqual(rateBlocked.status, 429);
-      assert.strictEqual(rateBlocked.json.code, 'OTP_RATE_LIMITED');
-
-      // Exhaust 5 bad verify guesses -> 6th hits 429 OTP_LOCKED
-      for (let i = 0; i < 5; i++) {
-        await apiCall(server, 'POST', `/api/invitations/${tok}/phone-otp/verify`, { code: '999999' }, { Authorization: 'Bearer jwt_invitee_phone' });
-      }
-      const locked = await apiCall(server, 'POST', `/api/invitations/${tok}/phone-otp/verify`, { code: '999999' }, { Authorization: 'Bearer jwt_invitee_phone' });
-      assert.strictEqual(locked.status, 429);
-      assert.strictEqual(locked.json.code, 'OTP_LOCKED');
-      assert.ok(invRes.json.invitation.id);
+      assert.strictEqual(rejectOtpVerify.status, 400);
+      assert.strictEqual(rejectOtpVerify.json.code, 'EMAIL_ONLY_POLICY');
     });
   });
 

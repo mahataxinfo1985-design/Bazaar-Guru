@@ -63,6 +63,7 @@ import {
 import { idbClear, idbGetAll } from '../../services/storage/idb';
 import { supabase } from '../../lib/supabase';
 import { deleteCloudWorkspaceSnapshot } from '../../lib/db';
+import AddMemberModal from '../../components/modals/AddMemberModal';
 import { ROLE_PERMISSIONS, ROLE_METADATA, hasPermission, canManageRole } from '../../services/auth/rbacService';
 import { fetchServerAuditTrail } from '../../services/audit/auditTrailService';
 import {
@@ -193,21 +194,8 @@ export default function SettingsView({
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
   const [resetConfirmationInput, setResetConfirmationInput] = useState('');
 
-  // Invite Team Member Modal (Server-Backed)
+  // Invite Team Member Modal (Email-only via AddMemberModal)
   const [isAddMemberOpen, setIsAddMemberOpen] = useState(false);
-  const [newMember, setNewMember] = useState<{
-    name: string;
-    method: 'email' | 'phone';
-    email: string;
-    phone: string;
-    role: BusinessRole;
-  }>({
-    name: '',
-    method: 'email',
-    email: '',
-    phone: '',
-    role: 'sales_staff'
-  });
 
   // Audit events for Security tab
   const [recentAudits, setRecentAudits] = useState<BusinessAuditEvent[]>([]);
@@ -252,11 +240,13 @@ export default function SettingsView({
       setCloudMembers(overview.members);
       setTeamInvitations(overview.invitations);
       setAssignableRoles(overview.assignableRoles);
-      if (overview.assignableRoles.length > 0 && !overview.assignableRoles.includes(newMember.role)) {
-        setNewMember((prev) => ({ ...prev, role: overview.assignableRoles[0] }));
-      }
     } catch (err: any) {
-      setTeamError(err?.message || 'Unable to load team members and invitations.');
+      const msg = String(err?.message || '');
+      if (msg.toLowerCase().includes('schema_not_ready') || msg.toLowerCase().includes('pgrst205')) {
+        setTeamError('Team management database setup is not completed yet for this environment.');
+      } else {
+        setTeamError(msg || 'Unable to load team members and invitations.');
+      }
       setCloudMembers([]);
       setTeamInvitations([]);
     } finally {
@@ -524,58 +514,7 @@ export default function SettingsView({
     }
   };
 
-  // Create & Dispatch Team Invitation via Backend
-  const handleAddTeamMember = async () => {
-    if (!businessId) {
-      setTeamError('No verified business context selected.');
-      return;
-    }
-    if (newMember.method === 'email' && !newMember.email.trim()) {
-      setTeamError('Recipient email address is required.');
-      return;
-    }
-    if (newMember.method === 'phone' && !newMember.phone.trim()) {
-      setTeamError('Recipient phone number is required.');
-      return;
-    }
-
-    setTeamActionBusy(true);
-    setTeamError(null);
-    setTeamNotice(null);
-    try {
-      const res = await createBusinessInvitation(businessId, {
-        invitationMethod: newMember.method,
-        email: newMember.method === 'email' ? newMember.email.trim() : undefined,
-        phone: newMember.method === 'phone' ? newMember.phone.trim() : undefined,
-        invitedName: newMember.name.trim() || undefined,
-        assignedRole: newMember.role,
-      });
-      await loadTeamState();
-      setIsAddMemberOpen(false);
-      setNewMember({
-        name: '',
-        method: 'email',
-        email: '',
-        phone: '',
-        role: assignableRoles[0] || 'sales_staff',
-      });
-
-      if (res.delivery.ok) {
-        setTeamNotice(`Invitation created and dispatched via ${res.delivery.provider}.`);
-      } else {
-        setTeamNotice(
-          `Invitation saved (status: ${res.invitation.deliveryStatus}), but delivery was not completed: ${
-            res.delivery.error || 'Provider unavailable.'
-          }`
-        );
-      }
-    } catch (err: any) {
-      setTeamError(err?.message || 'Failed to send invitation.');
-    } finally {
-      setTeamActionBusy(false);
-    }
-  };
-
+  // Team role update & revocation helpers
   const handleChangeMemberRole = async (memberId: string, newRole: BusinessRole) => {
     if (!businessId) return;
     setTeamActionBusy(true);
@@ -2247,9 +2186,8 @@ export default function SettingsView({
                       return (
                         <tr key={member.id} className="hover:bg-[#FFFBF3]/50">
                           <td className="p-2.5">
-                            <p className="font-bold text-[#12263A]">{member.name || member.email || member.userId}</p>
-                            {member.email && <p className="text-[11px] text-[#3E5368] font-mono">{member.email}</p>}
-                            {member.phone && <p className="text-[11px] text-[#3E5368] font-mono">{member.phone}</p>}
+                            <p className="font-bold text-[#12263A]">{member.name || member.email || 'Team Member'}</p>
+                            {member.email && <p className="text-[11px] text-[#3E5368]">{member.email}</p>}
                           </td>
                           <td className="p-2.5">
                             {canEditTarget ? (
@@ -2282,7 +2220,7 @@ export default function SettingsView({
                                 type="button"
                                 disabled={teamActionBusy}
                                 onClick={() =>
-                                  handleRevokeMember(member.id, member.name || member.email || member.userId)
+                                  handleRevokeMember(member.id, member.name || member.email || 'this team member')
                                 }
                                 className="text-[#C23B3B] hover:underline text-[11px] font-semibold cursor-pointer disabled:opacity-40"
                               >
@@ -2339,10 +2277,9 @@ export default function SettingsView({
                         <tr key={inv.id} className="hover:bg-[#FFFBF3]/40">
                           <td className="p-2.5">
                             <p className="font-semibold text-[#12263A]">
-                              {inv.invitedEmail || inv.invitedPhone}
+                              {inv.invitedEmail || 'Email Invitation'}
                             </p>
                             {inv.invitedName && <p className="text-[11px] text-[#3E5368]">{inv.invitedName}</p>}
-                            <span className="text-[10px] uppercase text-[#3E5368]">{inv.invitationMethod}</span>
                           </td>
                           <td className="p-2.5">
                             <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#EAF5FD] text-[#1F86CC]">
@@ -2992,107 +2929,26 @@ export default function SettingsView({
         </div>
       </div>
 
-      {/* ========================================================================= */}
-      {/* MODAL 1: INVITE TEAM MEMBER (EMAIL OR PHONE OTP)                          */}
-      {/* ========================================================================= */}
-      {isAddMemberOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-xl bg-white shadow-xl border border-[#E8DFCF] p-5 space-y-4">
-            <h3 className="text-sm font-bold text-[#12263A]">Invite Team Member</h3>
-            <div className="space-y-3 text-xs">
-              <div className="flex rounded-lg border border-[#E8DFCF] overflow-hidden bg-[#FFFBF3]">
-                <button
-                  type="button"
-                  onClick={() => setNewMember({ ...newMember, method: 'email' })}
-                  className={`flex-1 py-2 font-semibold cursor-pointer ${
-                    newMember.method === 'email' ? 'bg-[#1F86CC] text-white' : 'text-[#3E5368]'
-                  }`}
-                >
-                  Email Invitation
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setNewMember({ ...newMember, method: 'phone' })}
-                  className={`flex-1 py-2 font-semibold cursor-pointer ${
-                    newMember.method === 'phone' ? 'bg-[#1F86CC] text-white' : 'text-[#3E5368]'
-                  }`}
-                >
-                  Phone (SMS OTP)
-                </button>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">Recipient Name (Optional)</label>
-                <input
-                  type="text"
-                  value={newMember.name}
-                  onChange={(e) => setNewMember({ ...newMember, name: e.target.value })}
-                  placeholder="Enter full name"
-                  className="w-full h-9 rounded-lg border border-[#E8DFCF] px-3 bg-[#FFFBF3]"
-                />
-              </div>
-
-              {newMember.method === 'email' ? (
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">Email Address *</label>
-                  <input
-                    type="email"
-                    value={newMember.email}
-                    onChange={(e) => setNewMember({ ...newMember, email: e.target.value })}
-                    placeholder="member@company.com"
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-3 bg-[#FFFBF3]"
-                  />
-                </div>
-              ) : (
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">Phone Number (E.164 or 10-digit) *</label>
-                  <input
-                    type="tel"
-                    value={newMember.phone}
-                    onChange={(e) => setNewMember({ ...newMember, phone: e.target.value })}
-                    placeholder="+91 9876543210"
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-3 bg-[#FFFBF3] font-mono"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">Assign Role</label>
-                <select
-                  value={newMember.role}
-                  onChange={(e) => setNewMember({ ...newMember, role: e.target.value as BusinessRole })}
-                  className="w-full h-9 rounded-lg border border-[#E8DFCF] px-3 bg-[#FFFBF3]"
-                >
-                  {assignableRoles.map((r) => (
-                    <option key={r} value={r}>
-                      {ROLE_METADATA[r]?.label || r}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2 border-t border-[#E8DFCF]">
-              <button
-                type="button"
-                disabled={teamActionBusy}
-                onClick={() => setIsAddMemberOpen(false)}
-                className="px-3 py-1.5 rounded-lg border border-[#E8DFCF] text-xs font-semibold text-[#3E5368] hover:bg-[#FFFBF3] cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={teamActionBusy || assignableRoles.length === 0}
-                onClick={handleAddTeamMember}
-                className="px-4 py-1.5 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] text-xs font-semibold text-white shadow-2xs disabled:opacity-50 cursor-pointer"
-              >
-                {teamActionBusy ? 'Sending...' : 'Send Invitation'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* MODAL 1: ADD TEAM MEMBER (EMAIL INVITATION ONLY) */}
+      <AddMemberModal
+        isOpen={isAddMemberOpen}
+        businessId={businessId}
+        assignableRoles={assignableRoles}
+        onClose={() => setIsAddMemberOpen(false)}
+        onSuccess={async (res) => {
+          setIsAddMemberOpen(false);
+          await loadTeamState();
+          if (res.delivery.ok) {
+            setTeamNotice(`Invitation email sent to ${res.invitation.invitedEmail || 'recipient'}.`);
+          } else {
+            setTeamError(
+              `Invitation saved, but email delivery failed: ${
+                res.delivery.error || 'Email service is unavailable or not configured.'
+              }`
+            );
+          }
+        }}
+      />
 
       {/* ========================================================================= */}
       {/* MODAL 2: CHANGE PASSWORD                                                  */}

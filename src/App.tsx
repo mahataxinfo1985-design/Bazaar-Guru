@@ -133,6 +133,7 @@ import { BankingView } from './features/banking/BankingView';
 import ReportsView from './features/reports/ReportsView';
 import ExpensesView from './features/expenses/ExpensesView';
 import SettingsView from './features/settings/SettingsView';
+import TeamMembersView from './features/team/TeamMembersView';
 import StaffClientCollabView from './features/portal/StaffClientCollabView';
 import ClientPortalView from './features/portal/ClientPortalView';
 import { PermissionProvider, canAccessNavigationTab } from './context/PermissionContext';
@@ -2235,6 +2236,7 @@ export default function App() {
       case 'items': return 'Product Inventory';
       case 'accounting': return 'Accounting & Ledgers';
       case 'reports': return 'GST & Sales Reports';
+      case 'team_members': return 'Team Members';
       case 'client_collab': return 'Client Collaboration';
       case 'expenses': return 'Expenses';
       case 'settings': return 'Settings Centre';
@@ -2548,6 +2550,13 @@ export default function App() {
                       <span>New Business Workspace</span>
                     </button>
                     <button
+                      onClick={() => { setUserMenuOpen(false); setCurrentTab('team_members'); }}
+                      className="flex items-center gap-2 w-full px-3.5 py-2 text-left text-[#12263A] hover:bg-[#EAF5FD] transition cursor-pointer"
+                    >
+                      <Users size={15} className="text-[#1F86CC]" />
+                      <span>Team Members</span>
+                    </button>
+                    <button
                       onClick={() => { setUserMenuOpen(false); setPortalMode(true); }}
                       className="flex items-center gap-2 w-full px-3.5 py-2 text-left text-[#12263A] hover:bg-[#EAF5FD] transition cursor-pointer"
                     >
@@ -2834,6 +2843,14 @@ export default function App() {
               onExportSalesCSV={() => exportInvoicesCSV(invoices.filter(i => i.type !== 'Purchase Invoice'), 'Sales_Invoices')}
               onExportPurchaseExcel={() => exportInvoicesExcel(invoices.filter(i => i.type === 'Purchase Invoice'), 'Purchase_Bills')}
               onExportPurchaseCSV={() => exportInvoicesCSV(invoices.filter(i => i.type === 'Purchase Invoice'), 'Purchase_Bills')}
+            />
+          )}
+
+          {currentTab === 'team_members' && (
+            <TeamMembersView
+              businessId={activeBusinessId}
+              businessName={profile.name}
+              userRole={activeBusinessRole}
             />
           )}
 

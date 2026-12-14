@@ -71,7 +71,7 @@ export async function fetchStaffCollaborationOverview(): Promise<{
 }
 
 export async function grantClientPortalAccess(payload: {
-  userId: string;
+  userId?: string;
   clientEmail: string;
   clientName: string;
   accessRole: ClientPortalRole;

@@ -24,7 +24,7 @@ export interface ClientBusinessAccess {
   businessId: string;
   businessName?: string;
   partyId?: string | null;
-  userId: string;
+  userId: string | null;
   clientEmail: string;
   clientName: string;
   accessRole: ClientPortalRole;

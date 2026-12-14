@@ -750,38 +750,47 @@ export class TeamService {
       throw new TeamServiceError(404, 'BUSINESS_NOT_FOUND', 'Target business not found.');
     }
 
-    let cleanEmail: string | undefined;
-    let cleanPhone: string | undefined;
-
-    if (params.invitationMethod === 'email') {
-      const e = String(params.invitedEmail || '').trim().toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) {
-        throw new TeamServiceError(400, 'INVALID_EMAIL', 'A valid recipient email address is required.');
-      }
-      if (params.actorEmail && e === params.actorEmail.trim().toLowerCase()) {
-        throw new TeamServiceError(400, 'SELF_INVITE_FORBIDDEN', 'You cannot invite your own email address.');
-      }
-      cleanEmail = e;
-    } else if (params.invitationMethod === 'phone') {
-      const normalized = normalizePhoneE164(params.invitedPhone || '');
-      if (!normalized) {
-        throw new TeamServiceError(400, 'INVALID_PHONE', 'A valid phone number (E.164 or 10-digit Indian mobile) is required.');
-      }
-      cleanPhone = normalized;
-    } else {
-      throw new TeamServiceError(400, 'INVALID_METHOD', 'Invitation method must be email or phone.');
+    if (params.invitationMethod !== 'email') {
+      throw new TeamServiceError(
+        400,
+        'EMAIL_ONLY_POLICY',
+        'Team member invitations are email-only. Please provide a valid email address.'
+      );
     }
+
+    const e = String(params.invitedEmail || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) {
+      throw new TeamServiceError(400, 'INVALID_EMAIL', 'A valid recipient email address is required.');
+    }
+    if (params.actorEmail && e === params.actorEmail.trim().toLowerCase()) {
+      throw new TeamServiceError(400, 'SELF_INVITE_FORBIDDEN', 'You cannot invite your own email address.');
+    }
+    const cleanEmail = e;
+
+    const existingMembers = await this.store.listMembers(params.businessId);
+    const activeMatch = existingMembers.find(
+      (m) => m.isActive && m.email && m.email.trim().toLowerCase() === cleanEmail
+    );
+    if (activeMatch) {
+      throw new TeamServiceError(
+        409,
+        'ALREADY_ACTIVE_MEMBER',
+        'This person is already an active member of this business.'
+      );
+    }
+    const actorMember = existingMembers.find((m) => m.userId === params.actorUserId);
+    const inviterLabel = actorMember?.name?.trim() || params.actorEmail || 'Workspace Administrator';
 
     const duplicate = await this.store.findPendingDuplicate(
       params.businessId,
-      params.invitationMethod,
-      (cleanEmail || cleanPhone)!
+      'email',
+      cleanEmail
     );
     if (duplicate) {
       throw new TeamServiceError(
         409,
         'DUPLICATE_PENDING_INVITATION',
-        'A pending invitation already exists for this recipient. Use Resend or Revoke instead.'
+        'A pending invitation already exists for this email address. Use Resend or Revoke instead.'
       );
     }
 
@@ -794,8 +803,7 @@ export class TeamService {
       invitedBy: params.actorUserId,
       invitedName: params.invitedName?.trim() || undefined,
       invitedEmail: cleanEmail,
-      invitedPhone: cleanPhone,
-      invitationMethod: params.invitationMethod,
+      invitationMethod: 'email',
       assignedRole: canonicalRole,
       tokenHash,
       expiresAt,
@@ -806,7 +814,7 @@ export class TeamService {
     const delivery = await this.dispatchInvitationNotification(
       created,
       business.name,
-      params.actorEmail || 'Workspace Administrator',
+      inviterLabel,
       acceptUrl
     );
 
@@ -893,10 +901,22 @@ export class TeamService {
       );
     }
 
+    if (existing.invitationMethod !== 'email') {
+      throw new TeamServiceError(
+        400,
+        'EMAIL_ONLY_POLICY',
+        'Phone invitations are disabled. Please invite members via email.'
+      );
+    }
+
     const business = await this.store.getBusinessSummary(params.businessId);
     if (!business) {
       throw new TeamServiceError(404, 'BUSINESS_NOT_FOUND', 'Business not found.');
     }
+
+    const existingMembers = await this.store.listMembers(params.businessId);
+    const actorMember = existingMembers.find((m) => m.userId === params.actorUserId);
+    const inviterLabel = actorMember?.name?.trim() || params.actorEmail || 'Workspace Administrator';
 
     // Rotate token so previously sent links become invalid immediately
     const newRawToken = generateSecureInvitationToken();
@@ -909,7 +929,7 @@ export class TeamService {
     const delivery = await this.dispatchInvitationNotification(
       rotated,
       business.name,
-      params.actorEmail || 'Workspace Administrator',
+      inviterLabel,
       acceptUrl
     );
 
@@ -995,121 +1015,20 @@ export class TeamService {
     };
   }
 
-  public async sendPhoneOtpForInvitation(rawToken: string) {
-    const tokenHash = hashInvitationToken(rawToken);
-    let inv = await this.store.getInvitationByTokenHash(tokenHash);
-    if (!inv) throw new TeamServiceError(404, 'INVITATION_NOT_FOUND', 'Invitation not found.');
-
-    if (inv.status === 'pending' && new Date(inv.expiresAt).getTime() <= Date.now()) {
-      inv = await this.store.markInvitationStatus(inv.id, 'expired');
-    }
-    if (inv.status !== 'pending') {
-      throw new TeamServiceError(410, `INVITATION_${inv.status.toUpperCase()}`, `Invitation is ${inv.status}.`);
-    }
-    if (inv.invitationMethod !== 'phone' || !inv.invitedPhone) {
-      throw new TeamServiceError(400, 'NOT_PHONE_INVITATION', 'This invitation uses email verification, not phone OTP.');
-    }
-
-    if (!this.smsProvider.isConfigured()) {
-      throw new TeamServiceError(
-        503,
-        'SMS_PROVIDER_NOT_CONFIGURED',
-        'SMS OTP delivery is not configured on this server. Configure TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER.'
-      );
-    }
-
-    const sinceWindow = new Date(Date.now() - 15 * 60 * 1000).toISOString();
-    const recent = await this.store.listRecentPhoneChallenges(inv.id, sinceWindow);
-    if (recent.length >= this.maxOtpSendsPerWindow) {
-      throw new TeamServiceError(429, 'OTP_RATE_LIMITED', 'Too many OTP requests. Please try again later.');
-    }
-    if (recent.length > 0 && this.otpCooldownMs > 0) {
-      const latestMs = new Date(recent[0].createdAt).getTime();
-      if (Date.now() - latestMs < this.otpCooldownMs) {
-        throw new TeamServiceError(429, 'OTP_COOLDOWN', 'Please wait before requesting another verification code.');
-      }
-    }
-
-    const otp = generateNumericOtp();
-    const salt = crypto.randomBytes(16).toString('hex');
-    const otpHash = hashOtpValue(otp, salt, inv.id);
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-
-    const business = await this.store.getBusinessSummary(inv.businessId);
-    const smsResult = await this.smsProvider.sendOtpSms(
-      inv.invitedPhone,
-      `Your Bazaar-Guru verification code to join ${business?.name || 'workspace'} is ${otp}. Valid for 10 minutes.`
+  public async sendPhoneOtpForInvitation(_rawToken: string) {
+    throw new TeamServiceError(
+      400,
+      'EMAIL_ONLY_POLICY',
+      'Phone OTP invitations are disabled. Team invitations use email only.'
     );
-
-    if (!smsResult.ok) {
-      throw new TeamServiceError(
-        smsResult.configured ? 502 : 503,
-        smsResult.configured ? 'SMS_DELIVERY_FAILED' : 'SMS_PROVIDER_NOT_CONFIGURED',
-        smsResult.error || 'Failed to send verification SMS.'
-      );
-    }
-
-    await this.store.createPhoneChallenge({
-      invitationId: inv.id,
-      phoneE164: inv.invitedPhone,
-      otpHash,
-      otpSalt: salt,
-      expiresAt,
-      attempts: 0,
-      maxAttempts: 5,
-    });
-
-    return {
-      sent: true,
-      maskedPhone: maskPhone(inv.invitedPhone),
-      expiresAt,
-    };
   }
 
-  public async verifyPhoneOtpForInvitation(rawToken: string, otpCode: string, userId: string) {
-    const cleanOtp = String(otpCode || '').trim();
-    if (!/^\d{6}$/.test(cleanOtp)) {
-      throw new TeamServiceError(400, 'INVALID_OTP_FORMAT', 'Verification code must be a 6-digit number.');
-    }
-
-    const tokenHash = hashInvitationToken(rawToken);
-    const inv = await this.store.getInvitationByTokenHash(tokenHash);
-    if (!inv || inv.invitationMethod !== 'phone' || !inv.invitedPhone) {
-      throw new TeamServiceError(404, 'INVITATION_NOT_FOUND', 'Phone invitation not found.');
-    }
-    if (inv.status !== 'pending' || new Date(inv.expiresAt).getTime() <= Date.now()) {
-      throw new TeamServiceError(410, 'INVITATION_UNAVAILABLE', 'Invitation is expired or no longer pending.');
-    }
-
-    const challenge = await this.store.getLatestActivePhoneChallenge(inv.id);
-    if (!challenge || challenge.consumedAt) {
-      throw new TeamServiceError(400, 'OTP_NOT_FOUND', 'No active OTP challenge found. Request a new code.');
-    }
-    if (new Date(challenge.expiresAt).getTime() <= Date.now()) {
-      throw new TeamServiceError(410, 'OTP_EXPIRED', 'Verification code has expired. Request a new code.');
-    }
-    if (challenge.attempts >= challenge.maxAttempts) {
-      throw new TeamServiceError(429, 'OTP_LOCKED', 'Maximum verification attempts exceeded. Request a new code.');
-    }
-
-    const candidateHash = hashOtpValue(cleanOtp, challenge.otpSalt, inv.id);
-    if (!timingSafeHashEquals(candidateHash, challenge.otpHash)) {
-      await this.store.updatePhoneChallenge(challenge.id, { attempts: challenge.attempts + 1 });
-      throw new TeamServiceError(400, 'OTP_INVALID', 'Incorrect verification code.');
-    }
-
-    const now = new Date().toISOString();
-    await this.store.updatePhoneChallenge(challenge.id, {
-      attempts: challenge.attempts + 1,
-      consumedAt: now,
-      verifiedBy: userId,
-      verifiedAt: now,
-    });
-
-    return {
-      verified: true,
-      phoneE164: challenge.phoneE164,
-    };
+  public async verifyPhoneOtpForInvitation(_rawToken: string, _otpCode: string, _userId: string) {
+    throw new TeamServiceError(
+      400,
+      'EMAIL_ONLY_POLICY',
+      'Phone OTP verification is disabled. Team invitations use email only.'
+    );
   }
 
   public async acceptInvitation(params: {

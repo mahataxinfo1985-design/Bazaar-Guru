@@ -162,6 +162,7 @@ export function createBusinessTeamRouter(options?: {
     next();
   };
   const requireBusinessAuth = createAuthMiddleware(options?.tokenVerifier, options?.membershipResolver);
+  const inviteLimiter = createRateLimiter(20, 60_000);
 
   // GET /api/businesses/:businessId/team
   router.get(
@@ -200,13 +201,20 @@ export function createBusinessTeamRouter(options?: {
   // POST /api/businesses/:businessId/invitations
   router.post(
     '/:businessId/invitations',
+    inviteLimiter,
     attachParamBusinessId,
     requireBusinessAuth,
     requirePermission('manage_users', 'team'),
     async (req: AuthenticatedRequest, res) => {
       if (!verifyRouteBusinessMatch(req, res)) return;
       try {
-        const { invitationMethod, email, phone, assignedRole, invitedName } = req.body || {};
+        const { invitationMethod, email, assignedRole, invitedName } = req.body || {};
+        if (invitationMethod && invitationMethod !== 'email') {
+          return res.status(400).json({
+            error: 'Team member invitations are email-only. Phone/SMS invitations are disabled.',
+            code: 'EMAIL_ONLY_POLICY',
+          });
+        }
         const origin =
           (typeof req.headers.origin === 'string' && req.headers.origin) ||
           (req.get('host') ? `${req.protocol}://${req.get('host')}` : undefined);
@@ -217,9 +225,8 @@ export function createBusinessTeamRouter(options?: {
           actorEmail: req.userEmail,
           actorRole: req.businessRole!,
           invitedName,
-          invitationMethod: invitationMethod === 'phone' ? 'phone' : 'email',
+          invitationMethod: 'email',
           invitedEmail: email,
-          invitedPhone: phone,
           assignedRole,
           requestOrigin: origin,
         });
@@ -238,6 +245,7 @@ export function createBusinessTeamRouter(options?: {
   // POST /api/businesses/:businessId/invitations/:invitationId/resend
   router.post(
     '/:businessId/invitations/:invitationId/resend',
+    inviteLimiter,
     attachParamBusinessId,
     requireBusinessAuth,
     requirePermission('manage_users', 'team'),

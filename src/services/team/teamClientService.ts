@@ -144,10 +144,9 @@ export async function fetchTeamOverview(businessId: string): Promise<TeamOvervie
 export async function createBusinessInvitation(
   businessId: string,
   payload: {
-    invitationMethod: 'email' | 'phone';
-    email?: string;
-    phone?: string;
-    invitedName?: string;
+    invitationMethod?: 'email';
+    email: string;
+    invitedName: string;
     assignedRole: BusinessRole;
   }
 ): Promise<{ invitation: BusinessInvitationDTO; delivery: DeliveryOutcomeDTO }> {
@@ -155,7 +154,10 @@ export async function createBusinessInvitation(
   const res = await fetch(`/api/businesses/${encodeURIComponent(businessId)}/invitations`, {
     method: 'POST',
     headers,
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      ...payload,
+      invitationMethod: 'email',
+    }),
   });
   return parseJsonOrThrow<{ invitation: BusinessInvitationDTO; delivery: DeliveryOutcomeDTO }>(res);
 }
