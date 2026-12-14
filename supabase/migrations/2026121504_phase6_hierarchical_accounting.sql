@@ -133,6 +133,9 @@ CREATE TRIGGER trg_guard_invoice_hierarchy
   FOR EACH ROW EXECUTE FUNCTION public.guard_invoice_hierarchy_attribution();
 
 -- 4. Canonical Zero-Double-Counting Receivable Views
+DROP VIEW IF EXISTS public.v_parent_consolidated_receivables CASCADE;
+DROP VIEW IF EXISTS public.v_party_receivable_canonical CASCADE;
+
 CREATE OR REPLACE VIEW public.v_party_receivable_canonical
 WITH (security_invoker = true) AS
 SELECT
@@ -175,8 +178,8 @@ WITH (security_invoker = true) AS
 WITH family_root AS (
   SELECT
     c.business_id,
-    COALESCE(c.parent_party_id, c.id) AS root_party_id,
-    c.id AS member_party_id,
+    COALESCE(c.parent_party_id, c.party_id) AS root_party_id,
+    c.party_id AS member_party_id,
     c.opening_net_debit,
     c.invoice_net_debit,
     c.payment_net_credit
