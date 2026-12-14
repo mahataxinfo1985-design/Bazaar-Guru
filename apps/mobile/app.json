@@ -1,0 +1,73 @@
+{
+  "expo": {
+    "name": "Bazaar-Guru",
+    "slug": "bazaar-guru",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "bazaarguru",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FFF8EC"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.bazaarguru.app",
+      "buildNumber": "1",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Bazaar-Guru uses the camera to scan product barcodes and capture supplier bills or compliance documents.",
+        "NSPhotoLibraryUsageDescription": "Bazaar-Guru accesses photos so you can attach receipts and business documents securely.",
+        "NSFaceIDUsageDescription": "Bazaar-Guru uses Face ID to quickly unlock your business workspace on this device.",
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.bazaarguru.app",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "backgroundColor": "#FFF8EC",
+        "foregroundImage": "./assets/adaptive-icon.png"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT",
+        "android.permission.POST_NOTIFICATIONS"
+      ],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "bazaar-guru.onrender.com",
+              "pathPrefix": "/"
+            },
+            {
+              "scheme": "bazaarguru"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        }
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-camera",
+      "expo-local-authentication",
+      "expo-notifications",
+      "expo-sharing",
+      "expo-web-browser"
+    ],
+    "extra": {
+      "router": {}
+    }
+  }
+}

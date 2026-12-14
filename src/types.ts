@@ -41,6 +41,7 @@ export interface Party {
   openingBalance?: number;
   openingBalanceType?: 'debit' | 'credit';
   type: PartyType;
+  version?: number;
 }
 
 import { Product } from './types/inventory';
@@ -59,6 +60,7 @@ export interface Item extends Partial<Product> {
   mrp?: number;
   gstRate: number; // e.g. 18 for 18%
   stockQty: number; // Current quantity in stock
+  version?: number;
 }
 
 export interface InvoiceItem {
@@ -198,6 +200,7 @@ export interface Invoice {
   billedAddressSnapshot?: string;
   billedStateSnapshot?: string;
   financialYear?: string;
+  version?: number;
 }
 
 export interface FinancialSummary {

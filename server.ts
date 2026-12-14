@@ -22,6 +22,8 @@ import {
 } from './server/routes/clientPortalRoutes';
 import { ClientPortalStore, PortalStorageAdapter } from './server/services/clientPortalService';
 import { createSequenceRouter } from './server/routes/sequenceRoutes';
+import { createMobileSyncRouter } from './server/routes/mobileSyncRoutes';
+import { MobileSyncService, MobileSyncStore } from './server/services/mobileSyncService';
 import { ConcurrencyStore } from './server/services/concurrencyService';
 import { TeamStore } from './server/services/teamService';
 import { EmailProvider } from './server/services/emailProvider';
@@ -43,6 +45,8 @@ export function createApp(options?: {
   portalStore?: ClientPortalStore;
   portalStorage?: PortalStorageAdapter;
   concurrencyStore?: ConcurrencyStore;
+  mobileStore?: MobileSyncStore;
+  mobileService?: MobileSyncService;
   emailProvider?: EmailProvider;
   smsProvider?: SmsProvider;
 }) {
@@ -62,6 +66,24 @@ export function createApp(options?: {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
     next();
+  });
+
+  // CORS Support for Native Mobile (Expo / React Native) & Authorized Clients
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Authorization, Content-Type, x-business-id, idempotency-key, x-admin-secret'
+    );
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    return next();
   });
 
   // Binary upload endpoints MUST mount before general JSON body parser or use matching Content-Type
@@ -94,6 +116,9 @@ export function createApp(options?: {
 
   // Phase 4 Atomic Document Sequence Numbering & Concurrency Configuration
   app.use('/api/sequences', createSequenceRouter(options));
+
+  // Shared Mobile & Cross-Device Relational Sync, Barcode Lookup, Push Tokens & Signed Storage
+  app.use('/api/mobile', createMobileSyncRouter(options));
 
   // Customer Hierarchy, Groups, Branches, Multi-GST Registrations & Contacts
   app.use('/api/customers', createCustomerRouter(options));

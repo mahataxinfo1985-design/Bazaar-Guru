@@ -1,0 +1,491 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useQueryClient } from '@tanstack/react-query';
+import { Plus, Save, ScanBarcode, Trash2 } from 'lucide-react-native';
+import { formatINRCurrency, round2, safeAdd, safeSub } from '@business-rules';
+import { generateIdempotencyKey } from '@api-client';
+import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
+import { useWorkspaceData } from '../../hooks/useWorkspaceData';
+import { mobileApi } from '../../lib/api';
+import { BG_COLORS } from '../../theme/tokens';
+import {
+  BgCard,
+  BgInput,
+  OutlineButton,
+  PrimaryButton,
+  SectionHeader,
+} from '../../components/ui';
+import { BarcodeScannerModal } from '../../components/BarcodeScannerModal';
+import {
+  LocalInvoiceDraft,
+  loadUnconfirmedDrafts,
+  removeUnconfirmedDraft,
+  saveUnconfirmedDraft,
+} from '../../storage/draftStorage';
+import type { InvoiceType } from '@shared-types';
+
+type DraftLine = LocalInvoiceDraft['items'][number];
+
+export default function CreateInvoiceScreen() {
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const params = useLocalSearchParams<{
+    type?: string;
+    draftId?: string;
+    scannedItemId?: string;
+  }>();
+
+  const { activeBusinessId, isOnline } = useAuthBusiness();
+  const { data } = useWorkspaceData();
+
+  const [docType, setDocType] = useState<InvoiceType>(
+    (params.type as InvoiceType) || 'Tax Invoice'
+  );
+  const [partyId, setPartyId] = useState('');
+  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [paymentMode, setPaymentMode] = useState<'Cash' | 'Bank Transfer' | 'UPI' | 'Cheque' | 'Credit'>('Cash');
+  const [amountReceived, setAmountReceived] = useState('');
+  const [notes, setNotes] = useState('');
+  const [lines, setLines] = useState<DraftLine[]>([]);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const [draftId] = useState(() => params.draftId || `draft_${Date.now()}`);
+  const [idempotencyKey, setIdempotencyKey] = useState(() => generateIdempotencyKey('doc'));
+
+  // Restore unconfirmed local draft if opened from Drafts card
+  useEffect(() => {
+    if (!params.draftId || !activeBusinessId) return;
+    loadUnconfirmedDrafts(activeBusinessId).then((all) => {
+      const found = all.find((d) => d.draftId === params.draftId);
+      if (found) {
+        setDocType(found.type);
+        setPartyId(found.partyId);
+        setDate(found.date);
+        setPaymentMode(found.paymentMode);
+        setNotes(found.notes);
+        setLines(found.items);
+        setIdempotencyKey(found.idempotencyKey);
+      }
+    });
+  }, [params.draftId, activeBusinessId]);
+
+  // Pre-add scanned item when launched from Dashboard Barcode scan
+  useEffect(() => {
+    if (!params.scannedItemId || !data?.items) return;
+    const item = data.items.find((i) => i.id === params.scannedItemId);
+    if (!item) return;
+    setLines((prev) =>
+      prev.some((l) => l.itemId === item.id)
+        ? prev
+        : [
+            ...prev,
+            {
+              itemId: item.id,
+              name: item.name,
+              itemType: item.itemType === 'service' ? 'service' : 'goods',
+              hsnCode: item.hsnCode || '',
+              sacCode: item.sacCode,
+              qty: 1,
+              unit: item.unit || 'PCS',
+              rate: docType === 'Purchase Invoice' ? item.purchasePrice || item.unitPrice : item.unitPrice,
+              gstRate: item.gstRate || 18,
+            },
+          ]
+    );
+  }, [params.scannedItemId, data?.items]);
+
+  const parties = useMemo(() => {
+    const wantType = docType === 'Purchase Invoice' ? 'supplier' : 'customer';
+    return (data?.parties || []).filter((p) => p.type === wantType);
+  }, [data?.parties, docType]);
+
+  const selectedParty = parties.find((p) => p.id === partyId);
+
+  const totals = useMemo(() => {
+    let taxable = 0;
+    let gst = 0;
+    for (const l of lines) {
+      const amt = round2(l.qty * l.rate);
+      const lineGst = round2((amt * l.gstRate) / 100);
+      taxable = safeAdd(taxable, amt);
+      gst = safeAdd(gst, lineGst);
+    }
+    const rawGrand = safeAdd(taxable, gst);
+    const grand = Math.round(rawGrand);
+    const roundOff = safeSub(grand, rawGrand);
+    return { taxable, gst, grand, roundOff };
+  }, [lines]);
+
+  const addCatalogItem = (itemId: string) => {
+    const item = data?.items.find((i) => i.id === itemId);
+    if (!item) return;
+    const existingIdx = lines.findIndex((l) => l.itemId === item.id);
+    if (existingIdx >= 0) {
+      setLines((prev) =>
+        prev.map((l, idx) => (idx === existingIdx ? { ...l, qty: l.qty + 1 } : l))
+      );
+      return;
+    }
+    setLines((prev) => [
+      ...prev,
+      {
+        itemId: item.id,
+        name: item.name,
+        itemType: item.itemType === 'service' ? 'service' : 'goods',
+        hsnCode: item.hsnCode || '',
+        sacCode: item.sacCode,
+        qty: 1,
+        unit: item.unit || 'PCS',
+        rate: docType === 'Purchase Invoice' ? item.purchasePrice || item.unitPrice : item.unitPrice,
+        gstRate: item.gstRate || 18,
+      },
+    ]);
+  };
+
+  const handleBarcodeScan = async (code: string) => {
+    setScannerOpen(false);
+    try {
+      const res = await mobileApi.lookupItemByBarcode(code);
+      addCatalogItem(res.item.id);
+    } catch (err: any) {
+      Alert.alert('Barcode Not Matched', err?.message || `No product matched "${code}".`);
+    }
+  };
+
+  const handleSaveDraftLocally = async () => {
+    if (!activeBusinessId) return;
+    await saveUnconfirmedDraft({
+      draftId,
+      businessId: activeBusinessId,
+      idempotencyKey,
+      type: docType as any,
+      partyId,
+      partyName: selectedParty?.name || '',
+      date,
+      paymentMode,
+      notes,
+      items: lines,
+      updatedAt: new Date().toISOString(),
+      isUnconfirmedLocalDraft: true,
+    });
+    Alert.alert('Draft Saved on Device', 'Stored as an unconfirmed local draft until submitted to the server.');
+  };
+
+  const handleSubmitConfirmed = async () => {
+    if (!isOnline) {
+      Alert.alert(
+        'Offline',
+        'Invoices cannot be issued offline. Save as a local draft and submit once back online.'
+      );
+      return;
+    }
+    if (!partyId) {
+      Alert.alert('Select Party', `Choose a ${docType === 'Purchase Invoice' ? 'supplier' : 'customer'} first.`);
+      return;
+    }
+    if (lines.length === 0) {
+      Alert.alert('No Items', 'Add at least one product or service.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const received =
+        amountReceived.trim() !== ''
+          ? Number(amountReceived)
+          : paymentMode === 'Credit'
+          ? 0
+          : totals.grand;
+
+      const res = await mobileApi.createDocument(
+        {
+          type: docType,
+          partyId,
+          date,
+          paymentMode,
+          amountReceived: received,
+          notes: notes.trim() || undefined,
+          items: lines.map((l) => ({
+            itemId: l.itemId,
+            name: l.name,
+            itemType: l.itemType,
+            hsnCode: l.hsnCode,
+            sacCode: l.sacCode,
+            qty: l.qty,
+            unit: l.unit,
+            rate: l.rate,
+            gstRate: l.gstRate,
+          })),
+        },
+        idempotencyKey
+      );
+
+      if (activeBusinessId) {
+        await removeUnconfirmedDraft(activeBusinessId, draftId);
+      }
+      await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+
+      router.replace({
+        pathname: '/screens/invoice-detail',
+        params: { invoiceId: res.invoice.id },
+      });
+    } catch (err: any) {
+      Alert.alert('Submission Failed', err?.message || 'Unable to create document on server.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: BG_COLORS.background }}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} keyboardShouldPersistTaps="handled">
+        <SectionHeader title={`Create ${docType}`} subtitle="Server-numbered & HSN/SAC validated" />
+
+        {/* Document Type Selector */}
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          {(['Tax Invoice', 'Purchase Invoice', 'Proforma Invoice'] as const).map((t) => (
+            <TouchableOpacity
+              key={t}
+              onPress={() => {
+                setDocType(t);
+                setPartyId('');
+              }}
+              style={[styles.typeChip, docType === t && styles.typeChipActive]}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '700', color: docType === t ? '#FFFFFF' : BG_COLORS.muted }}>
+                {t === 'Tax Invoice' ? 'Sales' : t === 'Purchase Invoice' ? 'Purchase' : 'Quotation'}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {/* Party Picker */}
+        <BgCard style={{ gap: 8 }}>
+          <Text style={styles.label}>
+            Select {docType === 'Purchase Invoice' ? 'Supplier' : 'Customer'} *
+          </Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+            {parties.map((p) => {
+              const selected = p.id === partyId;
+              return (
+                <TouchableOpacity
+                  key={p.id}
+                  onPress={() => setPartyId(p.id)}
+                  style={[styles.partyChip, selected && { backgroundColor: BG_COLORS.blueSoft, borderColor: BG_COLORS.blue }]}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: selected ? BG_COLORS.blue : BG_COLORS.navy }}>
+                    {p.name}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+          {selectedParty ? (
+            <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
+              State: {selectedParty.state} {selectedParty.gstin ? `• GSTIN: ${selectedParty.gstin}` : ''}
+            </Text>
+          ) : null}
+        </BgCard>
+
+        {/* Add Items & Barcode Scan */}
+        <BgCard style={{ gap: 10 }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text style={styles.label}>Line Items ({lines.length})</Text>
+            <OutlineButton
+              title="Scan Barcode"
+              color={BG_COLORS.blue}
+              icon={<ScanBarcode size={14} color={BG_COLORS.blue} />}
+              onPress={() => setScannerOpen(true)}
+            />
+          </View>
+
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+            {(data?.items || []).map((item) => (
+              <TouchableOpacity
+                key={item.id}
+                onPress={() => addCatalogItem(item.id)}
+                style={styles.catalogChip}
+              >
+                <Plus size={12} color={BG_COLORS.orange} />
+                <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>{item.name}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+
+          {lines.map((line, idx) => (
+            <View key={`${line.itemId}_${idx}`} style={styles.lineBox}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy, flex: 1 }}>
+                  {line.name}
+                </Text>
+                <TouchableOpacity onPress={() => setLines((prev) => prev.filter((_, i) => i !== idx))}>
+                  <Trash2 size={15} color={BG_COLORS.red} />
+                </TouchableOpacity>
+              </View>
+              <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
+                {line.itemType === 'service' ? `SAC ${line.sacCode}` : `HSN ${line.hsnCode}`} • GST {line.gstRate}%
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
+                <View style={{ flex: 1 }}>
+                  <BgInput
+                    label="Qty"
+                    keyboardType="numeric"
+                    value={String(line.qty)}
+                    onChangeText={(v) =>
+                      setLines((prev) =>
+                        prev.map((l, i) => (i === idx ? { ...l, qty: Math.max(1, Number(v) || 1) } : l))
+                      )
+                    }
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <BgInput
+                    label="Rate (₹)"
+                    keyboardType="numeric"
+                    value={String(line.rate)}
+                    onChangeText={(v) =>
+                      setLines((prev) =>
+                        prev.map((l, i) => (i === idx ? { ...l, rate: Number(v) || 0 } : l))
+                      )
+                    }
+                  />
+                </View>
+              </View>
+            </View>
+          ))}
+        </BgCard>
+
+        {/* Payment & Summary */}
+        <BgCard style={{ gap: 10 }}>
+          <BgInput label="Document Date (YYYY-MM-DD)" value={date} onChangeText={setDate} />
+          <Text style={styles.label}>Payment Mode</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {(['Cash', 'UPI', 'Bank Transfer', 'Credit'] as const).map((m) => (
+              <TouchableOpacity
+                key={m}
+                onPress={() => setPaymentMode(m)}
+                style={[styles.modeChip, paymentMode === m && { backgroundColor: BG_COLORS.blue, borderColor: BG_COLORS.blue }]}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '700', color: paymentMode === m ? '#FFFFFF' : BG_COLORS.muted }}>
+                  {m}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          <BgInput
+            label="Amount Paid / Received Now (₹)"
+            keyboardType="numeric"
+            value={amountReceived}
+            onChangeText={setAmountReceived}
+            placeholder={paymentMode === 'Credit' ? '0' : String(totals.grand)}
+          />
+          <BgInput label="Notes" value={notes} onChangeText={setNotes} placeholder="Optional remarks" />
+
+          <View style={styles.summaryRow}>
+            <Text style={{ color: BG_COLORS.muted, fontSize: 12 }}>Taxable + GST</Text>
+            <Text style={{ color: BG_COLORS.navy, fontWeight: '700' }}>
+              {formatINRCurrency(totals.taxable)} + {formatINRCurrency(totals.gst)}
+            </Text>
+          </View>
+          <View style={styles.summaryRow}>
+            <Text style={{ color: BG_COLORS.navy, fontSize: 15, fontWeight: '800' }}>Grand Total</Text>
+            <Text style={{ color: BG_COLORS.orange, fontSize: 18, fontWeight: '800' }}>
+              {formatINRCurrency(totals.grand)}
+            </Text>
+          </View>
+        </BgCard>
+
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <View style={{ flex: 1 }}>
+            <OutlineButton
+              title="Save Local Draft"
+              icon={<Save size={14} color={BG_COLORS.navy} />}
+              onPress={handleSaveDraftLocally}
+            />
+          </View>
+          <View style={{ flex: 1.4 }}>
+            <PrimaryButton
+              title="Issue & Save"
+              loading={submitting}
+              onPress={handleSubmitConfirmed}
+            />
+          </View>
+        </View>
+      </ScrollView>
+
+      <BarcodeScannerModal
+        visible={scannerOpen}
+        onScanned={handleBarcodeScan}
+        onClose={() => setScannerOpen(false)}
+      />
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  label: { fontSize: 12, fontWeight: '700', color: BG_COLORS.muted },
+  typeChip: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: BG_COLORS.border,
+    backgroundColor: BG_COLORS.card,
+    alignItems: 'center',
+  },
+  typeChipActive: { backgroundColor: BG_COLORS.navy, borderColor: BG_COLORS.navy },
+  partyChip: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: BG_COLORS.border,
+    backgroundColor: BG_COLORS.surfaceSoft,
+  },
+  catalogChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: BG_COLORS.border,
+    backgroundColor: BG_COLORS.surfaceSoft,
+  },
+  lineBox: {
+    borderWidth: 1,
+    borderColor: BG_COLORS.border,
+    backgroundColor: BG_COLORS.surfaceSoft,
+    borderRadius: 10,
+    padding: 10,
+  },
+  modeChip: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: BG_COLORS.border,
+    backgroundColor: BG_COLORS.surfaceSoft,
+  },
+  summaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingTop: 6,
+  },
+});

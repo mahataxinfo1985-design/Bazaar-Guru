@@ -1,0 +1,116 @@
+import React, { useEffect } from 'react';
+import { Stack, useRouter, useSegments } from 'expo-router';
+import * as Linking from 'expo-linking';
+import * as Notifications from 'expo-notifications';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import {
+  AuthBusinessProvider,
+  mobileQueryClient,
+  useAuthBusiness,
+} from '../providers/AuthBusinessProvider';
+import { BiometricLockOverlay } from '../components/ui';
+import { BG_COLORS } from '../theme/tokens';
+
+function RootNavigationGate() {
+  const { session, authLoading, isLocked, unlockWithBiometrics, signOut } = useAuthBusiness();
+  const segments = useSegments();
+  const router = useRouter();
+
+  // Deep links (`bazaarguru://invite?token=...` or `https://.../invite?invite=...`)
+  useEffect(() => {
+    const handleUrl = (url: string | null) => {
+      if (!url) return;
+      try {
+        const parsed = new URL(url);
+        const token =
+          parsed.searchParams.get('invite') || parsed.searchParams.get('token');
+        if (token) {
+          router.push({ pathname: '/invite', params: { token } });
+        }
+      } catch {
+        // ignore invalid deep links safely
+      }
+    };
+
+    Linking.getInitialURL().then(handleUrl);
+    const sub = Linking.addEventListener('url', (ev) => handleUrl(ev.url));
+    return () => sub.remove();
+  }, [router]);
+
+  // Notification tap handler (navigates safely and triggers authorized API fetch)
+  useEffect(() => {
+    const sub = Notifications.addNotificationResponseReceivedListener((resp) => {
+      const data: any = resp.notification.request.content.data || {};
+      if (!session) return;
+      if (data.eventType === 'portal_activity') {
+        router.push('/screens/client-collaboration');
+      } else if (data.eventType === 'team_invite') {
+        router.push('/screens/team-members');
+      } else if (data.eventType === 'low_stock') {
+        router.push('/(tabs)/inventory');
+      } else {
+        router.push('/(tabs)/dashboard');
+      }
+    });
+    return () => sub.remove();
+  }, [router, session]);
+
+  useEffect(() => {
+    if (authLoading) return;
+    const inAuthGroup = segments[0] === '(auth)';
+    const onInviteScreen = segments[0] === 'invite';
+    if (!session && !inAuthGroup && !onInviteScreen) {
+      router.replace('/(auth)/login');
+    } else if (session && inAuthGroup) {
+      router.replace('/(tabs)/dashboard');
+    }
+  }, [session, authLoading, segments, router]);
+
+  return (
+    <>
+      <Stack
+        screenOptions={{
+          headerStyle: { backgroundColor: BG_COLORS.white },
+          headerTintColor: BG_COLORS.navy,
+          headerTitleStyle: { fontWeight: '700', fontSize: 16 },
+          contentStyle: { backgroundColor: BG_COLORS.background },
+        }}
+      >
+        <Stack.Screen name="index" options={{ headerShown: false }} />
+        <Stack.Screen name="(auth)" options={{ headerShown: false }} />
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="invite" options={{ title: 'Team Invitation' }} />
+        <Stack.Screen name="screens/create-invoice" options={{ title: 'New Document' }} />
+        <Stack.Screen name="screens/invoice-detail" options={{ title: 'Invoice Details & PDF' }} />
+        <Stack.Screen name="screens/party-detail" options={{ title: 'Customer Hierarchy & Ledger' }} />
+        <Stack.Screen name="screens/payments-expenses" options={{ title: 'Payments & Expenses' }} />
+        <Stack.Screen name="screens/accounting-reports" options={{ title: 'Accounting & Reports' }} />
+        <Stack.Screen name="screens/team-members" options={{ title: 'Team Members' }} />
+        <Stack.Screen name="screens/client-collaboration" options={{ title: 'Client Collaboration' }} />
+        <Stack.Screen name="screens/settings" options={{ title: 'Business Settings' }} />
+      </Stack>
+
+      <BiometricLockOverlay
+        visible={Boolean(session && isLocked)}
+        onUnlock={unlockWithBiometrics}
+        onSignOut={signOut}
+      />
+    </>
+  );
+}
+
+export default function RootLayout() {
+  return (
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <SafeAreaProvider>
+        <QueryClientProvider client={mobileQueryClient}>
+          <AuthBusinessProvider>
+            <RootNavigationGate />
+          </AuthBusinessProvider>
+        </QueryClientProvider>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
+  );
+}

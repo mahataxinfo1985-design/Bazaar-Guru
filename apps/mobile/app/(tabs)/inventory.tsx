@@ -1,0 +1,373 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Alert,
+  Modal,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { useQueryClient } from '@tanstack/react-query';
+import { Plus, ScanBarcode, X } from 'lucide-react-native';
+import { formatINRCurrency } from '@business-rules';
+import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
+import { useWorkspaceData } from '../../hooks/useWorkspaceData';
+import { useAppStore } from '../../store/useAppStore';
+import { mobileApi } from '../../lib/api';
+import { BG_COLORS } from '../../theme/tokens';
+import {
+  Badge,
+  BgCard,
+  BgInput,
+  ConnectionBanner,
+  OutlineButton,
+  PrimaryButton,
+  SectionHeader,
+} from '../../components/ui';
+import { BarcodeScannerModal } from '../../components/BarcodeScannerModal';
+import type { Item } from '@shared-types';
+
+export default function InventoryTab() {
+  const queryClient = useQueryClient();
+  const { activeBusinessId, isOnline, can } = useAuthBusiness();
+  const lastSyncedAt = useAppStore((s) => s.lastSyncedAt);
+  const { data, isRefetching, refetch } = useWorkspaceData();
+
+  const [query, setQuery] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [adjustItem, setAdjustItem] = useState<Item | null>(null);
+  const [adjustQty, setAdjustQty] = useState('1');
+  const [adjustType, setAdjustType] = useState<'adjustment_in' | 'adjustment_out'>('adjustment_in');
+
+  // New Product / Service state
+  const [itemType, setItemType] = useState<'goods' | 'service'>('goods');
+  const [name, setName] = useState('');
+  const [hsnOrSac, setHsnOrSac] = useState('');
+  const [hsnSuggestions, setHsnSuggestions] = useState<Array<{ code: string; description: string | null }>>([]);
+  const [unitPrice, setUnitPrice] = useState('0');
+  const [gstRate, setGstRate] = useState('18');
+  const [stockQty, setStockQty] = useState('0');
+  const [barcode, setBarcode] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const items = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return (data?.items || []).filter((i) => {
+      if (!q) return true;
+      return (
+        i.name.toLowerCase().includes(q) ||
+        (i.hsnCode || '').includes(q) ||
+        (i.sacCode || '').includes(q) ||
+        (i.barcode || '').toLowerCase().includes(q) ||
+        (i.sku || '').toLowerCase().includes(q)
+      );
+    });
+  }, [data, query]);
+
+  const handleSearchCode = async (val: string) => {
+    setHsnOrSac(val);
+    if (val.trim().length < 2) {
+      setHsnSuggestions([]);
+      return;
+    }
+    try {
+      const res =
+        itemType === 'service'
+          ? await mobileApi.searchSac(val.trim())
+          : await mobileApi.searchHsn(val.trim());
+      setHsnSuggestions((res.results || []).slice(0, 5));
+    } catch {
+      setHsnSuggestions([]);
+    }
+  };
+
+  const handleSaveItem = async () => {
+    if (!name.trim() || !hsnOrSac.trim()) {
+      Alert.alert('Validation', `Product name and exact ${itemType === 'service' ? 'SAC' : 'HSN'} code are required.`);
+      return;
+    }
+    setSaving(true);
+    try {
+      await mobileApi.saveItem({
+        name: name.trim(),
+        itemType,
+        hsnCode: itemType === 'goods' ? hsnOrSac.trim() : '',
+        sacCode: itemType === 'service' ? hsnOrSac.trim() : undefined,
+        unitPrice: Number(unitPrice || 0),
+        gstRate: Number(gstRate || 18),
+        stockQty: itemType === 'service' ? 0 : Number(stockQty || 0),
+        barcode: barcode.trim() || undefined,
+      });
+      setName('');
+      setHsnOrSac('');
+      setBarcode('');
+      setAddOpen(false);
+      await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+    } catch (err: any) {
+      Alert.alert('HSN/SAC or Save Error', err?.message || 'Unable to save item.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleBarcodeScan = async (code: string) => {
+    setScannerOpen(false);
+    setQuery(code);
+    try {
+      const res = await mobileApi.lookupItemByBarcode(code);
+      Alert.alert('Catalog Match', `${res.item.name}\nStock: ${res.item.stockQty} ${res.item.unit}`);
+    } catch {
+      if (can('create', 'inventory')) {
+        Alert.alert('Not Found in Catalog', `Create a new product with barcode "${code}"?`, [
+          {
+            text: 'Create Product',
+            onPress: () => {
+              setBarcode(code);
+              setAddOpen(true);
+            },
+          },
+          { text: 'Cancel', style: 'cancel' },
+        ]);
+      }
+    }
+  };
+
+  const handleAdjustStock = async () => {
+    if (!adjustItem) return;
+    setSaving(true);
+    try {
+      await mobileApi.adjustStock({
+        itemId: adjustItem.id,
+        type: adjustType,
+        qty: Number(adjustQty || 0),
+        notes: 'Adjusted from mobile Inventory screen',
+      });
+      setAdjustItem(null);
+      await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+    } catch (err: any) {
+      Alert.alert('Adjustment Failed', err?.message || 'Could not adjust stock.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <View style={{ flex: 1, backgroundColor: BG_COLORS.background }}>
+      <ConnectionBanner isOnline={isOnline} lastSyncedAt={lastSyncedAt} />
+      <ScrollView
+        contentContainerStyle={{ padding: 16, gap: 12 }}
+        refreshControl={
+          <RefreshControl refreshing={isRefetching} onRefresh={() => { void refetch(); }} tintColor={BG_COLORS.orange} />
+        }
+      >
+        <SectionHeader
+          title="Products & Inventory"
+          subtitle="HSN/SAC validated catalog & real-time stock"
+          right={
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <OutlineButton
+                title="Scan"
+                icon={<ScanBarcode size={14} color={BG_COLORS.navy} />}
+                onPress={() => setScannerOpen(true)}
+              />
+              {can('create', 'inventory') ? (
+                <PrimaryButton
+                  title="Add"
+                  icon={<Plus size={14} color="#FFFFFF" />}
+                  onPress={() => setAddOpen(true)}
+                />
+              ) : null}
+            </View>
+          }
+        />
+
+        <BgInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Search name, HSN/SAC, SKU, or scanned barcode..."
+        />
+
+        {items.map((item) => {
+          const isLow = item.itemType !== 'service' && Number(item.stockQty || 0) <= Number(item.reorderLevel ?? 5);
+          return (
+            <BgCard key={item.id} style={{ gap: 6 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
+                    {item.name}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
+                    {item.itemType === 'service' ? `SAC: ${item.sacCode || item.hsnCode}` : `HSN: ${item.hsnCode}`} • GST {item.gstRate}%
+                  </Text>
+                  {item.barcode ? (
+                    <Text style={{ fontSize: 10, color: BG_COLORS.muted }}>Barcode: {item.barcode}</Text>
+                  ) : null}
+                </View>
+                <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
+                    {formatINRCurrency(item.unitPrice)}
+                  </Text>
+                  {item.itemType !== 'service' ? (
+                    <Badge
+                      label={`Stock: ${item.stockQty} ${item.unit}`}
+                      tone={isLow ? 'red' : 'green'}
+                    />
+                  ) : (
+                    <Badge label="Service" tone="blue" />
+                  )}
+                </View>
+              </View>
+
+              {item.itemType !== 'service' && can('edit', 'inventory') ? (
+                <TouchableOpacity
+                  onPress={() => setAdjustItem(item)}
+                  style={{ alignSelf: 'flex-end', paddingTop: 4 }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>
+                    Adjust Stock
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </BgCard>
+          );
+        })}
+      </ScrollView>
+
+      <BarcodeScannerModal
+        visible={scannerOpen}
+        onScanned={handleBarcodeScan}
+        onClose={() => setScannerOpen(false)}
+      />
+
+      {/* Add Item Modal */}
+      <Modal visible={addOpen} transparent animationType="slide" onRequestClose={() => setAddOpen(false)}>
+        <View style={styles.backdrop}>
+          <ScrollView contentContainerStyle={styles.sheet} keyboardShouldPersistTaps="handled">
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>Add Product / Service</Text>
+              <TouchableOpacity onPress={() => setAddOpen(false)}>
+                <X size={20} color={BG_COLORS.muted} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              {(['goods', 'service'] as const).map((t) => (
+                <TouchableOpacity
+                  key={t}
+                  onPress={() => {
+                    setItemType(t);
+                    setHsnSuggestions([]);
+                  }}
+                  style={[styles.typeBtn, itemType === t && { backgroundColor: BG_COLORS.blue, borderColor: BG_COLORS.blue }]}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: itemType === t ? '#FFFFFF' : BG_COLORS.muted }}>
+                    {t === 'goods' ? 'Goods (HSN)' : 'Service (SAC)'}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <BgInput label="Item Name *" value={name} onChangeText={setName} placeholder="e.g. Moulded Rubber Seal" />
+            <BgInput
+              label={itemType === 'service' ? 'Exact SAC Code *' : 'Exact HSN Code *'}
+              value={hsnOrSac}
+              onChangeText={handleSearchCode}
+              placeholder={itemType === 'service' ? '998313' : '40169990'}
+            />
+            {hsnSuggestions.map((s) => (
+              <TouchableOpacity
+                key={s.code}
+                style={styles.suggestion}
+                onPress={() => {
+                  setHsnOrSac(s.code);
+                  setHsnSuggestions([]);
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>{s.code}</Text>
+                <Text numberOfLines={1} style={{ fontSize: 11, color: BG_COLORS.muted }}>{s.description || 'Official entry'}</Text>
+              </TouchableOpacity>
+            ))}
+
+            <BgInput label="Selling Rate (₹)" keyboardType="numeric" value={unitPrice} onChangeText={setUnitPrice} />
+            <BgInput label="GST %" keyboardType="numeric" value={gstRate} onChangeText={setGstRate} />
+            {itemType === 'goods' ? (
+              <>
+                <BgInput label="Opening Stock Qty" keyboardType="numeric" value={stockQty} onChangeText={setStockQty} />
+                <BgInput label="Barcode / SKU" value={barcode} onChangeText={setBarcode} placeholder="Optional barcode" />
+              </>
+            ) : null}
+
+            <PrimaryButton title="Save Catalog Item" loading={saving} onPress={handleSaveItem} />
+          </ScrollView>
+        </View>
+      </Modal>
+
+      {/* Stock Adjustment Modal */}
+      <Modal visible={Boolean(adjustItem)} transparent animationType="fade" onRequestClose={() => setAdjustItem(null)}>
+        <View style={styles.backdrop}>
+          <View style={styles.sheet}>
+            <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>
+              Stock Adjustment: {adjustItem?.name}
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TouchableOpacity
+                onPress={() => setAdjustType('adjustment_in')}
+                style={[styles.typeBtn, adjustType === 'adjustment_in' && { backgroundColor: BG_COLORS.green, borderColor: BG_COLORS.green }]}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '700', color: adjustType === 'adjustment_in' ? '#FFFFFF' : BG_COLORS.muted }}>
+                  Add Stock (+)
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setAdjustType('adjustment_out')}
+                style={[styles.typeBtn, adjustType === 'adjustment_out' && { backgroundColor: BG_COLORS.red, borderColor: BG_COLORS.red }]}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '700', color: adjustType === 'adjustment_out' ? '#FFFFFF' : BG_COLORS.muted }}>
+                  Reduce Stock (-)
+                </Text>
+              </TouchableOpacity>
+            </View>
+            <BgInput label="Quantity" keyboardType="numeric" value={adjustQty} onChangeText={setAdjustQty} />
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <OutlineButton title="Cancel" onPress={() => setAdjustItem(null)} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <PrimaryButton title="Apply" loading={saving} onPress={handleAdjustStock} />
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  backdrop: { flex: 1, backgroundColor: 'rgba(18,38,58,0.45)', justifyContent: 'flex-end' },
+  sheet: {
+    backgroundColor: BG_COLORS.card,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 18,
+    gap: 10,
+  },
+  typeBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: BG_COLORS.border,
+    alignItems: 'center',
+  },
+  suggestion: {
+    padding: 8,
+    borderRadius: 8,
+    backgroundColor: BG_COLORS.blueSoft,
+    borderWidth: 1,
+    borderColor: '#C9E4F7',
+  },
+});

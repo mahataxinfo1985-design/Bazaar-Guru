@@ -1,0 +1,1633 @@
+import crypto from 'crypto';
+import path from 'path';
+import { getSupabaseAdmin } from '../lib/supabaseAdmin';
+import { HsnRepository, getHsnRepository } from '../hsn/hsnRepository';
+import {
+  ConcurrencyError,
+  ConcurrencyService,
+  DocSequenceCode,
+  SupabaseConcurrencyStore,
+} from './concurrencyService';
+import { validateGstinFormat } from './customerHierarchyService';
+import { round2, safeAdd, safeSub } from '../../src/utils/decimal';
+import { numberToIndianWords } from '../../src/utils/gstEngine';
+import type {
+  BusinessProfile,
+  Expense,
+  ExpenseCategory,
+  Invoice,
+  InvoiceItem,
+  InvoiceType,
+  Item,
+  Party,
+  StockMovement,
+} from '../../src/types';
+import type { Account, JournalEntry, PaymentVoucher } from '../../src/types/accounting';
+import type { BankAccount } from '../../src/types/banking';
+
+export class MobileSyncError extends Error {
+  public readonly statusCode: number;
+  public readonly code: string;
+  public readonly details?: any;
+
+  constructor(message: string, code: string, statusCode = 400, details?: any) {
+    super(message);
+    this.name = 'MobileSyncError';
+    this.code = code;
+    this.statusCode = statusCode;
+    this.details = details;
+  }
+}
+
+export interface DevicePushTokenRecord {
+  id: string;
+  userId: string;
+  businessId: string | null;
+  expoPushToken: string;
+  platform: 'android' | 'ios' | 'web';
+  deviceName?: string;
+  appVersion?: string;
+  isActive: boolean;
+  lastSeenAt: string;
+}
+
+export interface WorkspaceBootstrapPayload {
+  businessId: string;
+  profile: BusinessProfile;
+  settingsPayload: Record<string, any> | null;
+  parties: Party[];
+  items: Item[];
+  invoices: Invoice[];
+  expenses: Expense[];
+  paymentVouchers: PaymentVoucher[];
+  accounts: Account[];
+  journalEntries: JournalEntry[];
+  stockMovements: StockMovement[];
+  bankAccounts: BankAccount[];
+  dashboard: DashboardKpiSummary;
+  source: 'relational' | 'snapshot_fallback';
+  syncedAt: string;
+}
+
+export interface DashboardKpiSummary {
+  todaySales: number;
+  totalSales: number;
+  totalPurchases: number;
+  outstandingReceivables: number;
+  outstandingPayables: number;
+  cashAndBankBalance: number;
+  lowStockCount: number;
+  recentInvoices: Invoice[];
+  recentPayments: PaymentVoucher[];
+}
+
+export interface MobileSyncStore {
+  getBusinessProfile(businessId: string): Promise<{ profile: BusinessProfile; settingsPayload: Record<string, any> | null } | null>;
+  saveBusinessProfile(
+    businessId: string,
+    ownerId: string,
+    patch: Partial<BusinessProfile>,
+    settingsPayload?: Record<string, any> | null
+  ): Promise<BusinessProfile>;
+
+  listParties(businessId: string): Promise<Party[]>;
+  getParty(businessId: string, partyId: string): Promise<Party | null>;
+  upsertParty(businessId: string, party: Party): Promise<Party>;
+
+  listItems(businessId: string): Promise<Item[]>;
+  getItem(businessId: string, itemId: string): Promise<Item | null>;
+  findItemByBarcode(businessId: string, barcode: string): Promise<Item | null>;
+  upsertItem(businessId: string, item: Item): Promise<Item>;
+
+  listInvoices(businessId: string): Promise<Invoice[]>;
+  getInvoice(businessId: string, invoiceId: string): Promise<Invoice | null>;
+  saveInvoiceWithItems(businessId: string, invoice: Invoice): Promise<Invoice>;
+
+  listExpenses(businessId: string): Promise<Expense[]>;
+  upsertExpense(businessId: string, expense: Expense): Promise<Expense>;
+
+  listPaymentVouchers(businessId: string): Promise<PaymentVoucher[]>;
+  savePaymentVoucher(businessId: string, voucher: PaymentVoucher): Promise<PaymentVoucher>;
+
+  listAccounts(businessId: string): Promise<Account[]>;
+  listJournalEntries(businessId: string): Promise<JournalEntry[]>;
+  listStockMovements(businessId: string): Promise<StockMovement[]>;
+  saveStockMovement(businessId: string, movement: StockMovement): Promise<StockMovement>;
+  listBankAccounts(businessId: string): Promise<BankAccount[]>;
+
+  downloadLegacySnapshot?(businessId: string): Promise<any | null>;
+
+  upsertPushToken(record: DevicePushTokenRecord): Promise<DevicePushTokenRecord>;
+  deactivatePushToken(userId: string, expoPushToken: string): Promise<void>;
+  listActivePushTokensForBusiness(businessId: string): Promise<DevicePushTokenRecord[]>;
+
+  createSignedDocumentUpload?(
+    businessId: string,
+    storagePath: string
+  ): Promise<{ signedUrl: string; token: string; path: string }>;
+  createSignedDocumentDownload?(businessId: string, storagePath: string): Promise<string>;
+}
+
+function docCodeFromInvoiceType(type: InvoiceType): DocSequenceCode {
+  switch (type) {
+    case 'Purchase Invoice':
+      return 'PB';
+    case 'Credit Note':
+      return 'CN';
+    case 'Debit Note':
+      return 'DN';
+    case 'Delivery Challan':
+      return 'DC';
+    case 'Proforma Invoice':
+      return 'QUO';
+    default:
+      return 'INV';
+  }
+}
+
+export const ALLOWED_MOBILE_UPLOAD_MIMES = [
+  'application/pdf',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'text/csv',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+];
+
+export const MAX_MOBILE_UPLOAD_BYTES = 25 * 1024 * 1024;
+
+export function sanitizeUploadFileName(rawName: string): string {
+  const base = path.basename(String(rawName || '').replace(/\\/g, '/'));
+  const clean = base.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '');
+  return clean || `capture_${Date.now()}.jpg`;
+}
+
+/**
+ * Production Supabase PostgreSQL store for Mobile & Desktop shared sync.
+ */
+export class SupabaseMobileSyncStore implements MobileSyncStore {
+  public async getBusinessProfile(businessId: string) {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin
+      .from('businesses')
+      .select('*')
+      .eq('id', businessId)
+      .maybeSingle();
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+    if (!data) return null;
+    const settingsPayload =
+      data.settings_payload && typeof data.settings_payload === 'object' ? data.settings_payload : null;
+    return {
+      profile: {
+        id: String(data.id),
+        name: String(data.trade_name || data.name || 'My Business'),
+        gstin: String(data.gstin || ''),
+        address: String(data.address || ''),
+        state: String(data.state || 'Maharashtra'),
+        phone: String(data.phone || ''),
+        email: String(data.email || ''),
+        logoUrl: data.logo_url || undefined,
+        signatureUrl: data.signature_url || undefined,
+        bankName: String(data.bank_name || ''),
+        bankAccount: String(data.bank_account || ''),
+        bankIFSC: String(data.bank_ifsc || ''),
+        bankBranch: String(data.bank_branch || ''),
+        termsTemplate: data.terms_template || undefined,
+        upiId: data.upi_id || settingsPayload?.primaryBank?.upiId || undefined,
+        inventoryConfig: settingsPayload?.inventoryConfig || undefined,
+      },
+      settingsPayload,
+    };
+  }
+
+  public async saveBusinessProfile(
+    businessId: string,
+    ownerId: string,
+    patch: Partial<BusinessProfile>,
+    settingsPayload?: Record<string, any> | null
+  ): Promise<BusinessProfile> {
+    const admin = getSupabaseAdmin();
+    const dbPatch: Record<string, any> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (patch.name !== undefined) {
+      dbPatch.name = patch.name.trim();
+      dbPatch.trade_name = patch.name.trim();
+    }
+    if (patch.gstin !== undefined) dbPatch.gstin = patch.gstin;
+    if (patch.address !== undefined) dbPatch.address = patch.address;
+    if (patch.state !== undefined) dbPatch.state = patch.state;
+    if (patch.phone !== undefined) dbPatch.phone = patch.phone;
+    if (patch.email !== undefined) dbPatch.email = patch.email;
+    if (patch.bankName !== undefined) dbPatch.bank_name = patch.bankName;
+    if (patch.bankAccount !== undefined) dbPatch.bank_account = patch.bankAccount;
+    if (patch.bankIFSC !== undefined) dbPatch.bank_ifsc = patch.bankIFSC;
+    if (patch.bankBranch !== undefined) dbPatch.bank_branch = patch.bankBranch;
+    if (patch.upiId !== undefined) dbPatch.upi_id = patch.upiId || null;
+    if (patch.termsTemplate !== undefined) dbPatch.terms_template = patch.termsTemplate || null;
+    if (settingsPayload !== undefined) dbPatch.settings_payload = settingsPayload;
+
+    const { error } = await admin
+      .from('businesses')
+      .update(dbPatch)
+      .eq('id', businessId);
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+
+    const refreshed = await this.getBusinessProfile(businessId);
+    if (!refreshed) {
+      return {
+        id: businessId,
+        name: patch.name || 'My Business',
+        gstin: patch.gstin || '',
+        address: patch.address || '',
+        state: patch.state || 'Maharashtra',
+        phone: patch.phone || '',
+        email: patch.email || '',
+        bankName: patch.bankName || '',
+        bankAccount: patch.bankAccount || '',
+        bankIFSC: patch.bankIFSC || '',
+        bankBranch: patch.bankBranch || '',
+        upiId: patch.upiId || '',
+      };
+    }
+    void ownerId;
+    return refreshed.profile;
+  }
+
+  public async listParties(businessId: string): Promise<Party[]> {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin
+      .from('parties')
+      .select('*')
+      .eq('business_id', businessId)
+      .order('name', { ascending: true });
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+    return (data || []).map((p: any) => ({
+      id: String(p.id),
+      name: String(p.name || ''),
+      phone: String(p.phone || ''),
+      email: p.email || undefined,
+      gstin: p.gstin || undefined,
+      billingAddress: String(p.billing_address || ''),
+      shippingAddress: p.shipping_address || undefined,
+      state: String(p.state || 'Maharashtra'),
+      type: p.type === 'supplier' ? 'supplier' : 'customer',
+      openingBalance: Number(p.opening_balance || 0),
+      openingBalanceType: p.opening_balance_type === 'credit' ? 'credit' : 'debit',
+      outstandingBalance: Number(p.outstanding_balance || 0),
+      creditLimit: p.credit_limit !== null && p.credit_limit !== undefined ? Number(p.credit_limit) : undefined,
+      creditPeriodDays: p.credit_period_days !== null && p.credit_period_days !== undefined ? Number(p.credit_period_days) : undefined,
+      parentPartyId: p.parent_party_id || null,
+      legalName: p.legal_name || undefined,
+      displayName: p.display_name || undefined,
+      version: Number(p.version || 1),
+    }));
+  }
+
+  public async getParty(businessId: string, partyId: string): Promise<Party | null> {
+    const list = await this.listParties(businessId);
+    return list.find((p) => p.id === partyId) || null;
+  }
+
+  public async upsertParty(businessId: string, party: Party): Promise<Party> {
+    const admin = getSupabaseAdmin();
+    const { error } = await admin.from('parties').upsert({
+      id: party.id,
+      business_id: businessId,
+      name: party.name,
+      phone: party.phone || '',
+      email: party.email || null,
+      gstin: party.gstin || null,
+      billing_address: party.billingAddress || '',
+      shipping_address: party.shippingAddress || null,
+      state: party.state || 'Maharashtra',
+      type: party.type,
+      opening_balance: Number(party.openingBalance || 0),
+      opening_balance_type: party.openingBalanceType || 'debit',
+      outstanding_balance: Number(party.outstandingBalance ?? party.openingBalance ?? 0),
+      updated_at: new Date().toISOString(),
+    });
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+    return party;
+  }
+
+  public async listItems(businessId: string): Promise<Item[]> {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin
+      .from('items')
+      .select('*')
+      .eq('business_id', businessId)
+      .order('name', { ascending: true });
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+    return (data || []).map((i: any) => ({
+      id: String(i.id),
+      name: String(i.name || ''),
+      itemType: i.item_type === 'service' ? 'service' : 'goods',
+      hsnCode: String(i.hsn_code || ''),
+      sacCode: i.sac_code || undefined,
+      classificationDescription: i.classification_description || null,
+      unit: String(i.unit || 'PCS'),
+      unitPrice: Number(i.unit_price || 0),
+      purchasePrice: Number(i.purchase_price || 0),
+      costPrice: Number(i.cost_price || i.purchase_price || 0),
+      mrp: Number(i.mrp || 0),
+      gstRate: Number(i.gst_rate || 0),
+      stockQty: Number(i.stock_qty || 0),
+      sku: i.sku || undefined,
+      barcode: i.barcode || undefined,
+      category: i.category || undefined,
+      reorderLevel: i.reorder_level !== null && i.reorder_level !== undefined ? Number(i.reorder_level) : 5,
+      isActive: i.is_active !== false,
+      version: Number(i.version || 1),
+    }));
+  }
+
+  public async getItem(businessId: string, itemId: string): Promise<Item | null> {
+    const all = await this.listItems(businessId);
+    return all.find((i) => i.id === itemId) || null;
+  }
+
+  public async findItemByBarcode(businessId: string, barcode: string): Promise<Item | null> {
+    const clean = String(barcode || '').trim();
+    if (!clean) return null;
+    const all = await this.listItems(businessId);
+    return (
+      all.find(
+        (i) =>
+          i.barcode?.trim() === clean ||
+          i.sku?.trim().toLowerCase() === clean.toLowerCase() ||
+          i.id === clean
+      ) || null
+    );
+  }
+
+  public async upsertItem(businessId: string, item: Item): Promise<Item> {
+    const admin = getSupabaseAdmin();
+    const { error } = await admin.from('items').upsert({
+      id: item.id,
+      business_id: businessId,
+      name: item.name,
+      item_type: item.itemType === 'service' ? 'service' : 'goods',
+      hsn_code: item.itemType === 'service' ? null : item.hsnCode || null,
+      sac_code: item.itemType === 'service' ? item.sacCode || null : null,
+      classification_description: item.classificationDescription || null,
+      unit: item.unit || 'PCS',
+      unit_price: Number(item.unitPrice || 0),
+      purchase_price: Number(item.purchasePrice || 0),
+      cost_price: Number(item.costPrice ?? item.purchasePrice ?? 0),
+      mrp: Number(item.mrp || 0),
+      gst_rate: Number(item.gstRate || 0),
+      stock_qty: item.itemType === 'service' ? 0 : Number(item.stockQty || 0),
+      sku: item.sku || null,
+      barcode: item.barcode || null,
+      category: item.category || null,
+      reorder_level: Number(item.reorderLevel ?? 5),
+      is_active: item.isActive !== false,
+    });
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+    return item;
+  }
+
+  public async listInvoices(businessId: string): Promise<Invoice[]> {
+    const admin = getSupabaseAdmin();
+    const [{ data: invs, error: invErr }, { data: lineItems, error: lineErr }] = await Promise.all([
+      admin.from('invoices').select('*').eq('business_id', businessId).order('date', { ascending: false }),
+      admin.from('invoice_items').select('*').eq('business_id', businessId),
+    ]);
+    if (invErr) throw new MobileSyncError(invErr.message, 'DB_ERROR', 500);
+    if (lineErr) throw new MobileSyncError(lineErr.message, 'DB_ERROR', 500);
+
+    const linesByInv = new Map<string, InvoiceItem[]>();
+    for (const r of lineItems || []) {
+      const invId = String(r.invoice_id);
+      if (!linesByInv.has(invId)) linesByInv.set(invId, []);
+      linesByInv.get(invId)!.push({
+        id: String(r.id),
+        itemId: String(r.item_id || ''),
+        name: String(r.name || ''),
+        itemType: r.item_type === 'service' ? 'service' : 'goods',
+        hsnCode: String(r.hsn_code || ''),
+        sacCode: r.sac_code || undefined,
+        classificationDescription: r.classification_description || null,
+        qty: Number(r.qty || 0),
+        unit: String(r.unit || 'PCS'),
+        unitPrice: Number(r.rate ?? r.unit_price ?? 0),
+        discount: Number(r.discount_amount ?? r.discount ?? 0),
+        discountType: 'fixed',
+        taxableValue: Number(r.taxable_amount ?? r.taxable_value ?? 0),
+        gstRate: Number(r.gst_rate || 0),
+        cgst: Number(r.cgst_amount ?? r.cgst ?? 0),
+        sgst: Number(r.sgst_amount ?? r.sgst ?? 0),
+        igst: Number(r.igst_amount ?? r.igst ?? 0),
+        total: Number(r.total || 0),
+      });
+    }
+
+    return (invs || []).map((r: any) => ({
+      id: String(r.id),
+      invoiceNumber: String(r.invoice_number),
+      referenceNumber: r.reference_number || undefined,
+      poNumber: r.po_number || undefined,
+      type: r.type as InvoiceType,
+      date: String(r.date),
+      dueDate: String(r.due_date || r.date),
+      partyId: String(r.party_id),
+      partyType: r.party_type === 'supplier' ? 'supplier' : 'customer',
+      items: linesByInv.get(String(r.id)) || [],
+      subtotal: Number(r.subtotal || 0),
+      discount: Number(r.discount || 0),
+      taxableAmount: Number(r.taxable_amount || 0),
+      cgst: Number(r.cgst || 0),
+      sgst: Number(r.sgst || 0),
+      igst: Number(r.igst || 0),
+      cess: Number(r.cess || 0),
+      roundOff: Number(r.round_off || 0),
+      grandTotal: Number(r.grand_total || 0),
+      amountInWords: String(r.amount_in_words || ''),
+      paymentMode: (r.payment_mode || 'Cash') as any,
+      amountReceived: Number(r.amount_received || 0),
+      balanceDue: Number(r.balance_due || 0),
+      paymentStatus: (r.payment_status || 'Unpaid') as any,
+      notes: r.notes || undefined,
+      terms: r.terms || undefined,
+      status: (r.status || 'Active') as any,
+      cancelReason: r.cancel_reason || undefined,
+      deleted: Boolean(r.deleted),
+      branchId: r.branch_id || undefined,
+      gstRegistrationId: r.gst_registration_id || undefined,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      auditTrail: Array.isArray(r.audit_trail) ? r.audit_trail : [],
+      version: Number(r.version || 1),
+    }));
+  }
+
+  public async getInvoice(businessId: string, invoiceId: string): Promise<Invoice | null> {
+    const list = await this.listInvoices(businessId);
+    return list.find((inv) => inv.id === invoiceId) || null;
+  }
+
+  public async saveInvoiceWithItems(businessId: string, invoice: Invoice): Promise<Invoice> {
+    const admin = getSupabaseAdmin();
+    const { error: invErr } = await admin.from('invoices').upsert({
+      id: invoice.id,
+      business_id: businessId,
+      invoice_number: invoice.invoiceNumber,
+      reference_number: invoice.referenceNumber || null,
+      po_number: invoice.poNumber || null,
+      type: invoice.type,
+      date: invoice.date,
+      due_date: invoice.dueDate,
+      party_id: invoice.partyId,
+      party_type: invoice.partyType,
+      subtotal: invoice.subtotal,
+      discount: invoice.discount,
+      taxable_amount: invoice.taxableAmount,
+      cgst: invoice.cgst,
+      sgst: invoice.sgst,
+      igst: invoice.igst,
+      cess: invoice.cess,
+      round_off: invoice.roundOff,
+      grand_total: invoice.grandTotal,
+      amount_in_words: invoice.amountInWords,
+      payment_mode: invoice.paymentMode,
+      amount_received: invoice.amountReceived,
+      balance_due: invoice.balanceDue,
+      payment_status: invoice.paymentStatus,
+      notes: invoice.notes || null,
+      terms: invoice.terms || null,
+      status: invoice.status,
+      cancel_reason: invoice.cancelReason || null,
+      deleted: Boolean(invoice.deleted),
+      branch_id: invoice.branchId || null,
+      gst_registration_id: invoice.gstRegistrationId || null,
+      updated_at: new Date().toISOString(),
+    });
+    if (invErr) throw new MobileSyncError(invErr.message, 'DB_ERROR', 500);
+
+    await admin.from('invoice_items').delete().eq('invoice_id', invoice.id).eq('business_id', businessId);
+    if (invoice.items.length > 0) {
+      const { error: lineErr } = await admin.from('invoice_items').insert(
+        invoice.items.map((line) => ({
+          id: line.id || `line_${crypto.randomUUID().slice(0, 12)}`,
+          invoice_id: invoice.id,
+          business_id: businessId,
+          item_id: line.itemId,
+          name: line.name,
+          item_type: line.itemType === 'service' ? 'service' : 'goods',
+          hsn_code: line.itemType === 'service' ? null : line.hsnCode || null,
+          sac_code: line.itemType === 'service' ? line.sacCode || null : null,
+          classification_description: line.classificationDescription || null,
+          qty: line.qty,
+          unit: line.unit || 'PCS',
+          rate: Number((line as { rate?: number }).rate ?? line.unitPrice ?? 0),
+          discount_percent: Number((line as { discountPercent?: number }).discountPercent || 0),
+          discount_amount: Number((line as { discountAmount?: number }).discountAmount ?? line.discount ?? 0),
+          taxable_amount: Number((line as { taxableAmount?: number }).taxableAmount ?? line.taxableValue ?? 0),
+          gst_rate: line.gstRate,
+          cgst_amount: Number((line as { cgstAmount?: number }).cgstAmount ?? line.cgst ?? 0),
+          sgst_amount: Number((line as { sgstAmount?: number }).sgstAmount ?? line.sgst ?? 0),
+          igst_amount: Number((line as { igstAmount?: number }).igstAmount ?? line.igst ?? 0),
+          cess_amount: Number((line as { cessAmount?: number }).cessAmount || 0),
+          total: line.total,
+        }))
+      );
+      if (lineErr) throw new MobileSyncError(lineErr.message, 'DB_ERROR', 500);
+    }
+    return invoice;
+  }
+
+  public async listExpenses(businessId: string): Promise<Expense[]> {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin
+      .from('expenses')
+      .select('*')
+      .eq('business_id', businessId)
+      .order('date', { ascending: false });
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+    return (data || []).map((e: any) => ({
+      id: String(e.id),
+      category: (e.category || 'Others') as ExpenseCategory,
+      date: String(e.date),
+      amount: Number(e.amount || 0),
+      gstAmount: Number(e.gst_amount || 0),
+      paymentMode: (e.payment_mode || 'Cash') as any,
+      vendorName: String(e.vendor_name || e.vendorName || 'Vendor'),
+      description: String(e.description || ''),
+      receiptUrl: e.attachment_url || e.receipt_url || undefined,
+      vendorGstin: e.vendor_gstin || undefined,
+      createdAt: String(e.created_at || new Date().toISOString()),
+    }));
+  }
+
+  public async upsertExpense(businessId: string, expense: Expense): Promise<Expense> {
+    const admin = getSupabaseAdmin();
+    const totalAmt = safeAdd(expense.amount, expense.gstAmount || 0);
+    const { error } = await admin.from('expenses').upsert({
+      id: expense.id,
+      business_id: businessId,
+      category: expense.category,
+      date: expense.date,
+      amount: expense.amount,
+      gst_amount: expense.gstAmount || 0,
+      total_amount: totalAmt,
+      payment_mode: expense.paymentMode,
+      paid_status: 'Paid',
+      vendor_name: expense.vendorName,
+      description: expense.description || '',
+      attachment_url: expense.receiptUrl || null,
+    });
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+    return expense;
+  }
+
+  public async listPaymentVouchers(businessId: string): Promise<PaymentVoucher[]> {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin
+      .from('payment_vouchers')
+      .select('*')
+      .eq('business_id', businessId)
+      .order('date', { ascending: false });
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+    return (data || []).map((v: any) => ({
+      id: String(v.id),
+      voucherNumber: String(v.voucher_number),
+      type: v.type === 'payment_out' ? 'payment_out' : 'payment_in',
+      date: String(v.date),
+      partyId: String(v.party_id || ''),
+      partyName: String(v.party_name || ''),
+      amount: Number(v.amount || 0),
+      paymentMode: (v.payment_mode || 'Cash') as any,
+      accountId: String(v.account_id || '1010'),
+      referenceNumber: v.reference_number || undefined,
+      notes: v.notes || undefined,
+      allocations: Array.isArray(v.allocations) ? v.allocations : [],
+      unallocatedAmount: Number(v.unallocated_amount || 0),
+      journalEntryId: String(v.journal_entry_id || ''),
+      createdAt: String(v.created_at),
+      status: v.status || 'active',
+    }));
+  }
+
+  public async savePaymentVoucher(businessId: string, voucher: PaymentVoucher): Promise<PaymentVoucher> {
+    const admin = getSupabaseAdmin();
+    const { error } = await admin.from('payment_vouchers').upsert({
+      id: voucher.id,
+      business_id: businessId,
+      voucher_number: voucher.voucherNumber,
+      type: voucher.type,
+      date: voucher.date,
+      party_id: voucher.partyId,
+      party_name: voucher.partyName,
+      amount: voucher.amount,
+      payment_mode: voucher.paymentMode,
+      account_id: voucher.accountId,
+      reference_number: voucher.referenceNumber || null,
+      notes: voucher.notes || null,
+      allocations: voucher.allocations || [],
+      unallocated_amount: voucher.unallocatedAmount || 0,
+      journal_entry_id: voucher.journalEntryId || null,
+      status: voucher.status || 'active',
+    });
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+    return voucher;
+  }
+
+  public async listAccounts(businessId: string): Promise<Account[]> {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin.from('accounts').select('*').eq('business_id', businessId);
+    if (error) return [];
+    return (data || []).map((a: any) => ({
+      id: String(a.id),
+      code: String(a.code),
+      name: String(a.name),
+      type: (a.type || a.category || 'asset') as Account['type'],
+      subtype: (a.subtype || 'cash') as Account['subtype'],
+      isSystem: Boolean(a.is_system),
+      isActive: a.is_active !== false,
+      openingBalance: Number(a.opening_balance || 0),
+      openingBalanceType: a.opening_balance_type === 'credit' ? 'credit' : 'debit',
+      currentBalance: Number(a.current_balance || a.opening_balance || 0),
+      createdAt: String(a.created_at || new Date().toISOString()),
+    }));
+  }
+
+  public async listJournalEntries(businessId: string): Promise<JournalEntry[]> {
+    const admin = getSupabaseAdmin();
+    const [{ data: entries }, { data: lines }] = await Promise.all([
+      admin.from('journal_entries').select('*').eq('business_id', businessId).order('date', { ascending: false }),
+      admin.from('journal_lines').select('*').eq('business_id', businessId),
+    ]);
+    const linesByEntry = new Map<string, any[]>();
+    for (const l of lines || []) {
+      const eid = String(l.entry_id);
+      if (!linesByEntry.has(eid)) linesByEntry.set(eid, []);
+      linesByEntry.get(eid)!.push({
+        id: String(l.id),
+        accountId: String(l.account_id),
+        accountCode: String(l.account_code || ''),
+        accountName: String(l.account_name || ''),
+        debit: Number(l.debit || 0),
+        credit: Number(l.credit || 0),
+        partyId: l.party_id || undefined,
+      });
+    }
+    return (entries || []).map((e: any) => ({
+      id: String(e.id),
+      entryNumber: String(e.voucher_number || e.entry_number || e.id),
+      date: String(e.date),
+      sourceType: (e.reference_type || e.source_type || 'manual') as JournalEntry['sourceType'],
+      sourceId: String(e.reference_id || e.source_id || ''),
+      narration: String(e.narration || ''),
+      lines: linesByEntry.get(String(e.id)) || [],
+      totalDebit: Number(e.total_debit || 0),
+      totalCredit: Number(e.total_credit || 0),
+      periodId: String(e.period_id || ''),
+      createdAt: String(e.created_at || new Date().toISOString()),
+      status: (e.status || 'posted') as JournalEntry['status'],
+    }));
+  }
+
+  public async listStockMovements(businessId: string): Promise<StockMovement[]> {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin
+      .from('stock_movements')
+      .select('*')
+      .eq('business_id', businessId)
+      .order('date', { ascending: false });
+    if (error) return [];
+    return (data || []).map((m: any) => {
+      const qtyChange = Number(m.quantity_change ?? m.qty ?? 0);
+      return {
+        id: String(m.id),
+        productId: String(m.item_id || m.product_id || ''),
+        productName: String(m.item_name || m.product_name || ''),
+        warehouseId: String(m.warehouse_id || 'wh_default'),
+        movementType: (m.movement_type || m.type || 'stock_adjustment') as StockMovement['movementType'],
+        quantityIn: Number(m.quantity_in ?? (qtyChange > 0 ? qtyChange : 0)),
+        quantityOut: Number(m.quantity_out ?? (qtyChange < 0 ? Math.abs(qtyChange) : 0)),
+        quantityChange: qtyChange,
+        unitCost: Number(m.unit_cost || 0),
+        totalCost: Number(m.total_cost ?? round2(Math.abs(qtyChange) * Number(m.unit_cost || 0))),
+        date: String(m.date),
+        referenceType: (m.reference_type || 'manual') as StockMovement['referenceType'],
+        referenceId: String(m.reference_id || ''),
+        notes: m.notes || undefined,
+        createdAt: String(m.created_at || m.date || new Date().toISOString()),
+      };
+    });
+  }
+
+  public async saveStockMovement(businessId: string, movement: StockMovement): Promise<StockMovement> {
+    const admin = getSupabaseAdmin();
+    const { error } = await admin.from('stock_movements').upsert({
+      id: movement.id,
+      business_id: businessId,
+      item_id: movement.productId,
+      item_name: movement.productName,
+      warehouse_id: movement.warehouseId || null,
+      type: movement.movementType,
+      qty: Math.abs(movement.quantityChange || movement.quantityIn || movement.quantityOut || 0),
+      unit_cost: movement.unitCost ?? 0,
+      date: movement.date,
+      reference_type: movement.referenceType,
+      reference_id: movement.referenceId || '',
+      notes: movement.notes || null,
+    });
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+    return movement;
+  }
+
+  public async listBankAccounts(businessId: string): Promise<BankAccount[]> {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin.from('bank_accounts').select('*').eq('business_id', businessId);
+    if (error) return [];
+    return (data || []).map((b: any) => ({
+      id: String(b.id),
+      accountName: String(b.account_name || b.bank_name || 'Bank Account'),
+      bankName: String(b.bank_name || ''),
+      accountNumber: String(b.account_number || ''),
+      ifscCode: String(b.ifsc_code || ''),
+      branchName: b.branch_name || undefined,
+      accountType: b.account_type || 'current',
+      openingBalance: Number(b.opening_balance || 0),
+      currentBalance: Number(b.current_balance || 0),
+      upiId: b.upi_id || undefined,
+      isDefault: Boolean(b.is_default),
+      isActive: b.is_active !== false,
+      createdAt: String(b.created_at || new Date().toISOString()),
+    }));
+  }
+
+  public async downloadLegacySnapshot(businessId: string): Promise<any | null> {
+    try {
+      const admin = getSupabaseAdmin();
+      const safeBiz = String(businessId).replace(/[^a-zA-Z0-9_-]/g, '');
+      const { data, error } = await admin.storage
+        .from('business-documents')
+        .download(`workspace-snapshots/biz/${safeBiz}.json`);
+      if (error || !data) return null;
+      const parsed = JSON.parse(await data.text());
+      return parsed?.data || parsed || null;
+    } catch {
+      return null;
+    }
+  }
+
+  public async upsertPushToken(record: DevicePushTokenRecord): Promise<DevicePushTokenRecord> {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin
+      .from('device_push_tokens')
+      .upsert(
+        {
+          id: record.id,
+          user_id: record.userId,
+          business_id: record.businessId,
+          expo_push_token: record.expoPushToken,
+          platform: record.platform,
+          device_name: record.deviceName || null,
+          app_version: record.appVersion || null,
+          is_active: true,
+          last_seen_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id,expo_push_token' }
+      )
+      .select('*')
+      .single();
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+    return {
+      ...record,
+      id: String(data.id),
+      lastSeenAt: String(data.last_seen_at),
+    };
+  }
+
+  public async deactivatePushToken(userId: string, expoPushToken: string): Promise<void> {
+    const admin = getSupabaseAdmin();
+    const { error } = await admin
+      .from('device_push_tokens')
+      .update({ is_active: false, updated_at: new Date().toISOString() })
+      .eq('user_id', userId)
+      .eq('expo_push_token', expoPushToken);
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+  }
+
+  public async listActivePushTokensForBusiness(businessId: string): Promise<DevicePushTokenRecord[]> {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin
+      .from('device_push_tokens')
+      .select('*')
+      .eq('business_id', businessId)
+      .eq('is_active', true);
+    if (error) return [];
+    return (data || []).map((r: any) => ({
+      id: String(r.id),
+      userId: String(r.user_id),
+      businessId: r.business_id ? String(r.business_id) : null,
+      expoPushToken: String(r.expo_push_token),
+      platform: r.platform,
+      deviceName: r.device_name || undefined,
+      appVersion: r.app_version || undefined,
+      isActive: Boolean(r.is_active),
+      lastSeenAt: String(r.last_seen_at),
+    }));
+  }
+
+  public async createSignedDocumentUpload(businessId: string, storagePath: string) {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin.storage
+      .from('business-documents')
+      .createSignedUploadUrl(storagePath);
+    if (error || !data) {
+      throw new MobileSyncError(error?.message || 'Unable to generate upload URL.', 'STORAGE_ERROR', 500);
+    }
+    void businessId;
+    return {
+      signedUrl: data.signedUrl,
+      token: data.token,
+      path: storagePath,
+    };
+  }
+
+  public async createSignedDocumentDownload(_businessId: string, storagePath: string) {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin.storage
+      .from('business-documents')
+      .createSignedUrl(storagePath, 120);
+    if (error || !data?.signedUrl) {
+      throw new MobileSyncError(error?.message || 'Unable to generate signed download URL.', 'STORAGE_ERROR', 500);
+    }
+    return data.signedUrl;
+  }
+}
+
+export class MobileSyncService {
+  constructor(
+    private readonly store: MobileSyncStore = new SupabaseMobileSyncStore(),
+    private readonly hsnRepo: HsnRepository = getHsnRepository(),
+    private readonly concurrency: ConcurrencyService = new ConcurrencyService(new SupabaseConcurrencyStore())
+  ) {}
+
+  public computeDashboardSummary(params: {
+    invoices: Invoice[];
+    items: Item[];
+    paymentVouchers: PaymentVoucher[];
+    bankAccounts: BankAccount[];
+  }): DashboardKpiSummary {
+    const today = new Date().toISOString().slice(0, 10);
+    const active = params.invoices.filter((i) => !i.deleted && i.status === 'Active');
+    const salesTypes = new Set<InvoiceType>(['Tax Invoice', 'Non-GST Invoice', 'Bill of Supply']);
+    const sales = active.filter((i) => salesTypes.has(i.type));
+    const purchases = active.filter((i) => i.type === 'Purchase Invoice');
+
+    const todaySales = round2(
+      sales
+        .filter((i) => String(i.date).slice(0, 10) === today)
+        .reduce((sum, i) => safeAdd(sum, i.grandTotal), 0)
+    );
+    const totalSales = round2(sales.reduce((sum, i) => safeAdd(sum, i.grandTotal), 0));
+    const totalPurchases = round2(purchases.reduce((sum, i) => safeAdd(sum, i.grandTotal), 0));
+    const outstandingReceivables = round2(sales.reduce((sum, i) => safeAdd(sum, i.balanceDue), 0));
+    const outstandingPayables = round2(purchases.reduce((sum, i) => safeAdd(sum, i.balanceDue), 0));
+    const cashAndBankBalance = round2(
+      params.bankAccounts
+        .filter((b) => b.isActive !== false)
+        .reduce((sum, b) => safeAdd(sum, b.currentBalance), 0)
+    );
+    const lowStockCount = params.items.filter(
+      (i) => i.itemType !== 'service' && i.isActive !== false && Number(i.stockQty || 0) <= Number(i.reorderLevel ?? 5)
+    ).length;
+
+    return {
+      todaySales,
+      totalSales,
+      totalPurchases,
+      outstandingReceivables,
+      outstandingPayables,
+      cashAndBankBalance,
+      lowStockCount,
+      recentInvoices: active.slice(0, 10),
+      recentPayments: params.paymentVouchers.slice(0, 10),
+    };
+  }
+
+  public async getWorkspaceBootstrap(businessId: string): Promise<WorkspaceBootstrapPayload> {
+    const [bizData, parties, items, invoices, expenses, vouchers, accounts, journals, movements, banks] =
+      await Promise.all([
+        this.store.getBusinessProfile(businessId),
+        this.store.listParties(businessId),
+        this.store.listItems(businessId),
+        this.store.listInvoices(businessId),
+        this.store.listExpenses(businessId),
+        this.store.listPaymentVouchers(businessId),
+        this.store.listAccounts(businessId),
+        this.store.listJournalEntries(businessId),
+        this.store.listStockMovements(businessId),
+        this.store.listBankAccounts(businessId),
+      ]);
+
+    const hasRelational =
+      parties.length > 0 || items.length > 0 || invoices.length > 0 || expenses.length > 0;
+    const legacy = !hasRelational && this.store.downloadLegacySnapshot
+      ? await this.store.downloadLegacySnapshot(businessId)
+      : null;
+
+    const effProfile: BusinessProfile = bizData?.profile ||
+      legacy?.profile || {
+        id: businessId,
+        name: 'My Business',
+        gstin: '',
+        address: '',
+        state: 'Maharashtra',
+        phone: '',
+        email: '',
+        bankName: '',
+        bankAccount: '',
+        bankIFSC: '',
+        bankBranch: '',
+      };
+
+    const effParties: Party[] = hasRelational ? parties : legacy?.parties || [];
+    const effItems: Item[] = hasRelational ? items : legacy?.items || [];
+    const effInvoices: Invoice[] = hasRelational ? invoices : legacy?.invoices || [];
+    const effExpenses: Expense[] = hasRelational ? expenses : legacy?.expenses || [];
+    const effVouchers: PaymentVoucher[] = hasRelational ? vouchers : legacy?.paymentVouchers || [];
+    const effAccounts: Account[] = accounts.length > 0 ? accounts : legacy?.accounts || [];
+    const effJournals: JournalEntry[] = journals.length > 0 ? journals : legacy?.journalEntries || [];
+    const effMovements: StockMovement[] = movements.length > 0 ? movements : legacy?.stockMovements || [];
+    const effBanks: BankAccount[] = banks.length > 0 ? banks : legacy?.bankAccounts || [];
+
+    return {
+      businessId,
+      profile: effProfile,
+      settingsPayload: bizData?.settingsPayload || legacy?.completeSettings || null,
+      parties: effParties,
+      items: effItems,
+      invoices: effInvoices,
+      expenses: effExpenses,
+      paymentVouchers: effVouchers,
+      accounts: effAccounts,
+      journalEntries: effJournals,
+      stockMovements: effMovements,
+      bankAccounts: effBanks,
+      dashboard: this.computeDashboardSummary({
+        invoices: effInvoices,
+        items: effItems,
+        paymentVouchers: effVouchers,
+        bankAccounts: effBanks,
+      }),
+      source: hasRelational ? 'relational' : legacy ? 'snapshot_fallback' : 'relational',
+      syncedAt: new Date().toISOString(),
+    };
+  }
+
+  public async lookupByBarcode(businessId: string, barcode: string): Promise<Item | null> {
+    const clean = String(barcode || '').trim();
+    if (!clean || clean.length > 128) {
+      throw new MobileSyncError('Valid barcode or SKU is required.', 'INVALID_BARCODE', 400);
+    }
+    return this.store.findItemByBarcode(businessId, clean);
+  }
+
+  public async createTransactionDocument(params: {
+    businessId: string;
+    userId: string;
+    idempotencyKey?: string;
+    payload: Partial<Invoice> & { partyId: string; items: Partial<InvoiceItem>[] };
+  }): Promise<{ invoice: Invoice; replayed: boolean }> {
+    const operation = `mobile:doc:${params.payload.type || 'Tax Invoice'}`;
+    const result = await this.concurrency.runIdempotent({
+      businessId: params.businessId,
+      userId: params.userId,
+      idempotencyKey: params.idempotencyKey,
+      operation,
+      execute: async () => {
+        const docType: InvoiceType = params.payload.type || 'Tax Invoice';
+        if (!params.payload.partyId) {
+          throw new MobileSyncError('Customer or supplier is required.', 'MISSING_PARTY', 400);
+        }
+        const party = await this.store.getParty(params.businessId, params.payload.partyId);
+        if (!party) {
+          throw new MobileSyncError('Selected customer/supplier does not belong to this business.', 'PARTY_NOT_FOUND', 404);
+        }
+
+        const rawLines = Array.isArray(params.payload.items) ? params.payload.items : [];
+        if (rawLines.length === 0) {
+          throw new MobileSyncError('At least one line item is required.', 'EMPTY_ITEMS', 400);
+        }
+
+        const bizInfo = await this.store.getBusinessProfile(params.businessId);
+        const businessState = bizInfo?.profile.state || 'Maharashtra';
+        const allowNegative = bizInfo?.profile.inventoryConfig?.allowNegativeStock !== false;
+        const isInterState =
+          Boolean(party.state) &&
+          party.state.trim().toLowerCase() !== businessState.trim().toLowerCase();
+
+        const isSalesOut =
+          docType === 'Tax Invoice' ||
+          docType === 'Non-GST Invoice' ||
+          docType === 'Bill of Supply' ||
+          docType === 'Delivery Challan';
+        const isPurchaseIn = docType === 'Purchase Invoice';
+
+        const validatedLines: InvoiceItem[] = [];
+        let subtotal = 0;
+        let totalDiscount = 0;
+        let taxableTotal = 0;
+        let totalCgst = 0;
+        let totalSgst = 0;
+        let totalIgst = 0;
+        let totalCess = 0;
+
+        for (let idx = 0; idx < rawLines.length; idx++) {
+          const line = rawLines[idx];
+          const itemType = line.itemType === 'service' ? 'service' : 'goods';
+          const hsnCheck =
+            itemType === 'service'
+              ? this.hsnRepo.validateSACCode(String(line.sacCode || line.hsnCode || ''))
+              : this.hsnRepo.validateHSNCode(String(line.hsnCode || ''));
+
+          if (!hsnCheck.valid) {
+            throw new MobileSyncError(
+              `Line ${idx + 1} (${line.name || 'Item'}): ${hsnCheck.error}`,
+              'INVALID_HSN_CODE',
+              400
+            );
+          }
+
+          const qty = Number(line.qty || 0);
+          const rate = Number((line as any).rate ?? line.unitPrice ?? 0);
+          if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate < 0) {
+            throw new MobileSyncError(`Line ${idx + 1}: Quantity must be > 0 and rate >= 0.`, 'INVALID_LINE_VALUES', 400);
+          }
+
+          if (isSalesOut && itemType === 'goods' && !allowNegative && line.itemId) {
+            const catalogItem = await this.store.getItem(params.businessId, line.itemId);
+            if (catalogItem && Number(catalogItem.stockQty || 0) < qty) {
+              throw new MobileSyncError(
+                `Insufficient stock for "${catalogItem.name}": available ${catalogItem.stockQty}, requested ${qty}.`,
+                'INSUFFICIENT_STOCK',
+                409
+              );
+            }
+          }
+
+          const lineExtra = line as {
+            discountAmount?: number;
+            discountPercent?: number;
+            cessAmount?: number;
+          };
+          const lineGross = round2(qty * rate);
+          const discountAmt =
+            lineExtra.discountAmount !== undefined
+              ? round2(Number(lineExtra.discountAmount))
+              : line.discount !== undefined && line.discountType === 'fixed'
+              ? round2(Number(line.discount))
+              : round2((lineGross * Number(lineExtra.discountPercent ?? line.discount ?? 0)) / 100);
+          const taxable = safeSub(lineGross, discountAmt);
+          const gstRate = docType === 'Non-GST Invoice' || docType === 'Bill of Supply' ? 0 : Number(line.gstRate || 0);
+          const gstTotal = round2((taxable * gstRate) / 100);
+          const cgstAmount = isInterState ? 0 : round2(gstTotal / 2);
+          const sgstAmount = isInterState ? 0 : safeSub(gstTotal, cgstAmount);
+          const igstAmount = isInterState ? gstTotal : 0;
+          const cessAmount = round2(Number(lineExtra.cessAmount || 0));
+          const lineTotal = safeAdd(taxable, cgstAmount, sgstAmount, igstAmount, cessAmount);
+
+          subtotal = safeAdd(subtotal, lineGross);
+          totalDiscount = safeAdd(totalDiscount, discountAmt);
+          taxableTotal = safeAdd(taxableTotal, taxable);
+          totalCgst = safeAdd(totalCgst, cgstAmount);
+          totalSgst = safeAdd(totalSgst, sgstAmount);
+          totalIgst = safeAdd(totalIgst, igstAmount);
+          totalCess = safeAdd(totalCess, cessAmount);
+
+          validatedLines.push({
+            id: line.id || `line_${crypto.randomUUID().slice(0, 10)}`,
+            itemId: String(line.itemId || ''),
+            name: String(line.name || 'Item'),
+            itemType,
+            hsnCode: itemType === 'goods' ? hsnCheck.code : '',
+            sacCode: itemType === 'service' ? hsnCheck.code : undefined,
+            classificationDescription: hsnCheck.description ?? null,
+            qty,
+            unit: String(line.unit || 'PCS'),
+            unitPrice: rate,
+            discount: discountAmt,
+            discountType: 'fixed',
+            taxableValue: taxable,
+            gstRate,
+            cgst: cgstAmount,
+            sgst: sgstAmount,
+            igst: igstAmount,
+            total: lineTotal,
+          });
+        }
+
+        const rawGrand = safeAdd(taxableTotal, totalCgst, totalSgst, totalIgst, totalCess);
+        const roundedGrand = Math.round(rawGrand);
+        const roundOff = safeSub(roundedGrand, rawGrand);
+        const amountReceived = round2(Number(params.payload.amountReceived || 0));
+        const balanceDue = Math.max(0, safeSub(roundedGrand, amountReceived));
+        const paymentStatus =
+          balanceDue <= 0.01 ? 'Paid' : amountReceived > 0 ? 'Partial' : 'Unpaid';
+
+        let invoiceNumber = String(params.payload.invoiceNumber || '').trim();
+        const docDate = params.payload.date || new Date().toISOString().slice(0, 10);
+        if (!invoiceNumber) {
+          const seq = await this.concurrency
+            .allocateNextNumber(params.businessId, docCodeFromInvoiceType(docType), docDate)
+            .catch(() => null);
+          invoiceNumber = seq?.formattedNumber || `${docCodeFromInvoiceType(docType)}-${Date.now().toString().slice(-6)}`;
+        }
+
+        const invoice: Invoice = {
+          id: params.payload.id || `inv_${crypto.randomUUID().slice(0, 12)}`,
+          invoiceNumber,
+          referenceNumber: params.payload.referenceNumber,
+          poNumber: params.payload.poNumber,
+          type: docType,
+          date: docDate,
+          dueDate: params.payload.dueDate || docDate,
+          partyId: party.id,
+          partyType: isPurchaseIn || docType === 'Debit Note' ? 'supplier' : 'customer',
+          items: validatedLines,
+          subtotal,
+          discount: totalDiscount,
+          taxableAmount: taxableTotal,
+          cgst: totalCgst,
+          sgst: totalSgst,
+          igst: totalIgst,
+          cess: totalCess,
+          roundOff,
+          grandTotal: roundedGrand,
+          amountInWords: numberToIndianWords(roundedGrand),
+          paymentMode: (params.payload.paymentMode || 'Cash') as any,
+          amountReceived,
+          balanceDue,
+          paymentStatus,
+          notes: params.payload.notes,
+          terms: params.payload.terms || bizInfo?.profile.termsTemplate,
+          status: 'Active',
+          deleted: false,
+          branchId: params.payload.branchId,
+          gstRegistrationId: params.payload.gstRegistrationId,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          auditTrail: [],
+          version: 1,
+        };
+
+        const saved = await this.store.saveInvoiceWithItems(params.businessId, invoice);
+
+        // Apply atomic stock movement per goods item on Sales Out / Purchase In
+        if (isSalesOut || isPurchaseIn) {
+          for (const line of saved.items) {
+            if (line.itemType !== 'goods' || !line.itemId) continue;
+            const catalogItem = await this.store.getItem(params.businessId, line.itemId);
+            if (!catalogItem) continue;
+            const delta = isPurchaseIn ? line.qty : -line.qty;
+            await this.store.upsertItem(params.businessId, {
+              ...catalogItem,
+              stockQty: round2(Number(catalogItem.stockQty || 0) + delta),
+            });
+            const uCost = isPurchaseIn
+              ? line.unitPrice
+              : catalogItem.costPrice || catalogItem.purchasePrice || 0;
+            await this.store.saveStockMovement(params.businessId, {
+              id: `sm_${crypto.randomUUID().slice(0, 12)}`,
+              productId: catalogItem.id,
+              productName: catalogItem.name,
+              warehouseId: catalogItem.warehouseId || 'wh_default',
+              movementType: isPurchaseIn ? 'purchase' : 'sales',
+              quantityIn: isPurchaseIn ? line.qty : 0,
+              quantityOut: isPurchaseIn ? 0 : line.qty,
+              quantityChange: delta,
+              unitCost: uCost,
+              totalCost: round2(line.qty * uCost),
+              date: saved.date,
+              referenceType: isPurchaseIn ? 'purchase' : 'invoice',
+              referenceId: saved.id,
+              referenceNumber: saved.invoiceNumber,
+              notes: `${saved.type} #${saved.invoiceNumber}`,
+              createdAt: new Date().toISOString(),
+            });
+          }
+        }
+
+        return { status: 201, body: { invoice: saved } };
+      },
+    });
+
+    return { invoice: result.body.invoice, replayed: result.replayed };
+  }
+
+  public async cancelTransactionDocument(params: {
+    businessId: string;
+    invoiceId: string;
+    reason?: string;
+    expectedVersion?: number;
+  }): Promise<Invoice> {
+    const existing = await this.store.getInvoice(params.businessId, params.invoiceId);
+    if (!existing) {
+      throw new MobileSyncError('Invoice not found in this business.', 'INVOICE_NOT_FOUND', 404);
+    }
+    if (existing.status === 'Cancelled') {
+      return existing;
+    }
+    this.concurrency.assertExpectedVersion(params.expectedVersion, existing.version);
+
+    const updated = await this.store.saveInvoiceWithItems(params.businessId, {
+      ...existing,
+      status: 'Cancelled',
+      cancelReason: params.reason || 'Cancelled from mobile workspace',
+      updatedAt: new Date().toISOString(),
+      version: Number(existing.version || 1) + 1,
+    });
+
+    const isSalesOut =
+      existing.type === 'Tax Invoice' ||
+      existing.type === 'Non-GST Invoice' ||
+      existing.type === 'Bill of Supply' ||
+      existing.type === 'Delivery Challan';
+    const isPurchaseIn = existing.type === 'Purchase Invoice';
+
+    if (isSalesOut || isPurchaseIn) {
+      for (const line of existing.items) {
+        if (line.itemType !== 'goods' || !line.itemId) continue;
+        const catalogItem = await this.store.getItem(params.businessId, line.itemId);
+        if (!catalogItem) continue;
+        const delta = isSalesOut ? line.qty : -line.qty;
+        await this.store.upsertItem(params.businessId, {
+          ...catalogItem,
+          stockQty: round2(Number(catalogItem.stockQty || 0) + delta),
+        });
+        const uCost = catalogItem.costPrice || catalogItem.purchasePrice || 0;
+        await this.store.saveStockMovement(params.businessId, {
+          id: `sm_${crypto.randomUUID().slice(0, 12)}`,
+          productId: catalogItem.id,
+          productName: catalogItem.name,
+          warehouseId: catalogItem.warehouseId || 'wh_default',
+          movementType: isSalesOut ? 'sales_return' : 'purchase_return',
+          quantityIn: isSalesOut ? line.qty : 0,
+          quantityOut: isSalesOut ? 0 : line.qty,
+          quantityChange: delta,
+          unitCost: uCost,
+          totalCost: round2(line.qty * uCost),
+          date: new Date().toISOString().slice(0, 10),
+          referenceType: isSalesOut ? 'credit_note' : 'debit_note',
+          referenceId: existing.id,
+          referenceNumber: existing.invoiceNumber,
+          notes: `Cancelled ${existing.type} #${existing.invoiceNumber}`,
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    return updated;
+  }
+
+  public async recordPayment(params: {
+    businessId: string;
+    userId: string;
+    idempotencyKey?: string;
+    payload: {
+      partyId: string;
+      type: 'payment_in' | 'payment_out';
+      amount: number;
+      paymentMode: PaymentVoucher['paymentMode'];
+      date?: string;
+      referenceNumber?: string;
+      notes?: string;
+      invoiceId?: string;
+    };
+  }): Promise<{ voucher: PaymentVoucher; replayed: boolean }> {
+    const result = await this.concurrency.runIdempotent({
+      businessId: params.businessId,
+      userId: params.userId,
+      idempotencyKey: params.idempotencyKey,
+      operation: `mobile:payment:${params.payload.type}`,
+      execute: async () => {
+        const amt = round2(Number(params.payload.amount || 0));
+        if (!Number.isFinite(amt) || amt <= 0) {
+          throw new MobileSyncError('Payment amount must be greater than zero.', 'INVALID_AMOUNT', 400);
+        }
+        const party = await this.store.getParty(params.businessId, params.payload.partyId);
+        if (!party) {
+          throw new MobileSyncError('Selected party does not belong to this business.', 'PARTY_NOT_FOUND', 404);
+        }
+
+        const date = params.payload.date || new Date().toISOString().slice(0, 10);
+        const allocations: PaymentVoucher['allocations'] = [];
+        let remaining = amt;
+
+        const voucherId = `pv_${crypto.randomUUID().slice(0, 12)}`;
+        if (params.payload.invoiceId) {
+          const targetInv = await this.store.getInvoice(params.businessId, params.payload.invoiceId);
+          if (targetInv && targetInv.partyId === party.id && targetInv.balanceDue > 0) {
+            const applied = Math.min(remaining, targetInv.balanceDue);
+            const nextRecv = round2(targetInv.amountReceived + applied);
+            const nextDue = Math.max(0, safeSub(targetInv.grandTotal, nextRecv));
+            await this.store.saveInvoiceWithItems(params.businessId, {
+              ...targetInv,
+              amountReceived: nextRecv,
+              balanceDue: nextDue,
+              paymentStatus: nextDue <= 0.01 ? 'Paid' : 'Partial',
+            });
+            allocations.push({
+              id: `alloc_${crypto.randomUUID().slice(0, 10)}`,
+              voucherId,
+              invoiceId: targetInv.id,
+              invoiceNumber: targetInv.invoiceNumber,
+              amount: applied,
+            });
+            remaining = safeSub(remaining, applied);
+          }
+        }
+
+        const docCode: DocSequenceCode = params.payload.type === 'payment_in' ? 'REC' : 'PAY';
+        const seq = await this.concurrency
+          .allocateNextNumber(params.businessId, docCode, date)
+          .catch(() => null);
+        const voucherNumber = seq?.formattedNumber || `${docCode}-${Date.now().toString().slice(-6)}`;
+
+        const voucher: PaymentVoucher = {
+          id: voucherId,
+          voucherNumber,
+          type: params.payload.type,
+          date,
+          partyId: party.id,
+          partyName: party.name,
+          amount: amt,
+          paymentMode: params.payload.paymentMode || 'Cash',
+          accountId: params.payload.paymentMode === 'Cash' ? '1010' : '1020',
+          referenceNumber: params.payload.referenceNumber,
+          notes: params.payload.notes,
+          allocations,
+          unallocatedAmount: remaining,
+          journalEntryId: '',
+          createdAt: new Date().toISOString(),
+          status: 'completed',
+        };
+
+        const saved = await this.store.savePaymentVoucher(params.businessId, voucher);
+        return { status: 201, body: { voucher: saved } };
+      },
+    });
+    return { voucher: result.body.voucher, replayed: result.replayed };
+  }
+
+  public async upsertParty(businessId: string, body: Partial<Party> & { name: string }): Promise<Party> {
+    const cleanName = String(body.name || '').trim();
+    if (!cleanName) {
+      throw new MobileSyncError('Party name is required.', 'VALIDATION_ERROR', 400);
+    }
+    if (body.gstin?.trim()) {
+      const gst = validateGstinFormat(body.gstin.trim());
+      if (!gst.valid) {
+        throw new MobileSyncError(gst.error || 'Invalid GSTIN format.', 'INVALID_GSTIN', 400);
+      }
+    }
+    const existing = body.id ? await this.store.getParty(businessId, body.id) : null;
+    if (existing) {
+      this.concurrency.assertExpectedVersion(body.version, existing.version);
+    }
+
+    return this.store.upsertParty(businessId, {
+      id: body.id || `pty_${crypto.randomUUID().slice(0, 12)}`,
+      name: cleanName,
+      phone: String(body.phone || existing?.phone || ''),
+      email: body.email ?? existing?.email,
+      gstin: body.gstin ? body.gstin.trim().toUpperCase() : existing?.gstin,
+      billingAddress: String(body.billingAddress ?? existing?.billingAddress ?? ''),
+      shippingAddress: body.shippingAddress ?? existing?.shippingAddress,
+      state: String(body.state || existing?.state || 'Maharashtra'),
+      type: body.type === 'supplier' ? 'supplier' : 'customer',
+      openingBalance: Number(body.openingBalance ?? existing?.openingBalance ?? 0),
+      openingBalanceType: body.openingBalanceType || existing?.openingBalanceType || 'debit',
+      outstandingBalance: Number(body.outstandingBalance ?? existing?.outstandingBalance ?? body.openingBalance ?? 0),
+      version: existing ? Number(existing.version || 1) + 1 : 1,
+    });
+  }
+
+  public async upsertItem(businessId: string, body: Partial<Item> & { name: string }): Promise<Item> {
+    const cleanName = String(body.name || '').trim();
+    if (!cleanName) {
+      throw new MobileSyncError('Product/service name is required.', 'VALIDATION_ERROR', 400);
+    }
+    const itemType = body.itemType === 'service' ? 'service' : 'goods';
+    const check =
+      itemType === 'service'
+        ? this.hsnRepo.validateSACCode(String(body.sacCode || ''))
+        : this.hsnRepo.validateHSNCode(String(body.hsnCode || ''));
+
+    if (!check.valid) {
+      throw new MobileSyncError(check.error || 'Invalid HSN/SAC code.', 'INVALID_HSN_CODE', 400);
+    }
+
+    const existing = body.id ? await this.store.getItem(businessId, body.id) : null;
+    if (existing) {
+      this.concurrency.assertExpectedVersion(body.version, existing.version);
+    }
+
+    return this.store.upsertItem(businessId, {
+      id: body.id || `itm_${crypto.randomUUID().slice(0, 12)}`,
+      name: cleanName,
+      itemType,
+      hsnCode: itemType === 'goods' ? check.code : '',
+      sacCode: itemType === 'service' ? check.code : undefined,
+      classificationDescription: check.description ?? null,
+      unit: String(body.unit || existing?.unit || 'PCS'),
+      unitPrice: Number(body.unitPrice ?? existing?.unitPrice ?? 0),
+      purchasePrice: Number(body.purchasePrice ?? existing?.purchasePrice ?? 0),
+      costPrice: Number(body.costPrice ?? body.purchasePrice ?? existing?.costPrice ?? 0),
+      mrp: Number(body.mrp ?? existing?.mrp ?? 0),
+      gstRate: Number(body.gstRate ?? existing?.gstRate ?? 18),
+      stockQty: itemType === 'service' ? 0 : Number(body.stockQty ?? existing?.stockQty ?? 0),
+      sku: body.sku ?? existing?.sku,
+      barcode: body.barcode ?? existing?.barcode,
+      category: body.category ?? existing?.category,
+      reorderLevel: Number(body.reorderLevel ?? existing?.reorderLevel ?? 5),
+      isActive: body.isActive !== undefined ? Boolean(body.isActive) : true,
+      version: existing ? Number(existing.version || 1) + 1 : 1,
+    });
+  }
+
+  public async recordStockAdjustment(
+    businessId: string,
+    payload: { itemId: string; type: 'adjustment_in' | 'adjustment_out'; qty: number; notes?: string }
+  ): Promise<{ item: Item; movement: StockMovement }> {
+    const item = await this.store.getItem(businessId, payload.itemId);
+    if (!item) {
+      throw new MobileSyncError('Item not found in this business.', 'ITEM_NOT_FOUND', 404);
+    }
+    const qty = Number(payload.qty || 0);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new MobileSyncError('Adjustment quantity must be greater than zero.', 'INVALID_QTY', 400);
+    }
+    const delta = payload.type === 'adjustment_out' ? -qty : qty;
+    const nextQty = round2(Number(item.stockQty || 0) + delta);
+    if (nextQty < 0) {
+      throw new MobileSyncError('Stock adjustment would result in negative inventory.', 'NEGATIVE_STOCK', 409);
+    }
+
+    const updated = await this.store.upsertItem(businessId, { ...item, stockQty: nextQty });
+    const uCost = item.costPrice || item.purchasePrice || 0;
+    const movement = await this.store.saveStockMovement(businessId, {
+      id: `sm_${crypto.randomUUID().slice(0, 12)}`,
+      productId: item.id,
+      productName: item.name,
+      warehouseId: item.warehouseId || 'wh_default',
+      movementType: 'stock_adjustment',
+      quantityIn: payload.type === 'adjustment_in' ? qty : 0,
+      quantityOut: payload.type === 'adjustment_out' ? qty : 0,
+      quantityChange: delta,
+      unitCost: uCost,
+      totalCost: round2(qty * uCost),
+      date: new Date().toISOString().slice(0, 10),
+      referenceType: 'adjustment',
+      referenceId: item.id,
+      notes: payload.notes || 'Mobile inventory adjustment',
+      createdAt: new Date().toISOString(),
+    });
+    return { item: updated, movement };
+  }
+
+  public async upsertExpense(businessId: string, body: Partial<Expense>): Promise<Expense> {
+    const amount = round2(Number(body.amount || 0));
+    const gstAmount = round2(Number(body.gstAmount || 0));
+    const totalAmount = safeAdd(amount, gstAmount);
+    if (!body.description?.trim() || totalAmount <= 0) {
+      throw new MobileSyncError('Expense description and amount > 0 are required.', 'VALIDATION_ERROR', 400);
+    }
+    return this.store.upsertExpense(businessId, {
+      id: body.id || `exp_${crypto.randomUUID().slice(0, 12)}`,
+      businessId,
+      category: (body.category || 'Others') as ExpenseCategory,
+      date: body.date || new Date().toISOString().slice(0, 10),
+      amount,
+      gstAmount,
+      paymentMode: (body.paymentMode || 'Cash') as any,
+      vendorName: String(body.vendorName || 'Vendor').trim(),
+      description: body.description.trim(),
+      receiptUrl: body.receiptUrl || (body as { attachmentUrl?: string }).attachmentUrl,
+      vendorGstin: body.vendorGstin,
+      createdAt: body.createdAt || new Date().toISOString(),
+    });
+  }
+
+  public async updateSettings(
+    businessId: string,
+    ownerId: string,
+    profilePatch: Partial<BusinessProfile>,
+    settingsPayload?: Record<string, any> | null
+  ): Promise<BusinessProfile> {
+    return this.store.saveBusinessProfile(businessId, ownerId, profilePatch, settingsPayload);
+  }
+
+  public async registerPushToken(params: {
+    userId: string;
+    businessId: string;
+    expoPushToken: string;
+    platform: 'android' | 'ios' | 'web';
+    deviceName?: string;
+    appVersion?: string;
+  }) {
+    const token = String(params.expoPushToken || '').trim();
+    if (!token || token.length < 10) {
+      throw new MobileSyncError('Valid Expo push token is required.', 'INVALID_PUSH_TOKEN', 400);
+    }
+    return this.store.upsertPushToken({
+      id: `dpt_${crypto.randomUUID().slice(0, 12)}`,
+      userId: params.userId,
+      businessId: params.businessId,
+      expoPushToken: token,
+      platform: params.platform || 'android',
+      deviceName: params.deviceName,
+      appVersion: params.appVersion,
+      isActive: true,
+      lastSeenAt: new Date().toISOString(),
+    });
+  }
+
+  public async unregisterPushToken(userId: string, expoPushToken: string) {
+    await this.store.deactivatePushToken(userId, String(expoPushToken || '').trim());
+  }
+
+  /**
+   * Builds privacy-safe push notification payloads (never puts invoice totals, party names,
+   * or sensitive accounting figures in lock-screen notification body text).
+   */
+  public buildSafePushMessage(params: {
+    to: string;
+    eventType: 'invoice_created' | 'payment_received' | 'low_stock' | 'team_invite' | 'portal_activity';
+    businessName: string;
+    entityId?: string;
+  }) {
+    const safeMap: Record<string, { title: string; body: string }> = {
+      invoice_created: {
+        title: `${params.businessName}: New Document`,
+        body: 'A sales or purchase document was recorded. Open Bazaar-Guru to view details.',
+      },
+      payment_received: {
+        title: `${params.businessName}: Payment Update`,
+        body: 'A payment entry was updated. Open Bazaar-Guru to inspect the receipt.',
+      },
+      low_stock: {
+        title: `${params.businessName}: Low Stock Alert`,
+        body: 'One or more inventory items reached reorder threshold.',
+      },
+      team_invite: {
+        title: 'Bazaar-Guru Team Activity',
+        body: 'Your workspace team membership status changed.',
+      },
+      portal_activity: {
+        title: `${params.businessName}: Client Collaboration`,
+        body: 'New client document or task activity is waiting for review.',
+      },
+    };
+    const msg = safeMap[params.eventType] || safeMap.portal_activity;
+    return {
+      to: params.to,
+      sound: 'default',
+      title: msg.title,
+      body: msg.body,
+      data: {
+        eventType: params.eventType,
+        ...(params.entityId ? { entityId: params.entityId } : {}),
+      },
+    };
+  }
+
+  public async requestSignedDocumentUpload(params: {
+    businessId: string;
+    fileName: string;
+    mimeType: string;
+    fileSizeBytes: number;
+  }) {
+    if (!ALLOWED_MOBILE_UPLOAD_MIMES.includes(params.mimeType)) {
+      throw new MobileSyncError('Unsupported document file type.', 'UNSUPPORTED_MIME', 400);
+    }
+    if (!params.fileSizeBytes || params.fileSizeBytes <= 0 || params.fileSizeBytes > MAX_MOBILE_UPLOAD_BYTES) {
+      throw new MobileSyncError('File size must be under 25 MB.', 'INVALID_FILE_SIZE', 400);
+    }
+    if (!this.store.createSignedDocumentUpload) {
+      throw new MobileSyncError('Document upload signing unavailable.', 'STORAGE_UNCONFIGURED', 503);
+    }
+    const safe = sanitizeUploadFileName(params.fileName);
+    const storagePath = `${params.businessId}/uploads/${Date.now()}_${safe}`;
+    return this.store.createSignedDocumentUpload(params.businessId, storagePath);
+  }
+
+  public async requestSignedDocumentDownload(businessId: string, storagePath: string) {
+    const clean = String(storagePath || '').trim();
+    if (!clean.startsWith(`${businessId}/`)) {
+      throw new MobileSyncError('Cross-business storage access denied.', 'STORAGE_FORBIDDEN', 403);
+    }
+    if (!this.store.createSignedDocumentDownload) {
+      throw new MobileSyncError('Document download signing unavailable.', 'STORAGE_UNCONFIGURED', 503);
+    }
+    return this.store.createSignedDocumentDownload(businessId, clean);
+  }
+}

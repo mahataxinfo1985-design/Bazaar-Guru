@@ -11,3 +11,5 @@ coverage/
 scratch/
 .agents/
 nul
+.expo/
+.expo-verify-dist/

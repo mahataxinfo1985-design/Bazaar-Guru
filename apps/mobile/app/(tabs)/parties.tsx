@@ -1,0 +1,219 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Alert,
+  Modal,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { useRouter } from 'expo-router';
+import { ChevronRight, Plus, X } from 'lucide-react-native';
+import { useQueryClient } from '@tanstack/react-query';
+import { formatINRCurrency } from '@business-rules';
+import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
+import { useWorkspaceData } from '../../hooks/useWorkspaceData';
+import { useAppStore } from '../../store/useAppStore';
+import { mobileApi } from '../../lib/api';
+import { BG_COLORS } from '../../theme/tokens';
+import {
+  Badge,
+  BgCard,
+  BgInput,
+  ConnectionBanner,
+  PrimaryButton,
+  SectionHeader,
+} from '../../components/ui';
+
+export default function PartiesTab() {
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const { activeBusinessId, isOnline, can } = useAuthBusiness();
+  const lastSyncedAt = useAppStore((s) => s.lastSyncedAt);
+  const { data, isRefetching, refetch } = useWorkspaceData();
+
+  const [tab, setTab] = useState<'customer' | 'supplier'>('customer');
+  const [query, setQuery] = useState('');
+  const [addOpen, setAddOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [gstin, setGstin] = useState('');
+  const [address, setAddress] = useState('');
+  const [stateName, setStateName] = useState('Maharashtra');
+
+  const parties = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return (data?.parties || []).filter((p) => {
+      if (p.type !== tab) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.phone || '').toLowerCase().includes(q) ||
+        (p.gstin || '').toLowerCase().includes(q)
+      );
+    });
+  }, [data, tab, query]);
+
+  const handleSaveParty = async () => {
+    if (!name.trim()) {
+      Alert.alert('Name Required', 'Enter the customer or supplier name.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await mobileApi.saveParty({
+        name: name.trim(),
+        type: tab,
+        phone: phone.trim(),
+        gstin: gstin.trim() || undefined,
+        billingAddress: address.trim(),
+        state: stateName.trim() || 'Maharashtra',
+      });
+      setName('');
+      setPhone('');
+      setGstin('');
+      setAddress('');
+      setAddOpen(false);
+      await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+    } catch (err: any) {
+      Alert.alert('Save Failed', err?.message || 'Unable to save party.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <View style={{ flex: 1, backgroundColor: BG_COLORS.background }}>
+      <ConnectionBanner isOnline={isOnline} lastSyncedAt={lastSyncedAt} />
+      <ScrollView
+        contentContainerStyle={{ padding: 16, gap: 12 }}
+        refreshControl={
+          <RefreshControl refreshing={isRefetching} onRefresh={() => { void refetch(); }} tintColor={BG_COLORS.orange} />
+        }
+      >
+        <SectionHeader
+          title="Customers & Suppliers"
+          subtitle="Tap any party for branches, multi-GST & ledger"
+          right={
+            can('create', 'parties') ? (
+              <PrimaryButton
+                title="Add Party"
+                icon={<Plus size={14} color="#FFFFFF" />}
+                onPress={() => setAddOpen(true)}
+              />
+            ) : null
+          }
+        />
+
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          {(['customer', 'supplier'] as const).map((t) => {
+            const active = tab === t;
+            return (
+              <TouchableOpacity
+                key={t}
+                onPress={() => setTab(t)}
+                style={[styles.tabBtn, active && styles.tabBtnActive]}
+              >
+                <Text style={[styles.tabText, active && { color: '#FFFFFF' }]}>
+                  {t === 'customer' ? 'Customers' : 'Suppliers'}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        <BgInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Search by name, phone, or GSTIN..."
+        />
+
+        {parties.length === 0 ? (
+          <BgCard>
+            <Text style={{ fontSize: 13, color: BG_COLORS.muted, textAlign: 'center', paddingVertical: 16 }}>
+              No {tab}s match your filter.
+            </Text>
+          </BgCard>
+        ) : (
+          parties.map((p) => (
+            <TouchableOpacity
+              key={p.id}
+              activeOpacity={0.8}
+              onPress={() =>
+                router.push({ pathname: '/screens/party-detail', params: { partyId: p.id } })
+              }
+            >
+              <BgCard style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <View style={{ flex: 1, gap: 3 }}>
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
+                    {p.name}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
+                    {p.gstin ? `GSTIN: ${p.gstin}` : 'Unregistered'} • {p.state}
+                  </Text>
+                  {p.phone ? (
+                    <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>{p.phone}</Text>
+                  ) : null}
+                </View>
+                <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: BG_COLORS.navy }}>
+                    {formatINRCurrency(p.outstandingBalance || 0)}
+                  </Text>
+                  <Badge label={(p as { parentPartyId?: string | null }).parentPartyId ? 'Child Entity' : 'Account'} tone="blue" />
+                </View>
+                <ChevronRight size={16} color={BG_COLORS.muted} />
+              </BgCard>
+            </TouchableOpacity>
+          ))
+        )}
+      </ScrollView>
+
+      <Modal visible={addOpen} transparent animationType="slide" onRequestClose={() => setAddOpen(false)}>
+        <View style={styles.backdrop}>
+          <View style={styles.sheet}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>
+                Add {tab === 'customer' ? 'Customer' : 'Supplier'}
+              </Text>
+              <TouchableOpacity onPress={() => setAddOpen(false)}>
+                <X size={20} color={BG_COLORS.muted} />
+              </TouchableOpacity>
+            </View>
+            <BgInput label="Party Name *" value={name} onChangeText={setName} placeholder="e.g. Acrosil Products Pvt Ltd" />
+            <BgInput label="Phone" keyboardType="phone-pad" value={phone} onChangeText={setPhone} placeholder="+91 98..." />
+            <BgInput label="GSTIN (Optional)" autoCapitalize="characters" value={gstin} onChangeText={setGstin} placeholder="27..." />
+            <BgInput label="State" value={stateName} onChangeText={setStateName} placeholder="Maharashtra" />
+            <BgInput label="Billing Address" value={address} onChangeText={setAddress} placeholder="Street, City, PIN" />
+            <PrimaryButton title={`Save ${tab === 'customer' ? 'Customer' : 'Supplier'}`} loading={saving} onPress={handleSaveParty} />
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  tabBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: BG_COLORS.border,
+    backgroundColor: BG_COLORS.card,
+    alignItems: 'center',
+  },
+  tabBtnActive: { backgroundColor: BG_COLORS.blue, borderColor: BG_COLORS.blue },
+  tabText: { fontSize: 13, fontWeight: '700', color: BG_COLORS.muted },
+  backdrop: { flex: 1, backgroundColor: 'rgba(18,38,58,0.45)', justifyContent: 'flex-end' },
+  sheet: {
+    backgroundColor: BG_COLORS.card,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 18,
+    gap: 10,
+  },
+});
