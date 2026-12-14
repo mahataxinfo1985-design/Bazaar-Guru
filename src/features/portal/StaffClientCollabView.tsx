@@ -40,8 +40,14 @@ import { fetchTeamOverview, TeamMemberDTO } from '../../services/team/teamClient
 
 function formatFriendlyCollabError(raw: string): string {
   const lower = (raw || '').toLowerCase();
-  if (lower.includes('schema_not_ready') || lower.includes('pgrst205') || lower.includes('could not find the table')) {
-    return 'Client Collaboration tables are not initialized on this workspace database yet. Run the pending database migrations to enable document requests and portal access.';
+  if (
+    lower.includes('schema_not_ready') ||
+    lower.includes('pgrst205') ||
+    lower.includes('could not find the table') ||
+    lower.includes('permission denied') ||
+    lower.includes('permissions or schema')
+  ) {
+    return 'Workspace database setup is incomplete. Run the latest SQL migration & privilege script once in Supabase SQL Editor to enable Client Collaboration.';
   }
   if (lower.includes('no_active_membership') || lower.includes('active business membership')) {
     return 'Your workspace profile is being set up or has no active business selected. Switch or create a business workspace first.';

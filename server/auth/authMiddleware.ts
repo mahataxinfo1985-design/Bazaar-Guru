@@ -234,11 +234,18 @@ export function requireBusinessMembership(
 
     const result = await membershipResolver(req.userId, extracted.value);
     if (result.found === false) {
+      if (result.reason === 'SCHEMA_ERROR') {
+        return res.status(503).json({
+          error:
+            result.detail ||
+            'Workspace database permissions or schema are not initialized yet.',
+          code: 'TENANT_AUTHORIZATION_FAILED',
+        });
+      }
       const codeMap: Record<string, string> = {
         MISSING_BUSINESS_CONTEXT: 'BUSINESS_CONTEXT_REQUIRED',
         REVOKED: 'MEMBERSHIP_REVOKED',
         INVALID_ROLE: 'INVALID_ROLE',
-        SCHEMA_ERROR: 'TENANT_AUTHORIZATION_FAILED',
         NOT_FOUND: 'TENANT_FORBIDDEN',
       };
       return res.status(403).json({

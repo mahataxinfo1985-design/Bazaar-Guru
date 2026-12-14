@@ -2593,11 +2593,16 @@ export default function App() {
             <div className="mb-4 rounded-xl border border-[#E0771A]/40 bg-white p-4 shadow-2xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div>
                 <p className="text-xs font-bold text-[#C23B3B] uppercase tracking-wide">
-                  Workspace Authorization / Schema Notice ({businessAuthError.code})
+                  Workspace Setup Required
                 </p>
-                <p className="text-xs text-[#3E5368] mt-1">{businessAuthError.message}</p>
+                <p className="text-xs text-[#3E5368] mt-1">
+                  {businessAuthError.message?.toLowerCase().includes('permission denied')
+                    ? 'Database table permissions are still pending setup on your cloud project. Run the SQL permission & migration script once in Supabase SQL Editor, then refresh.'
+                    : businessAuthError.message}
+                </p>
               </div>
-              {businessAuthError.code === 'NO_ACTIVE_MEMBERSHIP' && (
+              {(businessAuthError.code === 'NO_ACTIVE_MEMBERSHIP' ||
+                businessAuthError.code === 'INVALID_ACTIVE_BUSINESS') && (
                 <div className="flex items-center gap-2 shrink-0">
                   <input
                     type="text"
