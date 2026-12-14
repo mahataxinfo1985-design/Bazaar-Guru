@@ -87,6 +87,91 @@ GRANT EXECUTE ON FUNCTION public.get_business_role(UUID) TO authenticated, servi
 GRANT EXECUTE ON FUNCTION public.is_business_owner(UUID) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.has_business_role(UUID, TEXT[]) TO authenticated, service_role;
 
+CREATE OR REPLACE FUNCTION public.is_business_admin_or_owner(b_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = public, auth
+AS $$
+  SELECT public.is_business_owner(b_id)
+      OR public.has_business_role(b_id, ARRAY['owner', 'admin']);
+$$;
+
+CREATE OR REPLACE FUNCTION public.has_business_permission(
+  b_id UUID,
+  p_action TEXT,
+  p_resource TEXT
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+STABLE
+SET search_path = public, auth
+AS $$
+DECLARE
+  v_role TEXT;
+BEGIN
+  IF public.is_business_owner(b_id) THEN
+    RETURN p_action IN ('view', 'create', 'edit', 'delete_draft', 'approve', 'post', 'cancel', 'export', 'manage_settings', 'manage_users');
+  END IF;
+
+  v_role := public.get_business_role(b_id);
+  IF v_role IS NULL THEN
+    RETURN FALSE;
+  END IF;
+
+  RETURN CASE v_role
+    WHEN 'owner' THEN p_action IN ('view', 'create', 'edit', 'delete_draft', 'approve', 'post', 'cancel', 'export', 'manage_settings', 'manage_users')
+    WHEN 'admin' THEN
+      (p_resource <> 'audit' AND p_action IN ('view', 'create', 'edit', 'delete_draft', 'approve', 'post', 'cancel', 'export', 'manage_settings', 'manage_users'))
+      OR (p_resource = 'audit' AND p_action IN ('view', 'create'))
+    WHEN 'accountant' THEN
+      (p_resource IN ('sales', 'purchases') AND p_action IN ('view', 'post', 'export'))
+      OR (p_resource = 'inventory' AND p_action IN ('view', 'export'))
+      OR (p_resource IN ('banking', 'accounting', 'expenses') AND p_action IN ('view', 'create', 'edit', 'post', 'export'))
+      OR (p_resource IN ('parties', 'customers', 'suppliers') AND p_action IN ('view', 'edit', 'export'))
+      OR (p_resource = 'reports' AND p_action IN ('view', 'export'))
+      OR (p_resource = 'documents' AND p_action IN ('view', 'create', 'export'))
+      OR (p_resource = 'audit' AND p_action IN ('view', 'create'))
+    WHEN 'sales_manager' THEN
+      (p_resource = 'sales' AND p_action IN ('view', 'create', 'edit', 'delete_draft', 'approve', 'post', 'export'))
+      OR (p_resource IN ('parties', 'customers') AND p_action IN ('view', 'create', 'edit', 'export'))
+      OR (p_resource = 'inventory' AND p_action = 'view')
+      OR (p_resource IN ('reports', 'documents') AND p_action IN ('view', 'export', 'create'))
+      OR (p_resource = 'audit' AND p_action = 'create')
+    WHEN 'sales_staff' THEN
+      (p_resource IN ('sales', 'parties', 'customers') AND p_action IN ('view', 'create'))
+      OR (p_resource = 'inventory' AND p_action = 'view')
+      OR (p_resource = 'audit' AND p_action = 'create')
+    WHEN 'purchase_manager' THEN
+      (p_resource = 'purchases' AND p_action IN ('view', 'create', 'edit', 'delete_draft', 'approve', 'post', 'export'))
+      OR (p_resource IN ('parties', 'suppliers') AND p_action IN ('view', 'create', 'edit', 'export'))
+      OR (p_resource IN ('inventory', 'expenses') AND p_action IN ('view', 'create', 'edit'))
+      OR (p_resource = 'reports' AND p_action IN ('view', 'export'))
+      OR (p_resource = 'documents' AND p_action IN ('view', 'create'))
+      OR (p_resource = 'audit' AND p_action = 'create')
+    WHEN 'inventory_manager' THEN
+      (p_resource = 'inventory' AND p_action IN ('view', 'create', 'edit', 'post', 'export'))
+      OR (p_resource IN ('purchases', 'sales', 'suppliers') AND p_action = 'view')
+      OR (p_resource = 'reports' AND p_action IN ('view', 'export'))
+      OR (p_resource = 'audit' AND p_action = 'create')
+    WHEN 'cashier' THEN
+      (p_resource IN ('sales', 'banking', 'expenses') AND p_action IN ('view', 'create'))
+      OR (p_resource IN ('parties', 'customers') AND p_action = 'view')
+      OR (p_resource = 'audit' AND p_action = 'create')
+    WHEN 'viewer' THEN
+      (p_resource IN ('sales', 'purchases', 'inventory', 'banking', 'accounting', 'parties', 'customers', 'suppliers', 'expenses', 'reports', 'documents') AND p_action = 'view')
+    ELSE FALSE
+  END;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.is_business_admin_or_owner(UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.has_business_permission(UUID, TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.is_business_admin_or_owner(UUID) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.has_business_permission(UUID, TEXT, TEXT) TO authenticated, service_role;
+
 -- 2. Trigger preventing self-promotion, owner impersonation, and admin-over-admin tampering
 CREATE OR REPLACE FUNCTION public.guard_business_member_mutation()
 RETURNS TRIGGER

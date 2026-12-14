@@ -1,10 +1,188 @@
 -- ============================================================================
 -- BAZAAR-GURU: ONE-CLICK CONSOLIDATED REPAIR & REMAINING MIGRATIONS SCRIPT
 -- Paste this ENTIRE file into Supabase Dashboard -> SQL Editor and click Run.
--- Safe & idempotent: adds missing Phase 4-7 tables, grants Supabase table
--- privileges (fixes "42501: permission denied for table profiles"), backfills
--- all existing auth.users with active owner workspaces, and reloads schema.
+-- Safe & idempotent: installs all RBAC SQL helper functions, missing Phase 4-7
+-- tables, grants Supabase table/sequence privileges (fixing 42501 permission
+-- denied), backfills all existing auth.users, and reloads PostgREST schema.
 -- ============================================================================
+-- Ensure lifecycle & actor columns exist before security-definer helpers reference them
+ALTER TABLE public.business_members
+  ADD COLUMN IF NOT EXISTS legacy_role_before_phase1 TEXT,
+  ADD COLUMN IF NOT EXISTS invited_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS revoked_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now());
+
+ALTER TABLE public.parties ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL;
+ALTER TABLE public.items ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL;
+ALTER TABLE public.invoices ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL;
+ALTER TABLE public.payment_vouchers ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL;
+ALTER TABLE public.expenses ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL;
+ALTER TABLE public.bank_accounts ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL;
+ALTER TABLE public.warehouses ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL;
+-- >>> BEGIN SECURITY DEFINER HELPERS (from 2026121402)
+-- 1. Non-recursive SECURITY DEFINER membership helpers
+CREATE OR REPLACE FUNCTION public.is_business_member(b_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = public, auth
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.business_members bm
+    WHERE bm.business_id = b_id
+      AND bm.user_id = auth.uid()
+      AND bm.is_active = TRUE
+      AND bm.revoked_at IS NULL
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION public.get_business_role(b_id UUID)
+RETURNS TEXT
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = public, auth
+AS $$
+  SELECT bm.role
+  FROM public.business_members bm
+  WHERE bm.business_id = b_id
+    AND bm.user_id = auth.uid()
+    AND bm.is_active = TRUE
+    AND bm.revoked_at IS NULL
+  LIMIT 1;
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_business_owner(b_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = public, auth
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.businesses b
+    WHERE b.id = b_id
+      AND b.owner_id = auth.uid()
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION public.has_business_role(b_id UUID, allowed_roles TEXT[])
+RETURNS BOOLEAN
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = public, auth
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.business_members bm
+    WHERE bm.business_id = b_id
+      AND bm.user_id = auth.uid()
+      AND bm.is_active = TRUE
+      AND bm.revoked_at IS NULL
+      AND bm.role = ANY(allowed_roles)
+  );
+$$;
+
+REVOKE ALL ON FUNCTION public.is_business_member(UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.get_business_role(UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.is_business_owner(UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.has_business_role(UUID, TEXT[]) FROM PUBLIC;
+
+GRANT EXECUTE ON FUNCTION public.is_business_member(UUID) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.get_business_role(UUID) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.is_business_owner(UUID) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.has_business_role(UUID, TEXT[]) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.is_business_admin_or_owner(b_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = public, auth
+AS $$
+  SELECT public.is_business_owner(b_id)
+      OR public.has_business_role(b_id, ARRAY['owner', 'admin']);
+$$;
+
+CREATE OR REPLACE FUNCTION public.has_business_permission(
+  b_id UUID,
+  p_action TEXT,
+  p_resource TEXT
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+STABLE
+SET search_path = public, auth
+AS $$
+DECLARE
+  v_role TEXT;
+BEGIN
+  IF public.is_business_owner(b_id) THEN
+    RETURN p_action IN ('view', 'create', 'edit', 'delete_draft', 'approve', 'post', 'cancel', 'export', 'manage_settings', 'manage_users');
+  END IF;
+
+  v_role := public.get_business_role(b_id);
+  IF v_role IS NULL THEN
+    RETURN FALSE;
+  END IF;
+
+  RETURN CASE v_role
+    WHEN 'owner' THEN p_action IN ('view', 'create', 'edit', 'delete_draft', 'approve', 'post', 'cancel', 'export', 'manage_settings', 'manage_users')
+    WHEN 'admin' THEN
+      (p_resource <> 'audit' AND p_action IN ('view', 'create', 'edit', 'delete_draft', 'approve', 'post', 'cancel', 'export', 'manage_settings', 'manage_users'))
+      OR (p_resource = 'audit' AND p_action IN ('view', 'create'))
+    WHEN 'accountant' THEN
+      (p_resource IN ('sales', 'purchases') AND p_action IN ('view', 'post', 'export'))
+      OR (p_resource = 'inventory' AND p_action IN ('view', 'export'))
+      OR (p_resource IN ('banking', 'accounting', 'expenses') AND p_action IN ('view', 'create', 'edit', 'post', 'export'))
+      OR (p_resource IN ('parties', 'customers', 'suppliers') AND p_action IN ('view', 'edit', 'export'))
+      OR (p_resource = 'reports' AND p_action IN ('view', 'export'))
+      OR (p_resource = 'documents' AND p_action IN ('view', 'create', 'export'))
+      OR (p_resource = 'audit' AND p_action IN ('view', 'create'))
+    WHEN 'sales_manager' THEN
+      (p_resource = 'sales' AND p_action IN ('view', 'create', 'edit', 'delete_draft', 'approve', 'post', 'export'))
+      OR (p_resource IN ('parties', 'customers') AND p_action IN ('view', 'create', 'edit', 'export'))
+      OR (p_resource = 'inventory' AND p_action = 'view')
+      OR (p_resource IN ('reports', 'documents') AND p_action IN ('view', 'export', 'create'))
+      OR (p_resource = 'audit' AND p_action = 'create')
+    WHEN 'sales_staff' THEN
+      (p_resource IN ('sales', 'parties', 'customers') AND p_action IN ('view', 'create'))
+      OR (p_resource = 'inventory' AND p_action = 'view')
+      OR (p_resource = 'audit' AND p_action = 'create')
+    WHEN 'purchase_manager' THEN
+      (p_resource = 'purchases' AND p_action IN ('view', 'create', 'edit', 'delete_draft', 'approve', 'post', 'export'))
+      OR (p_resource IN ('parties', 'suppliers') AND p_action IN ('view', 'create', 'edit', 'export'))
+      OR (p_resource IN ('inventory', 'expenses') AND p_action IN ('view', 'create', 'edit'))
+      OR (p_resource = 'reports' AND p_action IN ('view', 'export'))
+      OR (p_resource = 'documents' AND p_action IN ('view', 'create'))
+      OR (p_resource = 'audit' AND p_action = 'create')
+    WHEN 'inventory_manager' THEN
+      (p_resource = 'inventory' AND p_action IN ('view', 'create', 'edit', 'post', 'export'))
+      OR (p_resource IN ('purchases', 'sales', 'suppliers') AND p_action = 'view')
+      OR (p_resource = 'reports' AND p_action IN ('view', 'export'))
+      OR (p_resource = 'audit' AND p_action = 'create')
+    WHEN 'cashier' THEN
+      (p_resource IN ('sales', 'banking', 'expenses') AND p_action IN ('view', 'create'))
+      OR (p_resource IN ('parties', 'customers') AND p_action = 'view')
+      OR (p_resource = 'audit' AND p_action = 'create')
+    WHEN 'viewer' THEN
+      (p_resource IN ('sales', 'purchases', 'inventory', 'banking', 'accounting', 'parties', 'customers', 'suppliers', 'expenses', 'reports', 'documents') AND p_action = 'view')
+    ELSE FALSE
+  END;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.is_business_admin_or_owner(UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.has_business_permission(UUID, TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.is_business_admin_or_owner(UUID) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.has_business_permission(UUID, TEXT, TEXT) TO authenticated, service_role;
+-- <<< END SECURITY DEFINER HELPERS
 
 -- >>> BEGIN supabase\migrations\20261215025_phase4_concurrency_numbering_and_audit.sql
 -- ============================================================================
