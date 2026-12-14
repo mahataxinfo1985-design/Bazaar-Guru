@@ -7,7 +7,26 @@ import { createSacRouter } from './server/routes/sacRoutes';
 import { createEntityRouter } from './server/routes/entityRoutes';
 import { createBackupRouter } from './server/routes/backupRoutes';
 import { createWorkspaceRouter } from './server/routes/workspaceRoutes';
-import { TokenVerifier } from './server/auth/authMiddleware';
+import { createAuditRouter } from './server/routes/auditRoutes';
+import { createBusinessRouter, BusinessDirectoryStore } from './server/routes/businessRoutes';
+import { createBusinessTeamRouter, createPublicInvitationRouter } from './server/routes/teamRoutes';
+import { createCustomerRouter } from './server/routes/customerRoutes';
+import { CustomerHierarchyStore } from './server/services/customerHierarchyService';
+import {
+  AccountingHierarchyStore,
+  createAccountingHierarchyRouter,
+} from './server/routes/accountingHierarchyRoutes';
+import {
+  createExternalClientPortalRouter,
+  createStaffClientRouter,
+} from './server/routes/clientPortalRoutes';
+import { ClientPortalStore, PortalStorageAdapter } from './server/services/clientPortalService';
+import { createSequenceRouter } from './server/routes/sequenceRoutes';
+import { ConcurrencyStore } from './server/services/concurrencyService';
+import { TeamStore } from './server/services/teamService';
+import { EmailProvider } from './server/services/emailProvider';
+import { SmsProvider } from './server/services/phoneOtpService';
+import { TokenVerifier, MembershipResolver } from './server/auth/authMiddleware';
 import { HsnRepository } from './server/hsn/hsnRepository';
 
 // Load environmental parameters
@@ -16,6 +35,16 @@ dotenv.config();
 export function createApp(options?: {
   hsnRepo?: HsnRepository;
   tokenVerifier?: TokenVerifier;
+  membershipResolver?: MembershipResolver;
+  businessStore?: BusinessDirectoryStore;
+  teamStore?: TeamStore;
+  customerStore?: CustomerHierarchyStore;
+  accountingStore?: AccountingHierarchyStore;
+  portalStore?: ClientPortalStore;
+  portalStorage?: PortalStorageAdapter;
+  concurrencyStore?: ConcurrencyStore;
+  emailProvider?: EmailProvider;
+  smsProvider?: SmsProvider;
 }) {
   const app = express();
 
@@ -53,14 +82,35 @@ export function createApp(options?: {
   });
 
   // Authenticated Cloud Workspace Snapshot persistence (Supabase Storage backed)
-  app.use('/api/workspace', express.json({ limit: '50mb' }), createWorkspaceRouter({ tokenVerifier: options?.tokenVerifier }));
+  app.use('/api/workspace', express.json({ limit: '50mb' }), createWorkspaceRouter(options));
+
+  // Multi-Business Directory, Creation, Switching & Real Team Collaboration Routes
+  app.use('/api/businesses', createBusinessRouter(options));
+  app.use('/api/businesses', createBusinessTeamRouter(options));
+  app.use('/api/invitations', createPublicInvitationRouter(options));
+
+  // Append-only Business Audit Trail endpoints (server-enforced actor & RBAC)
+  app.use('/api/audit-events', createAuditRouter(options));
+
+  // Phase 4 Atomic Document Sequence Numbering & Concurrency Configuration
+  app.use('/api/sequences', createSequenceRouter(options));
+
+  // Customer Hierarchy, Groups, Branches, Multi-GST Registrations & Contacts
+  app.use('/api/customers', createCustomerRouter(options));
+
+  // Phase 6 Hierarchical Accounting, Branch Ledgers, Consolidated Receivables & Ageing
+  app.use('/api/accounting/hierarchy', createAccountingHierarchyRouter(options));
+
+  // Phase 7 Client Collaboration & Isolated External Client Portal
+  app.use('/api/staff/clients', createStaffClientRouter(options));
+  app.use('/api/portal', createExternalClientPortalRouter(options));
 
   // Authoritative HSN & SAC Master Validation & Search Routes
   app.use('/api/hsn', createHsnRouter({ repo: options?.hsnRepo, tokenVerifier: options?.tokenVerifier }));
   app.use('/api/sac', createSacRouter({ repo: options?.hsnRepo }));
 
   // Server-side HSN/SAC-enforced Entity Write Routes (Products, Services, Bulk Import, Invoices, Purchases, Quotations, Returns)
-  app.use('/api', createEntityRouter({ repo: options?.hsnRepo, tokenVerifier: options?.tokenVerifier }));
+  app.use('/api', createEntityRouter(options));
 
   return app;
 }

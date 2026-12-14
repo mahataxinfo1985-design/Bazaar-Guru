@@ -1,5 +1,7 @@
 import { supabase } from './supabase';
 import { BusinessProfile, Party, Item, Invoice, InvoiceItem } from '../types';
+import { BusinessRole } from '../types/workspace';
+import { normalizeBusinessRole } from '../services/auth/rbacService';
 
 // Let's declare Expense interfaces locally as well in case they aren't fully compiled yet
 export interface Expense {
@@ -17,7 +19,32 @@ export interface Expense {
   createdAt: string;
 }
 
-const businessIdCache = new Map<string, string>();
+export interface ActiveBusinessContext {
+  businessId: string;
+  role: BusinessRole;
+}
+
+export type BusinessResolutionErrorCode =
+  | 'UNAUTHENTICATED'
+  | 'INVALID_ACTIVE_BUSINESS'
+  | 'NO_ACTIVE_MEMBERSHIP'
+  | 'MEMBERSHIP_REVOKED'
+  | 'MULTIPLE_MEMBERSHIPS_UNSELECTED'
+  | 'SCHEMA_NOT_READY'
+  | 'DATABASE_ERROR'
+  | 'BUSINESS_CREATION_FAILED';
+
+export class BusinessResolutionError extends Error {
+  public readonly code: BusinessResolutionErrorCode;
+
+  constructor(code: BusinessResolutionErrorCode, message: string) {
+    super(message);
+    this.name = 'BusinessResolutionError';
+    this.code = code;
+  }
+}
+
+const businessContextCache = new Map<string, ActiveBusinessContext>();
 const MISSING_TABLE_CODES = new Set(['42P01', 'PGRST205']);
 
 export function isMissingTableError(error: any): boolean {
@@ -29,11 +56,25 @@ export function isMissingTableError(error: any): boolean {
   );
 }
 
+export function getCachedBusinessId(userId?: string): string | undefined {
+  if (!userId) return undefined;
+  return businessContextCache.get(userId)?.businessId;
+}
+
+export function getCachedBusinessRole(userId?: string): BusinessRole | undefined {
+  if (!userId) return undefined;
+  return businessContextCache.get(userId)?.role;
+}
+
 async function getBearerHeaders(): Promise<Record<string, string>> {
   const { data: { session } } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (session?.access_token) {
     headers['Authorization'] = `Bearer ${session.access_token}`;
+    const cachedBizId = getCachedBusinessId(session.user?.id);
+    if (cachedBizId) {
+      headers['x-business-id'] = cachedBizId;
+    }
   }
   return headers;
 }
@@ -83,8 +124,8 @@ export async function deleteCloudWorkspaceSnapshot(): Promise<void> {
 }
 
 export function clearBusinessIdCache(userId?: string): void {
-  if (userId) businessIdCache.delete(userId);
-  else businessIdCache.clear();
+  if (userId) businessContextCache.delete(userId);
+  else businessContextCache.clear();
 }
 
 export function toCloudScopedId(rawId: string | undefined | null, businessId: string): string {
@@ -96,103 +137,206 @@ export function toCloudScopedId(rawId: string | undefined | null, businessId: st
 }
 
 /**
- * Resolves the authoritative `businesses.id` UUID for a signed-in user,
- * ensuring the `businesses` & `business_members` rows exist so all FK/RLS policies succeed.
+ * Resolves and verifies the active `businesses.id` UUID + canonical role for a signed-in user.
+ * SECURITY INVARIANTS (Phase 1C):
+ * - NEVER falls back to `userId` as `businessId`.
+ * - NEVER creates a business automatically when lookup or schema checks fail.
+ * - Rejects unverified or revoked `profiles.active_business_id` explicitly.
+ */
+export async function resolveActiveBusinessContext(
+  userId: string,
+  client: any = supabase
+): Promise<ActiveBusinessContext> {
+  if (!userId || typeof userId !== 'string' || !userId.trim()) {
+    throw new BusinessResolutionError('UNAUTHENTICATED', 'Authenticated user ID is required to resolve business context.');
+  }
+
+  const cached = businessContextCache.get(userId);
+  if (cached) return cached;
+
+  const { data: prof, error: profErr } = await client
+    .from('profiles')
+    .select('active_business_id')
+    .eq('id', userId)
+    .maybeSingle();
+
+  if (profErr) {
+    if (isMissingTableError(profErr)) {
+      throw new BusinessResolutionError(
+        'SCHEMA_NOT_READY',
+        'Required relational database schema is not deployed on the cloud project.'
+      );
+    }
+    throw new BusinessResolutionError('DATABASE_ERROR', profErr.message || 'Failed to read user profile.');
+  }
+
+  // Case 1: Profile specifies an active_business_id -> must strictly verify active membership
+  if (prof?.active_business_id) {
+    const requestedBizId = String(prof.active_business_id).trim();
+    const { data: member, error: memErr } = await client
+      .from('business_members')
+      .select('business_id, role, is_active, revoked_at')
+      .eq('business_id', requestedBizId)
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (memErr) {
+      if (isMissingTableError(memErr)) {
+        throw new BusinessResolutionError(
+          'SCHEMA_NOT_READY',
+          'Business membership table is not available in the cloud schema.'
+        );
+      }
+      throw new BusinessResolutionError('DATABASE_ERROR', memErr.message || 'Failed to verify business membership.');
+    }
+
+    if (!member) {
+      throw new BusinessResolutionError(
+        'INVALID_ACTIVE_BUSINESS',
+        'Selected active business is invalid or you do not have membership access.'
+      );
+    }
+
+    if (!member.is_active || member.revoked_at) {
+      throw new BusinessResolutionError(
+        'MEMBERSHIP_REVOKED',
+        'Your access to the selected business workspace has been deactivated or revoked.'
+      );
+    }
+
+    const role = normalizeBusinessRole(member.role);
+    if (!role) {
+      throw new BusinessResolutionError(
+        'INVALID_ACTIVE_BUSINESS',
+        `Unrecognized membership role "${member.role}" on this business.`
+      );
+    }
+
+    const ctx: ActiveBusinessContext = { businessId: String(member.business_id), role };
+    businessContextCache.set(userId, ctx);
+    return ctx;
+  }
+
+  // Case 2: active_business_id is null -> permit deterministic resolution ONLY when exactly 1 active membership exists
+  const { data: memberships, error: listErr } = await client
+    .from('business_members')
+    .select('business_id, role, is_active, revoked_at')
+    .eq('user_id', userId)
+    .eq('is_active', true)
+    .limit(2);
+
+  if (listErr) {
+    if (isMissingTableError(listErr)) {
+      throw new BusinessResolutionError(
+        'SCHEMA_NOT_READY',
+        'Business membership table is not available in the cloud schema.'
+      );
+    }
+    throw new BusinessResolutionError('DATABASE_ERROR', listErr.message || 'Failed to inspect business memberships.');
+  }
+
+  const activeRows = (memberships || []).filter((m: any) => m.is_active && !m.revoked_at);
+  if (activeRows.length === 0) {
+    throw new BusinessResolutionError(
+      'NO_ACTIVE_MEMBERSHIP',
+      'No active business workspace membership is associated with this account.'
+    );
+  }
+  if (activeRows.length > 1) {
+    throw new BusinessResolutionError(
+      'MULTIPLE_MEMBERSHIPS_UNSELECTED',
+      'Multiple active business memberships exist; please choose an active business explicitly.'
+    );
+  }
+
+  const single = activeRows[0];
+  const role = normalizeBusinessRole(single.role);
+  if (!role) {
+    throw new BusinessResolutionError(
+      'INVALID_ACTIVE_BUSINESS',
+      `Unrecognized membership role "${single.role}".`
+    );
+  }
+
+  const ctx: ActiveBusinessContext = { businessId: String(single.business_id), role };
+  businessContextCache.set(userId, ctx);
+  return ctx;
+}
+
+/**
+ * Resolves the authoritative `businesses.id` UUID for an authenticated user.
+ * Throws explicit BusinessResolutionError rather than falling back to userId or auto-creating records.
  */
 export async function resolveActiveBusinessId(
   userId: string,
-  fallbackBusinessName?: string
+  _fallbackBusinessName?: string,
+  client: any = supabase
 ): Promise<string> {
-  if (!userId) return userId;
-  const cached = businessIdCache.get(userId);
-  if (cached) return cached;
+  const ctx = await resolveActiveBusinessContext(userId, client);
+  return ctx.businessId;
+}
 
-  try {
-    const { data: prof, error: profErr } = await supabase
-      .from('profiles')
-      .select('active_business_id')
-      .eq('id', userId)
-      .maybeSingle();
-
-    if (!profErr && prof?.active_business_id) {
-      businessIdCache.set(userId, prof.active_business_id);
-      return prof.active_business_id;
-    }
-
-    const { data: member, error: memErr } = await supabase
-      .from('business_members')
-      .select('business_id')
-      .eq('user_id', userId)
-      .eq('is_active', true)
-      .limit(1)
-      .maybeSingle();
-
-    if (!memErr && member?.business_id) {
-      businessIdCache.set(userId, member.business_id);
-      await supabase
-        .from('profiles')
-        .upsert({ id: userId, active_business_id: member.business_id, updated_at: new Date().toISOString() })
-        .then(() => {}, () => {});
-      return member.business_id;
-    }
-
-    const { data: ownedBiz, error: bizErr } = await supabase
-      .from('businesses')
-      .select('id')
-      .eq('owner_id', userId)
-      .limit(1)
-      .maybeSingle();
-
-    if (bizErr && MISSING_TABLE_CODES.has(bizErr.code || '')) {
-      return userId;
-    }
-
-    if (ownedBiz?.id) {
-      await supabase
-        .from('business_members')
-        .upsert(
-          { business_id: ownedBiz.id, user_id: userId, role: 'owner', is_active: true },
-          { onConflict: 'business_id,user_id' }
-        )
-        .then(() => {}, () => {});
-      await supabase
-        .from('profiles')
-        .upsert({ id: userId, active_business_id: ownedBiz.id, updated_at: new Date().toISOString() })
-        .then(() => {}, () => {});
-      businessIdCache.set(userId, ownedBiz.id);
-      return ownedBiz.id;
-    }
-
-    // Create initial business row for user if missing
-    const { data: createdBiz, error: createErr } = await supabase
-      .from('businesses')
-      .insert({
-        owner_id: userId,
-        name: fallbackBusinessName || 'My Business',
-      })
-      .select('id')
-      .single();
-
-    if (!createErr && createdBiz?.id) {
-      await supabase
-        .from('business_members')
-        .upsert(
-          { business_id: createdBiz.id, user_id: userId, role: 'owner', is_active: true },
-          { onConflict: 'business_id,user_id' }
-        )
-        .then(() => {}, () => {});
-      await supabase
-        .from('profiles')
-        .upsert({ id: userId, active_business_id: createdBiz.id, updated_at: new Date().toISOString() })
-        .then(() => {}, () => {});
-      businessIdCache.set(userId, createdBiz.id);
-      return createdBiz.id;
-    }
-  } catch {
-    // fallback safely
+/**
+ * Intentional, user-initiated business workspace creation (calls validated RPC `create_business_with_owner`).
+ * NEVER invoked automatically after schema or membership errors.
+ */
+export async function createIntentionalBusiness(
+  businessName: string,
+  client: any = supabase
+): Promise<ActiveBusinessContext> {
+  const cleanName = businessName.trim();
+  if (!cleanName) {
+    throw new BusinessResolutionError('BUSINESS_CREATION_FAILED', 'Business name is required.');
   }
+  const { data, error } = await client.rpc('create_business_with_owner', { p_name: cleanName });
+  if (error || !data) {
+    throw new BusinessResolutionError(
+      'BUSINESS_CREATION_FAILED',
+      error?.message || 'Failed to create business workspace.'
+    );
+  }
+  const ctx: ActiveBusinessContext = { businessId: String(data), role: 'owner' };
+  const { data: userRes } = await client.auth.getUser().catch(() => ({ data: { user: null } }));
+  if (userRes?.user?.id) {
+    businessContextCache.set(userRes.user.id, ctx);
+  }
+  return ctx;
+}
 
-  return userId;
+/**
+ * Loads authorized members of a business directly from Postgres `business_members`.
+ */
+export async function fetchBusinessMembers(businessId: string): Promise<Array<{
+  id: string;
+  businessId: string;
+  userId: string;
+  role: BusinessRole;
+  isActive: boolean;
+  createdAt: string;
+}>> {
+  if (!businessId) return [];
+  const { data, error } = await supabase
+    .from('business_members')
+    .select('id, business_id, user_id, role, is_active, revoked_at, created_at')
+    .eq('business_id', businessId)
+    .order('created_at', { ascending: true });
+
+  if (error) {
+    if (isMissingTableError(error)) return [];
+    throw error;
+  }
+  return (data || [])
+    .map((m: any) => {
+      const normalized = normalizeBusinessRole(m.role) || 'viewer';
+      return {
+        id: String(m.id),
+        businessId: String(m.business_id),
+        userId: String(m.user_id),
+        role: normalized,
+        isActive: Boolean(m.is_active) && !m.revoked_at,
+        createdAt: m.created_at,
+      };
+    });
 }
 
 // MAPPING HELPERS
@@ -496,83 +640,47 @@ function mapExpenseFromDb(db: any): Expense {
 
 // CRUD OPERATORS
 
-// Business Profile
+// Business Profile (Strictly resolved via authorized active membership — no userId fallback)
 export async function fetchProfile(userId: string): Promise<BusinessProfile | null> {
   const bizId = await resolveActiveBusinessId(userId);
-  if (bizId && bizId !== userId) {
-    const { data: biz, error: bizErr } = await supabase
-      .from('businesses')
-      .select('*')
-      .eq('id', bizId)
-      .maybeSingle();
-    if (!bizErr && biz) {
-      return mapProfileFromDb(biz);
-    }
-  }
-
-  const { data: ownedBiz, error: ownedErr } = await supabase
+  const { data: biz, error: bizErr } = await supabase
     .from('businesses')
     .select('*')
-    .eq('owner_id', userId)
-    .limit(1)
-    .maybeSingle();
-  if (!ownedErr && ownedBiz) {
-    return mapProfileFromDb(ownedBiz);
-  }
-
-  const { data, error } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('id', userId)
+    .eq('id', bizId)
     .maybeSingle();
 
-  if (error) {
-    if (isMissingTableError(error)) return null;
-    return null;
+  if (bizErr) {
+    if (isMissingTableError(bizErr)) return null;
+    throw bizErr;
   }
-  if (!data) return null;
-  return mapProfileFromDb(data);
+  if (!biz) return null;
+  return mapProfileFromDb(biz);
 }
 
 export async function upsertProfile(profile: BusinessProfile, userId: string): Promise<void> {
-  const bizId = await resolveActiveBusinessId(userId, profile.name);
-  if (bizId && bizId !== userId) {
-    const dbBiz = mapProfileToBusinessDb(profile, userId, bizId);
-    const { error: bizErr } = await supabase
-      .from('businesses')
-      .upsert(dbBiz, { onConflict: 'id' });
-    if (bizErr) {
-      if (isMissingTableError(bizErr)) return;
-      throw bizErr;
-    }
-
-    await supabase
-      .from('profiles')
-      .upsert(
-        {
-          id: userId,
-          name: profile.name || 'Business Owner',
-          email: profile.email || null,
-          phone: profile.phone || null,
-          active_business_id: bizId,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'id' }
-      )
-      .then(() => {}, () => {});
-    return;
+  const bizId = await resolveActiveBusinessId(userId);
+  const { data: existingBiz, error: fetchErr } = await supabase
+    .from('businesses')
+    .select('owner_id')
+    .eq('id', bizId)
+    .maybeSingle();
+  if (fetchErr) {
+    if (isMissingTableError(fetchErr)) return;
+    throw fetchErr;
   }
 
-  const { error } = await supabase
-    .from('profiles')
-    .upsert({
-      id: userId,
-      name: profile.name || 'Business Owner',
-      email: profile.email || null,
-      phone: profile.phone || null,
-      updated_at: new Date().toISOString(),
-    });
-  if (error && !isMissingTableError(error)) throw error;
+  // Never overwrite owner_id from a member profile update!
+  const dbBiz = mapProfileToBusinessDb(profile, existingBiz?.owner_id || userId, bizId);
+  const { owner_id: _omitOwnerOnUpdate, ...updatableBizFields } = dbBiz;
+
+  const { error: bizErr } = await supabase
+    .from('businesses')
+    .update(updatableBizFields)
+    .eq('id', bizId);
+  if (bizErr) {
+    if (isMissingTableError(bizErr)) return;
+    throw bizErr;
+  }
 }
 
 // Parties
@@ -1196,13 +1304,13 @@ export async function bulkRestoreToCloud(
   if (isMissingTableError(schemaProbeErr)) {
     return {
       success: snapshotRes.success,
-      businessId: userId,
+      businessId: '',
       syncedCounts,
-      errors,
+      errors: [...errors, 'Relational schema not yet deployed to Supabase; saved via storage snapshot only.'],
     };
   }
 
-  const bizId = await resolveActiveBusinessId(userId, data?.profile?.name);
+  const bizId = await resolveActiveBusinessId(userId);
 
   async function chunkedUpsert(
     table: string,

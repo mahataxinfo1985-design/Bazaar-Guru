@@ -27,6 +27,7 @@ import { BusinessBackupV3 } from '../../../src/types/sync';
 import { BankAccount, CashAccount, ChequeRecord } from '../../../src/types/banking';
 import { StockMovement, Warehouse } from '../../../src/types/inventory';
 import { Account, JournalEntry, PaymentVoucher } from '../../../src/types/accounting';
+import { CustomerGroup, CustomerGroupMember } from '../../../src/types/hierarchy';
 
 const MAPPED_TABLES = new Set([
   'kb_firms',
@@ -360,9 +361,29 @@ export class VyaparV111Adapter {
       if (tt === 2 || tt === 4 || tt === 7 || tt === 24 || tt === 29) supplierPartyIds.add(nid);
     }
 
-    // 4. Parties (kb_names)
+    // 4. Parties (kb_names) & Party Groups (kb_party_groups -> independent segments, NOT parent hierarchy)
+    const rawPartyGroups = queryAll(db, 'kb_party_groups');
+    const customerGroups: CustomerGroup[] = [];
+    const groupDestIdByVyaparId = new Map<number, string>();
+    for (const pg of rawPartyGroups) {
+      const gid = Number(pg.party_group_id || pg.group_id || pg.id);
+      const groupName = String(pg.party_group_name || pg.group_name || pg.name || '').trim();
+      if (!gid || !groupName) continue;
+      const destGroupId = `vyb_grp_${gid}`;
+      groupDestIdByVyaparId.set(gid, destGroupId);
+      addMapping('kb_party_groups', gid, 'customer_groups', destGroupId);
+      customerGroups.push({
+        id: destGroupId,
+        businessId: bizDestId,
+        name: groupName,
+        description: 'Imported from Vyapar kb_party_groups (customer segment only; hierarchy not inferred)',
+        status: 'active',
+      });
+    }
+
     const rawNames = queryAll(db, 'kb_names');
     const parties: Party[] = [];
+    const customerGroupMembers: CustomerGroupMember[] = [];
     const partyIdLookup = new Map<number, string>();
     const expenseCategoryById = new Map<number, string>();
 
@@ -385,6 +406,17 @@ export class VyaparV111Adapter {
       const isSupplierOnly = supplierPartyIds.has(nid) && !customerPartyIds.has(nid);
       const partyType: 'customer' | 'supplier' =
         isSupplierOnly || Number(n.name_customer_type) === 2 ? 'supplier' : 'customer';
+
+      const vyaparGroupId = Number(n.name_group_id || 0);
+      const mappedGroupId = vyaparGroupId ? groupDestIdByVyaparId.get(vyaparGroupId) : undefined;
+      if (mappedGroupId) {
+        customerGroupMembers.push({
+          id: `vyb_cgm_${nid}_${vyaparGroupId}`,
+          businessId: bizDestId,
+          groupId: mappedGroupId,
+          partyId: destId,
+        });
+      }
 
       parties.push({
         id: destId,
@@ -853,6 +885,8 @@ export class VyaparV111Adapter {
       productBatches: [],
       stockTransfers: [],
       stockAdjustments: [],
+      customerGroups,
+      customerGroupMembers,
       attachmentsManifest: [],
     };
 

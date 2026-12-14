@@ -1,5 +1,7 @@
 import { BusinessNumberingConfig, DocumentSequenceRule } from '../../types/workspace';
 import { idbGetAll, idbPut } from '../storage/idb';
+import { supabase } from '../../lib/supabase';
+import { getCachedBusinessId } from '../../lib/db';
 
 export const DEFAULT_NUMBERING_CONFIG: BusinessNumberingConfig = {
   id: 'default_numbering_config',
@@ -64,11 +66,42 @@ export async function saveNumberingConfig(config: BusinessNumberingConfig): Prom
 
 /**
  * Generates and increments the next document number atomically.
+ * Uses server-side row-locked `/api/sequences/next` whenever an authenticated cloud session exists,
+ * falling back to IndexedDB sequence counter strictly for offline/unauthenticated test environments.
  */
 export async function generateNextDocumentNumber(
   docType: DocumentSequenceRule['docType'],
   date: Date = new Date()
 ): Promise<string> {
+  if (typeof window !== 'undefined') {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const bizId = getCachedBusinessId(session?.user?.id);
+      if (session?.access_token && bizId) {
+        const res = await fetch('/api/sequences/next', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${session.access_token}`,
+            'x-business-id': bizId,
+          },
+          body: JSON.stringify({
+            docType,
+            date: date.toISOString().slice(0, 10),
+          }),
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json?.formattedNumber) {
+            return String(json.formattedNumber);
+          }
+        }
+      }
+    } catch {
+      // Safe fallback to local IDB counter below when backend sequence endpoint is offline
+    }
+  }
+
   const config = await getNumberingConfig();
   let rule = config.sequences[docType];
 

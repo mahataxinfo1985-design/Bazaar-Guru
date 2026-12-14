@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Plus, Trash2, ArrowLeft, Save } from 'lucide-react';
 import { Invoice, InvoiceItem, Party, Item, BusinessProfile, PaymentMode, InvoiceStatus } from '../../types';
 import { calculateInvoiceTotals } from '../../utils/gstEngine';
 import { safeSub } from '../../utils/decimal';
 import HsnSelector from '../../components/shared/HsnSelector';
 import { validateDocumentViaBackend } from '../../services/hsn/hsnClientService';
+import { generateNextDocumentNumber } from '../../services/settings/numberingService';
 
 interface CreatePurchaseBillViewProps {
   businessProfile: BusinessProfile;
@@ -26,6 +27,18 @@ export default function CreatePurchaseBillView({
   onOpenItemModal,
 }: CreatePurchaseBillViewProps) {
   const [billNumber, setBillNumber] = useState(`PUR-${Date.now().toString().slice(-6)}`);
+
+  useEffect(() => {
+    let cancelled = false;
+    generateNextDocumentNumber('PB', new Date())
+      .then((num) => {
+        if (!cancelled && num) setBillNumber(num);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [supplierBillRef, setSupplierBillRef] = useState('');
   const [billDate, setBillDate] = useState(new Date().toISOString().split('T')[0]);
   const [dueDate, setDueDate] = useState(new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0]);

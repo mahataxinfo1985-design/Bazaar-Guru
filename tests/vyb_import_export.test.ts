@@ -56,9 +56,19 @@ describe('Phase 7: Vyapar (.vyb) Import, Export, Integrity & Security Suite', ()
     const app = createApp({
       hsnRepo,
       tokenVerifier: async (token: string) => {
-        if (token === 'token_tenant_a') return { id: 'tenant_a_uuid', email: 'a@example.com' };
-        if (token === 'token_tenant_b') return { id: 'tenant_b_uuid', email: 'b@example.com' };
+        if (token === 'token_tenant_a') return { id: 'user_a_uuid', email: 'a@example.com' };
+        if (token === 'token_tenant_b') return { id: 'user_b_uuid', email: 'b@example.com' };
         return null;
+      },
+      membershipResolver: async (userId: string, requestedBizId?: string | null) => {
+        const target = requestedBizId || (userId === 'user_a_uuid' ? 'tenant_a_uuid' : 'tenant_b_uuid');
+        if (userId === 'user_a_uuid' && target === 'tenant_a_uuid') {
+          return { found: true, businessId: 'tenant_a_uuid', role: 'owner', isActive: true };
+        }
+        if (userId === 'user_b_uuid' && target === 'tenant_b_uuid') {
+          return { found: true, businessId: 'tenant_b_uuid', role: 'owner', isActive: true };
+        }
+        return { found: false, reason: 'NOT_FOUND' };
       },
     });
     server = await new Promise<http.Server>((resolve) => {

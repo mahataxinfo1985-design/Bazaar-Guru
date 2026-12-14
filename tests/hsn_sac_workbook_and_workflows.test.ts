@@ -41,6 +41,12 @@ describe('HSN_SAC.xlsx Workbook Importer, Validation Engine & Security Suite', (
         if (token === 'ordinary_user_jwt') return { id: 'user_1', email: 'user@biz.in' };
         return null;
       },
+      membershipResolver: async (userId, requestedBizId) => {
+        if (userId === 'user_1' && (!requestedBizId || requestedBizId === 'biz_test_1')) {
+          return { found: true, businessId: 'biz_test_1', role: 'admin', isActive: true };
+        }
+        return { found: false, reason: 'NOT_FOUND' };
+      },
     });
     server = await new Promise<http.Server>((resolve) => {
       const s = app.listen(0, '127.0.0.1', () => resolve(s));

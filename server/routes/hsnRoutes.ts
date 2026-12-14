@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { HsnRepository, getHsnRepository } from '../hsn/hsnRepository';
 import { loadHsnDatasetIntoRepository } from '../hsn/hsnDatasetLoader';
-import { createAuthMiddleware, AuthenticatedRequest, TokenVerifier } from '../auth/authMiddleware';
+import { requireAuthentication, AuthenticatedRequest, TokenVerifier } from '../auth/authMiddleware';
 
 function parsePaginationParams(req: any): { q?: string; limit: number; offset: number; error?: string } {
   const rawQ = req.query.q;
@@ -32,7 +32,7 @@ export function createHsnRouter(options?: {
 }) {
   const router = Router();
   const repo = options?.repo || getHsnRepository();
-  const requireAuth = createAuthMiddleware(options?.tokenVerifier);
+  const requireAuth = requireAuthentication(options?.tokenVerifier);
 
   const isMasterAdmin = (req: AuthenticatedRequest): boolean => {
     if (options?.adminChecker) return options.adminChecker(req);

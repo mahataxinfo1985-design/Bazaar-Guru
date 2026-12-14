@@ -1,8 +1,19 @@
 import { Router } from 'express';
 import { HsnRepository, getHsnRepository, HsnValidationResult } from '../hsn/hsnRepository';
-import { createAuthMiddleware, AuthenticatedRequest, TokenVerifier } from '../auth/authMiddleware';
+import {
+  createAuthMiddleware,
+  requirePermission,
+  AuthenticatedRequest,
+  TokenVerifier,
+  MembershipResolver,
+} from '../auth/authMiddleware';
 import { bulkImportProductsFromCSV } from '../../src/services/catalog/productCatalogService';
 import { getSupabaseAdmin } from '../lib/supabaseAdmin';
+import {
+  ConcurrencyError,
+  ConcurrencyService,
+  ConcurrencyStore,
+} from '../services/concurrencyService';
 
 /**
  * Server-side write validation & persistence endpoints.
@@ -11,10 +22,15 @@ import { getSupabaseAdmin } from '../lib/supabaseAdmin';
 export function createEntityRouter(options?: {
   repo?: HsnRepository;
   tokenVerifier?: TokenVerifier;
+  membershipResolver?: MembershipResolver;
+  concurrencyStore?: ConcurrencyStore;
 }) {
   const router = Router();
   const hsnRepo = options?.repo || getHsnRepository();
-  const requireAuth = createAuthMiddleware(options?.tokenVerifier);
+  const requireAuth = createAuthMiddleware(options?.tokenVerifier, options?.membershipResolver);
+  const concurrencyService = options?.concurrencyStore
+    ? new ConcurrencyService(options.concurrencyStore)
+    : null;
 
   const validateLineOrItemClassification = (payload: {
     itemType?: string | null;
@@ -92,7 +108,11 @@ export function createEntityRouter(options?: {
   };
 
   // POST /api/products (Create Product or Service)
-  router.post('/products', requireAuth, async (req: AuthenticatedRequest, res) => {
+  router.post(
+    '/products',
+    requireAuth,
+    requirePermission('create', 'inventory'),
+    async (req: AuthenticatedRequest, res) => {
     const check = validateProductPayload(req.body);
     if (!check.valid) {
       return res.status(400).json({
@@ -147,7 +167,11 @@ export function createEntityRouter(options?: {
   });
 
   // PUT /api/products/:id (Edit Product or Service)
-  router.put('/products/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
+  router.put(
+    '/products/:id',
+    requireAuth,
+    requirePermission('edit', 'inventory'),
+    async (req: AuthenticatedRequest, res) => {
     const check = validateProductPayload(req.body);
     if (!check.valid) {
       return res.status(400).json({
@@ -176,7 +200,11 @@ export function createEntityRouter(options?: {
   });
 
   // POST /api/products/bulk-import (Bulk CSV/JSON/Excel Product Import with per-row HSN/SAC master validation)
-  router.post('/products/bulk-import', requireAuth, async (req: AuthenticatedRequest, res) => {
+  router.post(
+    '/products/bulk-import',
+    requireAuth,
+    requirePermission('create', 'inventory'),
+    async (req: AuthenticatedRequest, res) => {
     const { csvContent, rows, existingItems } = req.body || {};
 
     let candidates: Array<{ rowNum: number; item: any }> = [];
@@ -251,81 +279,155 @@ export function createEntityRouter(options?: {
       return res.status(400).json({ error: 'Party selection is required.' });
     }
 
-    // Historical snapshots (e.g., read-only legacy restore / immutable amendment view) preserve original snapshot codes
-    const isHistoricalSnapshot = Boolean(docPayload.isHistoricalSnapshot);
-    const itemErrors: Array<{ index: number; name: string; code: string; error: string }> = [];
-    const validatedItems = docPayload.items.map((line: any, idx: number) => {
-      if (isHistoricalSnapshot) {
-        return line;
+    // Phase 4 Optimistic Concurrency Check (if caller passes both expectedVersion and currentVersion)
+    try {
+      if (
+        docPayload.expectedVersion !== undefined &&
+        docPayload.currentVersion !== undefined &&
+        Number(docPayload.expectedVersion) !== Number(docPayload.currentVersion)
+      ) {
+        throw new ConcurrencyError(
+          `Document modified concurrently (expected v${docPayload.expectedVersion}, current v${docPayload.currentVersion}).`,
+          'CONFLICT_STALE_VERSION',
+          409
+        );
       }
-
-      const explicitType =
-        line.itemType === 'service' || (line.sacCode && !line.hsnCode) ? 'service' : 'goods';
-      // Support line-item classification via either goods+hsnCode or service+sacCode (or backward-compatible line.hsnCode matching either when itemType omitted)
-      const check =
-        !line.itemType && !line.sacCode && line.hsnCode
-          ? hsnRepo.validateCode(line.hsnCode, docPayload.date)
-          : validateLineOrItemClassification({
-              itemType: explicitType,
-              hsnCode: line.hsnCode,
-              sacCode: line.sacCode,
-              asOfDate: docPayload.date,
-            });
-
-      if (!check.valid) {
-        itemErrors.push({
-          index: idx,
-          name: line.name || `Item #${idx + 1}`,
-          code: String(line.sacCode || line.hsnCode || ''),
-          error: check.error || 'Invalid HSN/SAC code.',
-        });
+    } catch (err: any) {
+      if (err instanceof ConcurrencyError) {
+        return res.status(err.statusCode).json({ error: err.message, code: err.code });
       }
-      return {
-        ...line,
-        itemType: check.valid && check.codeType === 'SAC' ? 'service' : explicitType,
-        hsnCode: check.valid && check.codeType === 'HSN' ? check.code : line.hsnCode || '',
-        sacCode: check.valid && check.codeType === 'SAC' ? check.code : line.sacCode || '',
-        classificationDescription: check.valid ? check.description ?? line.classificationDescription ?? null : line.classificationDescription ?? null,
-      };
-    });
-
-    if (itemErrors.length > 0) {
-      return res.status(400).json({
-        error: `HSN/SAC validation failed on ${itemErrors.length} line item(s): ${itemErrors[0].error}`,
-        code: 'INVALID_HSN_CODE',
-        itemErrors,
-      });
     }
 
-    return res.status(201).json({
-      success: true,
-      kind,
-      businessId: req.businessId,
-      invoice: {
-        ...docPayload,
-        items: validatedItems,
-        businessId: req.businessId,
-      },
-    });
+    const executeValidation = async (): Promise<{ status: number; body: Record<string, any> }> => {
+      // Historical snapshots (e.g., read-only legacy restore / immutable amendment view) preserve original snapshot codes
+      const isHistoricalSnapshot = Boolean(docPayload.isHistoricalSnapshot);
+      const itemErrors: Array<{ index: number; name: string; code: string; error: string }> = [];
+      const validatedItems = docPayload.items.map((line: any, idx: number) => {
+        if (isHistoricalSnapshot) {
+          return line;
+        }
+
+        const explicitType =
+          line.itemType === 'service' || (line.sacCode && !line.hsnCode) ? 'service' : 'goods';
+        const check =
+          !line.itemType && !line.sacCode && line.hsnCode
+            ? hsnRepo.validateCode(line.hsnCode, docPayload.date)
+            : validateLineOrItemClassification({
+                itemType: explicitType,
+                hsnCode: line.hsnCode,
+                sacCode: line.sacCode,
+                asOfDate: docPayload.date,
+              });
+
+        if (!check.valid) {
+          itemErrors.push({
+            index: idx,
+            name: line.name || `Item #${idx + 1}`,
+            code: String(line.sacCode || line.hsnCode || ''),
+            error: check.error || 'Invalid HSN/SAC code.',
+          });
+        }
+        return {
+          ...line,
+          itemType: check.valid && check.codeType === 'SAC' ? 'service' : explicitType,
+          hsnCode: check.valid && check.codeType === 'HSN' ? check.code : line.hsnCode || '',
+          sacCode: check.valid && check.codeType === 'SAC' ? check.code : line.sacCode || '',
+          classificationDescription: check.valid
+            ? check.description ?? line.classificationDescription ?? null
+            : line.classificationDescription ?? null,
+        };
+      });
+
+      if (itemErrors.length > 0) {
+        return {
+          status: 400,
+          body: {
+            error: `HSN/SAC validation failed on ${itemErrors.length} line item(s): ${itemErrors[0].error}`,
+            code: 'INVALID_HSN_CODE',
+            itemErrors,
+          },
+        };
+      }
+
+      return {
+        status: 201,
+        body: {
+          success: true,
+          kind,
+          businessId: req.businessId,
+          invoice: {
+            ...docPayload,
+            items: validatedItems,
+            businessId: req.businessId,
+            version: Number(docPayload.currentVersion || docPayload.version || 0) + 1,
+          },
+        },
+      };
+    };
+
+    const idempotencyKey =
+      typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'] : undefined;
+
+    if (concurrencyService && idempotencyKey) {
+      try {
+        const outcome = await concurrencyService.runIdempotent({
+          businessId: req.businessId!,
+          userId: req.userId!,
+          idempotencyKey,
+          operation: `entity:${kind}`,
+          execute: executeValidation,
+        });
+        return res.status(outcome.status).json({
+          ...outcome.body,
+          ...(outcome.replayed ? { idempotentReplay: true } : {}),
+        });
+      } catch (err: any) {
+        if (err instanceof ConcurrencyError) {
+          return res.status(err.statusCode).json({ error: err.message, code: err.code });
+        }
+        return res.status(500).json({ error: err?.message || 'Idempotency check failed.' });
+      }
+    }
+
+    const resData = await executeValidation();
+    return res.status(resData.status).json(resData.body);
   };
 
-  router.post('/invoices', requireAuth, (req: AuthenticatedRequest, res) =>
-    handleDocumentWrite(req, res, 'sales')
+  router.post(
+    '/invoices',
+    requireAuth,
+    requirePermission('create', 'sales'),
+    (req: AuthenticatedRequest, res) => handleDocumentWrite(req, res, 'sales')
   );
-  router.post('/purchases', requireAuth, (req: AuthenticatedRequest, res) =>
-    handleDocumentWrite(req, res, 'purchase')
+  router.post(
+    '/purchases',
+    requireAuth,
+    requirePermission('create', 'purchases'),
+    (req: AuthenticatedRequest, res) => handleDocumentWrite(req, res, 'purchase')
   );
-  router.post('/quotations', requireAuth, (req: AuthenticatedRequest, res) =>
-    handleDocumentWrite(req, res, 'quotation')
+  router.post(
+    '/quotations',
+    requireAuth,
+    requirePermission('create', 'sales'),
+    (req: AuthenticatedRequest, res) => handleDocumentWrite(req, res, 'quotation')
   );
-  router.post('/returns', requireAuth, (req: AuthenticatedRequest, res) =>
-    handleDocumentWrite(req, res, 'return')
+  router.post(
+    '/returns',
+    requireAuth,
+    requirePermission('create', 'sales'),
+    (req: AuthenticatedRequest, res) => handleDocumentWrite(req, res, 'return')
   );
-  router.post('/credit-notes', requireAuth, (req: AuthenticatedRequest, res) =>
-    handleDocumentWrite(req, res, 'credit_note')
+  router.post(
+    '/credit-notes',
+    requireAuth,
+    requirePermission('create', 'sales'),
+    (req: AuthenticatedRequest, res) => handleDocumentWrite(req, res, 'credit_note')
   );
-  router.post('/debit-notes', requireAuth, (req: AuthenticatedRequest, res) =>
-    handleDocumentWrite(req, res, 'debit_note')
+  router.post(
+    '/debit-notes',
+    requireAuth,
+    requirePermission('create', 'purchases'),
+    (req: AuthenticatedRequest, res) => handleDocumentWrite(req, res, 'debit_note')
   );
 
   return router;

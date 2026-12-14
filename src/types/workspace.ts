@@ -470,9 +470,14 @@ export type ResourceScope =
   | 'banking' 
   | 'accounting' 
   | 'parties' 
+  | 'customers' 
+  | 'suppliers' 
+  | 'expenses' 
   | 'reports' 
   | 'settings' 
-  | 'documents';
+  | 'team' 
+  | 'documents' 
+  | 'audit';
 
 export interface BusinessUser {
   id: string;

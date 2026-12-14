@@ -1,5 +1,11 @@
 import { Router, raw } from 'express';
-import { createAuthMiddleware, AuthenticatedRequest, TokenVerifier } from '../auth/authMiddleware';
+import {
+  createAuthMiddleware,
+  requirePermission,
+  AuthenticatedRequest,
+  TokenVerifier,
+  MembershipResolver,
+} from '../auth/authMiddleware';
 import { inspectVybArchive, parseAndImportVybArchive } from '../vyb/adapters/adapterRegistry';
 import { exportBusinessDataToVyb } from '../vyb/vybExporter';
 import { VybSecurityError, VYB_LIMITS } from '../vyb/vybArchiveParser';
@@ -18,10 +24,11 @@ function extractUploadBuffer(req: any): Buffer {
 export function createBackupRouter(options?: {
   hsnRepo?: HsnRepository;
   tokenVerifier?: TokenVerifier;
+  membershipResolver?: MembershipResolver;
 }) {
   const router = Router();
   const hsnRepo = options?.hsnRepo || getHsnRepository();
-  const requireAuth = createAuthMiddleware(options?.tokenVerifier);
+  const requireAuth = createAuthMiddleware(options?.tokenVerifier, options?.membershipResolver);
 
   const rawParser = raw({
     limit: VYB_LIMITS.MAX_ARCHIVE_BYTES,
@@ -29,39 +36,55 @@ export function createBackupRouter(options?: {
   });
 
   // Preview / inspect .vyb archive structure and schema safely without persisting data
-  router.post('/vyb/inspect', requireAuth, rawParser, async (req: AuthenticatedRequest, res) => {
-    try {
-      const buf = extractUploadBuffer(req);
-      const inspection = await inspectVybArchive(buf);
-      return res.status(200).json(inspection);
-    } catch (err: any) {
-      const status = err instanceof VybSecurityError ? err.statusCode : 400;
-      return res.status(status).json({
-        valid: false,
-        code: err?.code || 'VYB_INSPECT_FAILED',
-        error: err?.message || 'Failed to inspect .vyb archive.',
-      });
+  router.post(
+    '/vyb/inspect',
+    requireAuth,
+    requirePermission('view', 'settings'),
+    rawParser,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const buf = extractUploadBuffer(req);
+        const inspection = await inspectVybArchive(buf);
+        return res.status(200).json(inspection);
+      } catch (err: any) {
+        const status = err instanceof VybSecurityError ? err.statusCode : 400;
+        return res.status(status).json({
+          valid: false,
+          code: err?.code || 'VYB_INSPECT_FAILED',
+          error: err?.message || 'Failed to inspect .vyb archive.',
+        });
+      }
     }
-  });
+  );
 
   // Parse and transform a .vyb backup archive into a validated BusinessBackupV3 restoration bundle
-  router.post('/vyb/import', requireAuth, rawParser, async (req: AuthenticatedRequest, res) => {
-    try {
-      const buf = extractUploadBuffer(req);
-      const result = await parseAndImportVybArchive(buf, req.businessId!, hsnRepo);
-      return res.status(200).json(result);
-    } catch (err: any) {
-      const status = err instanceof VybSecurityError ? err.statusCode : 400;
-      return res.status(status).json({
-        success: false,
-        code: err?.code || 'VYB_IMPORT_FAILED',
-        error: err?.message || 'Failed to import .vyb backup.',
-      });
+  router.post(
+    '/vyb/import',
+    requireAuth,
+    requirePermission('manage_settings', 'settings'),
+    rawParser,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const buf = extractUploadBuffer(req);
+        const result = await parseAndImportVybArchive(buf, req.businessId!, hsnRepo);
+        return res.status(200).json(result);
+      } catch (err: any) {
+        const status = err instanceof VybSecurityError ? err.statusCode : 400;
+        return res.status(status).json({
+          success: false,
+          code: err?.code || 'VYB_IMPORT_FAILED',
+          error: err?.message || 'Failed to import .vyb backup.',
+        });
+      }
     }
-  });
+  );
 
   // Generate and download a genuine SQLite-backed .vyb backup archive from user business data
-  router.post('/vyb/export', requireAuth, async (req: AuthenticatedRequest, res) => {
+  router.post(
+    '/vyb/export',
+    requireAuth,
+    requirePermission('export', 'documents'),
+    async (req: AuthenticatedRequest, res) => {
     try {
       const { data, businessName, responseFormat } = req.body || {};
       if (!data || typeof data !== 'object') {

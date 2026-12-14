@@ -188,6 +188,16 @@ export interface Invoice {
   deliveryDate?: string;
   expectedReturnDate?: string;
   challanStatus?: string;
+
+  // Phase 6 hierarchy & immutable billing snapshots
+  parentPartyIdSnapshot?: string | null;
+  branchId?: string | null;
+  branchNameSnapshot?: string;
+  gstRegistrationId?: string | null;
+  billedGstinSnapshot?: string;
+  billedAddressSnapshot?: string;
+  billedStateSnapshot?: string;
+  financialYear?: string;
 }
 
 export interface FinancialSummary {

@@ -1,4 +1,5 @@
 import { supabase } from '../../lib/supabase';
+import { getCachedBusinessId } from '../../lib/db';
 import { collectCompleteBusinessData } from '../storage/backupRestore';
 import { idbPut } from '../storage/idb';
 
@@ -17,6 +18,10 @@ export class VybExportAdapter {
     };
     if (session?.access_token) {
       headers['Authorization'] = `Bearer ${session.access_token}`;
+      const bizId = getCachedBusinessId(session.user?.id);
+      if (bizId) {
+        headers['x-business-id'] = bizId;
+      }
     }
 
     const res = await fetch('/api/backup/vyb/export', {

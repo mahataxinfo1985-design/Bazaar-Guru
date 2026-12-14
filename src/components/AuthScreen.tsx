@@ -5,9 +5,10 @@ import { Mail, Lock, LogIn, UserPlus, Sparkles, Building2, AlertCircle, KeyRound
 interface AuthScreenProps {
   onAuthSuccess: () => void;
   initialMode?: 'signin' | 'signup';
+  inviteToken?: string;
 }
 
-export default function AuthScreen({ onAuthSuccess, initialMode = 'signin' }: AuthScreenProps) {
+export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', inviteToken }: AuthScreenProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [businessName, setBusinessName] = useState('');
@@ -146,6 +147,7 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin' }: Au
             data: {
               name: businessName || 'My Business',
               business_name: businessName || 'My Business',
+              ...(inviteToken ? { invite_token: inviteToken } : {}),
             },
           },
         });

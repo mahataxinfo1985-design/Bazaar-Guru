@@ -5,6 +5,14 @@ import { calculateInvoiceTotals, INDIAN_STATES } from '../../utils/gstEngine';
 import { round2, safeSub } from '../../utils/decimal';
 import HsnSelector from '../../components/shared/HsnSelector';
 import { validateDocumentViaBackend } from '../../services/hsn/hsnClientService';
+import {
+  CustomerBranch,
+  HierarchicalParty,
+  PartyGstRegistration,
+} from '../../types/hierarchy';
+import { getCustomerHierarchyDetail } from '../../services/parties/customerHierarchyClient';
+import { buildImmutableInvoiceAttribution } from '../../services/accounting/hierarchicalLedger';
+import { generateNextDocumentNumber } from '../../services/settings/numberingService';
 
 interface CreateSalesInvoiceViewProps {
   businessProfile: BusinessProfile;
@@ -29,10 +37,27 @@ export default function CreateSalesInvoiceView({
 }: CreateSalesInvoiceViewProps) {
   const [invoiceType, setInvoiceType] = useState<InvoiceType>('Tax Invoice');
   const [invoiceNumber, setInvoiceNumber] = useState(`INV-${Date.now().toString().slice(-6)}`);
+
+  useEffect(() => {
+    if (editingInvoice) return;
+    let cancelled = false;
+    generateNextDocumentNumber('INV', new Date())
+      .then((num) => {
+        if (!cancelled && num) setInvoiceNumber(num);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [editingInvoice]);
   const [referenceNumber, setReferenceNumber] = useState('');
   const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().split('T')[0]);
   const [dueDate, setDueDate] = useState(new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0]);
   const [partyId, setPartyId] = useState('');
+  const [branchId, setBranchId] = useState('');
+  const [gstRegistrationId, setGstRegistrationId] = useState('');
+  const [partyBranches, setPartyBranches] = useState<CustomerBranch[]>([]);
+  const [partyGstRegs, setPartyGstRegs] = useState<PartyGstRegistration[]>([]);
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('Cash');
   const [amountReceived, setAmountReceived] = useState<number>(0);
   const [invoiceLevelDiscount, setInvoiceLevelDiscount] = useState<number>(0);
@@ -53,6 +78,8 @@ export default function CreateSalesInvoiceView({
       setInvoiceDate(editingInvoice.date);
       setDueDate(editingInvoice.dueDate);
       setPartyId(editingInvoice.partyId);
+      setBranchId(editingInvoice.branchId || '');
+      setGstRegistrationId(editingInvoice.gstRegistrationId || '');
       setPaymentMode(editingInvoice.paymentMode);
       setAmountReceived(editingInvoice.amountReceived);
       setNotes(editingInvoice.notes || '');
@@ -78,8 +105,50 @@ export default function CreateSalesInvoiceView({
     }
   }, [editingInvoice]);
 
-  const selectedParty = parties.find((p) => p.id === partyId);
-  const partyState = selectedParty?.state || businessProfile.state;
+  useEffect(() => {
+    if (!partyId) {
+      setPartyBranches([]);
+      setPartyGstRegs([]);
+      setBranchId('');
+      setGstRegistrationId('');
+      return;
+    }
+    let cancelled = false;
+    getCustomerHierarchyDetail(partyId)
+      .then((detail) => {
+        if (cancelled) return;
+        const activeBranches = detail.branches.filter((b) => b.isActive);
+        setPartyBranches(activeBranches);
+        setPartyGstRegs(detail.gstRegistrations.filter((r) => r.status === 'active'));
+        if (!editingInvoice) {
+          const defBr = activeBranches.find((b) => b.isDefault) || null;
+          setBranchId(defBr?.id || '');
+          const defGst =
+            detail.gstRegistrations.find((r) => r.status === 'active' && (defBr ? r.branchId === defBr.id : r.isPrimary)) ||
+            detail.gstRegistrations.find((r) => r.status === 'active' && r.isPrimary) ||
+            null;
+          setGstRegistrationId(defGst?.id || '');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPartyBranches([]);
+          setPartyGstRegs([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [partyId]);
+
+  const selectedParty = parties.find((p) => p.id === partyId) as HierarchicalParty | undefined;
+  const selectedBranch = partyBranches.find((b) => b.id === branchId) || null;
+  const selectedGstReg = partyGstRegs.find((r) => r.id === gstRegistrationId) || null;
+  const partyState =
+    editingInvoice?.billedStateSnapshot ||
+    selectedBranch?.state ||
+    selectedParty?.state ||
+    businessProfile.state;
 
   // Real-time GST calculation
   const calculationResults = calculateInvoiceTotals(
@@ -156,6 +225,29 @@ export default function CreateSalesInvoiceView({
       paymentStatus = 'Partial';
     }
 
+    if (!selectedParty || selectedParty.status === 'inactive') {
+      alert('Selected customer is inactive and cannot receive new invoices.');
+      return;
+    }
+
+    const attribution = editingInvoice
+      ? {
+          parentPartyIdSnapshot: editingInvoice.parentPartyIdSnapshot ?? selectedParty.parentPartyId ?? null,
+          branchId: editingInvoice.branchId ?? (branchId || null),
+          branchNameSnapshot: editingInvoice.branchNameSnapshot ?? selectedBranch?.branchName,
+          gstRegistrationId: editingInvoice.gstRegistrationId ?? (gstRegistrationId || null),
+          billedGstinSnapshot: editingInvoice.billedGstinSnapshot ?? selectedGstReg?.gstin ?? selectedParty.gstin,
+          billedAddressSnapshot: editingInvoice.billedAddressSnapshot ?? (selectedBranch?.address || selectedParty.billingAddress),
+          billedStateSnapshot: editingInvoice.billedStateSnapshot ?? partyState,
+          financialYear: editingInvoice.financialYear,
+        }
+      : buildImmutableInvoiceAttribution({
+          party: selectedParty,
+          branch: selectedBranch,
+          gstRegistration: selectedGstReg,
+          invoiceDate,
+        });
+
     const payload: Invoice = {
       id: editingInvoice?.id || `inv_${Date.now()}`,
       invoiceNumber,
@@ -165,6 +257,7 @@ export default function CreateSalesInvoiceView({
       dueDate,
       partyId,
       partyType: 'customer',
+      ...attribution,
       items: calculationResults.items,
       subtotal: calculationResults.subtotal,
       discount: calculationResults.discount,
@@ -359,28 +452,73 @@ export default function CreateSalesInvoiceView({
               </select>
 
               {selectedParty && (
-                <div className="mt-3 p-3.5 bg-[#FFFBF3] rounded-lg border border-[#E8DFCF] grid grid-cols-2 gap-3 text-[13px] text-[#3E5368]">
-                  <div>
-                    <span className="font-semibold text-[#12263A]">Billing address: </span>
-                    {selectedParty.billingAddress}
-                  </div>
-                  <div>
-                    <span className="font-semibold text-[#12263A]">GSTIN: </span>
-                    <span className="font-mono">{selectedParty.gstin || 'Unregistered'}</span>
-                  </div>
-                  <div>
-                    <span className="font-semibold text-[#12263A]">Place of supply: </span>
-                    {selectedParty.state} (
-                    {selectedParty.state.toLowerCase() === businessProfile.state.toLowerCase()
-                      ? 'Intrastate CGST + SGST'
-                      : 'Interstate IGST'}
-                    )
-                  </div>
-                  <div>
-                    <span className="font-semibold text-[#12263A]">Outstanding: </span>
-                    <span className="font-semibold tabular-nums text-[#12263A]">
-                      ₹{selectedParty.outstandingBalance || 0}
-                    </span>
+                <div className="mt-3 space-y-3">
+                  {(partyBranches.length > 0 || partyGstRegs.length > 0) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {partyBranches.length > 0 && (
+                        <div>
+                          <label className="block text-[12px] font-medium text-[#12263A] mb-1">
+                            Billing Branch
+                          </label>
+                          <select
+                            value={branchId}
+                            onChange={(e) => setBranchId(e.target.value)}
+                            className="w-full h-9 rounded-lg border border-[#E8DFCF] px-3 text-xs bg-white text-[#12263A]"
+                          >
+                            <option value="">Entity / Head Office ({selectedParty.state})</option>
+                            {partyBranches.map((br) => (
+                              <option key={br.id} value={br.id}>
+                                {br.branchName} ({br.state})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      {partyGstRegs.length > 0 && (
+                        <div>
+                          <label className="block text-[12px] font-medium text-[#12263A] mb-1">
+                            Customer GSTIN Snapshot
+                          </label>
+                          <select
+                            value={gstRegistrationId}
+                            onChange={(e) => setGstRegistrationId(e.target.value)}
+                            className="w-full h-9 rounded-lg border border-[#E8DFCF] px-3 text-xs font-mono bg-white text-[#12263A]"
+                          >
+                            <option value="">Default ({selectedParty.gstin || 'Unregistered'})</option>
+                            {partyGstRegs.map((reg) => (
+                              <option key={reg.id} value={reg.id}>
+                                {reg.gstin} ({reg.registrationType})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="p-3.5 bg-[#FFFBF3] rounded-lg border border-[#E8DFCF] grid grid-cols-2 gap-3 text-[13px] text-[#3E5368]">
+                    <div>
+                      <span className="font-semibold text-[#12263A]">Billing address: </span>
+                      {selectedBranch?.address || selectedParty.billingAddress}
+                    </div>
+                    <div>
+                      <span className="font-semibold text-[#12263A]">GSTIN Snapshot: </span>
+                      <span className="font-mono">{selectedGstReg?.gstin || selectedParty.gstin || 'Unregistered'}</span>
+                    </div>
+                    <div>
+                      <span className="font-semibold text-[#12263A]">Place of supply: </span>
+                      {partyState} (
+                      {partyState.toLowerCase() === businessProfile.state.toLowerCase()
+                        ? 'Intrastate CGST + SGST'
+                        : 'Interstate IGST'}
+                      )
+                    </div>
+                    <div>
+                      <span className="font-semibold text-[#12263A]">Outstanding: </span>
+                      <span className="font-semibold tabular-nums text-[#12263A]">
+                        ₹{selectedParty.outstandingBalance || 0}
+                      </span>
+                    </div>
                   </div>
                 </div>
               )}

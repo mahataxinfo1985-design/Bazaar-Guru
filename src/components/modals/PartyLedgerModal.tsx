@@ -1,14 +1,21 @@
-import React from 'react';
-import { X, Printer, Download, User, ArrowDownRight, ArrowUpRight } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { X, Printer, Download, User } from 'lucide-react';
 import { Party, Invoice } from '../../types';
+import { CustomerBranch, HierarchicalParty } from '../../types/hierarchy';
 import { PaymentVoucher } from '../../types/accounting';
-import { buildPartyLedger } from '../../services/accounting/partyLedger';
+import {
+  LedgerScopeMode,
+  buildHierarchicalLedger,
+  computeHierarchicalOutstanding,
+} from '../../services/accounting/hierarchicalLedger';
+import { getCustomerHierarchyDetail } from '../../services/parties/customerHierarchyClient';
 import { convertToCSV, downloadCSV } from '../../utils/exportHelpers';
 
 interface PartyLedgerModalProps {
   isOpen: boolean;
   onClose: () => void;
-  party: Party | null;
+  party: HierarchicalParty | null;
+  allParties?: HierarchicalParty[];
   invoices: Invoice[];
   vouchers: PaymentVoucher[];
 }
@@ -17,13 +24,69 @@ export default function PartyLedgerModal({
   isOpen,
   onClose,
   party,
+  allParties = [],
   invoices,
   vouchers,
 }: PartyLedgerModalProps) {
-  if (!isOpen || !party) return null;
+  const [scope, setScope] = useState<LedgerScopeMode>('entity');
+  const [selectedBranchId, setSelectedBranchId] = useState<string>('');
+  const [branches, setBranches] = useState<CustomerBranch[]>([]);
 
-  const { entries, totalInvoiced, totalPaid, closingBalance, closingBalanceType } =
-    buildPartyLedger(party, invoices, vouchers);
+  useEffect(() => {
+    if (!isOpen || !party) return;
+    setScope('entity');
+    setSelectedBranchId('');
+    getCustomerHierarchyDetail(party.id)
+      .then((d) => setBranches(d.branches || []))
+      .catch(() => setBranches([]));
+  }, [isOpen, party?.id]);
+
+  const effectiveParties = useMemo(() => {
+    if (!party) return [];
+    const base = allParties.length > 0 ? allParties : [party];
+    return base.some((p) => p.id === party.id) ? base : [party, ...base];
+  }, [allParties, party]);
+
+  const childEntities = useMemo(
+    () => (party ? effectiveParties.filter((p) => p.parentPartyId === party.id) : []),
+    [effectiveParties, party]
+  );
+
+  const rootParentId = party?.parentPartyId || party?.id || '';
+  const hasHierarchyOrBranches = Boolean(
+    party && (childEntities.length > 0 || party.parentPartyId || branches.length > 0)
+  );
+
+  const ledgerData = useMemo(() => {
+    if (!party) return null;
+    const targetId = scope === 'parent_consolidated' ? rootParentId : party.id;
+    return buildHierarchicalLedger({
+      filter: {
+        scope,
+        partyId: targetId,
+        branchId: scope === 'branch' ? selectedBranchId || branches[0]?.id || null : undefined,
+      },
+      parties: effectiveParties,
+      branches,
+      invoices,
+      vouchers,
+    });
+  }, [party, scope, selectedBranchId, rootParentId, effectiveParties, branches, invoices, vouchers]);
+
+  const outstandingSummary = useMemo(() => {
+    if (!party) return null;
+    return computeHierarchicalOutstanding({
+      partyId: party.id,
+      parties: effectiveParties,
+      branches,
+      invoices,
+      vouchers,
+    });
+  }, [party, effectiveParties, branches, invoices, vouchers]);
+
+  if (!isOpen || !party || !ledgerData) return null;
+
+  const { entries, totalInvoiced, totalPaid, closingBalance, closingBalanceType } = ledgerData;
 
   const handleExportCSV = () => {
     const csvRows = entries.map((e) => ({
@@ -100,7 +163,78 @@ export default function PartyLedgerModal({
         </div>
 
         {/* Balance Summary Header Cards */}
-        <div className="bg-slate-50 border-b border-slate-200 p-6 grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="bg-slate-50 border-b border-slate-200 p-6 space-y-4">
+          {hasHierarchyOrBranches && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-4 py-2.5 no-print">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="font-semibold text-slate-600 mr-1">Ledger View Scope:</span>
+                <button
+                  type="button"
+                  onClick={() => setScope('entity')}
+                  className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                    scope === 'entity'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  This Entity
+                </button>
+                {branches.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScope('branch');
+                      if (!selectedBranchId && branches[0]) setSelectedBranchId(branches[0].id);
+                    }}
+                    className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                      scope === 'branch'
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    Branch Ledger
+                  </button>
+                )}
+                {(childEntities.length > 0 || party.parentPartyId) && (
+                  <button
+                    type="button"
+                    onClick={() => setScope('parent_consolidated')}
+                    className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                      scope === 'parent_consolidated'
+                        ? 'bg-amber-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    Consolidated Family (Deduplicated)
+                  </button>
+                )}
+              </div>
+
+              {scope === 'branch' && branches.length > 0 && (
+                <select
+                  value={selectedBranchId || branches[0]?.id || ''}
+                  onChange={(e) => setSelectedBranchId(e.target.value)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium"
+                >
+                  {branches.map((br) => (
+                    <option key={br.id} value={br.id}>
+                      {br.branchName} ({br.state})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {scope === 'parent_consolidated' && outstandingSummary && (
+                <span className="text-[11px] text-slate-600 font-medium">
+                  Includes {outstandingSummary.entityBreakdown.length} entities (Parent: ₹
+                  {outstandingSummary.parentStandaloneReceivable.toLocaleString('en-IN')} + Children: ₹
+                  {outstandingSummary.childrenTotalReceivable.toLocaleString('en-IN')})
+                </span>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs">
             <p className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
               {isCustomer ? 'Total Sales Invoiced' : 'Total Bills Received'}
@@ -131,6 +265,7 @@ export default function PartyLedgerModal({
                 {closingBalanceType === 'Dr' ? 'Dr (Receivable)' : 'Cr (Payable)'}
               </span>
             </div>
+          </div>
           </div>
         </div>
 

@@ -1,9 +1,12 @@
 import React from 'react';
 import { 
   LayoutDashboard, Receipt, ShoppingCart, Landmark, Users, 
-  Boxes, BookOpen, BarChart3, Wallet, Settings, 
+  Boxes, BookOpen, BarChart3, Wallet, Settings, FolderKanban,
   X, ChevronLeft, ChevronRight
 } from 'lucide-react';
+
+import { canAccessNavigationTab } from '../context/PermissionContext';
+import { BusinessRole } from '../types/workspace';
 
 interface SidebarProps {
   currentTab: string;
@@ -12,6 +15,7 @@ interface SidebarProps {
   setIsOpen: (isOpen: boolean) => void;
   businessName: string;
   businessGstin?: string;
+  userRole?: BusinessRole | null;
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
 }
@@ -23,6 +27,7 @@ export default function Sidebar({
   setIsOpen, 
   businessName,
   businessGstin,
+  userRole,
   isCollapsed = false,
   onToggleCollapse
 }: SidebarProps) {
@@ -35,6 +40,7 @@ export default function Sidebar({
     { id: 'items', label: 'Product Inventory', icon: Boxes },
     { id: 'accounting', label: 'Accounting & Ledgers', icon: BookOpen },
     { id: 'reports', label: 'GST & Sales Reports', icon: BarChart3 },
+    { id: 'client_collab', label: 'Client Collaboration', icon: FolderKanban },
     { id: 'expenses', label: 'Expenses', icon: Wallet },
     { id: 'settings', label: 'Business Profile', icon: Settings },
   ];
@@ -85,9 +91,11 @@ export default function Sidebar({
           </div>
         )}
 
-        {/* Navigation Items */}
+        {/* Navigation Items (filtered by active business role permissions) */}
         <nav className="flex-1 py-3 px-3 space-y-1 overflow-y-auto">
-          {menuItems.map((item) => {
+          {menuItems
+            .filter((item) => canAccessNavigationTab(userRole, item.id))
+            .map((item) => {
             const Icon = item.icon;
             const isActive = currentTab === item.id;
             return (

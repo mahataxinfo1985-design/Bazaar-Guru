@@ -67,7 +67,13 @@ describe('Phase 7: Backend Authoritative HSN Master & Validation Enforcement Sui
 
     const app = createApp({
       hsnRepo: repo,
-      tokenVerifier: async (token) => (token === 'valid_jwt' ? { id: 'biz_1', email: 'owner@test.in' } : null),
+      tokenVerifier: async (token) => (token === 'valid_jwt' ? { id: 'user_1', email: 'owner@test.in' } : null),
+      membershipResolver: async (userId, requestedBizId) => {
+        if (userId === 'user_1' && (!requestedBizId || requestedBizId === 'biz_1')) {
+          return { found: true, businessId: 'biz_1', role: 'owner', isActive: true };
+        }
+        return { found: false, reason: 'NOT_FOUND' };
+      },
     });
 
     server = await new Promise<http.Server>((resolve) => {

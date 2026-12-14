@@ -71,6 +71,7 @@ export interface JournalLine {
   accountName?: string;
   partyId?: string;
   partyName?: string;
+  branchId?: string | null;
   description?: string;
   debit: number;
   credit: number;
@@ -107,6 +108,8 @@ export interface JournalEntry {
   sourceType: JournalSourceType;
   sourceId?: string;
   partyId?: string;
+  parentPartyIdSnapshot?: string | null;
+  branchId?: string | null;
   narration?: string;
   description?: string;
   totalDebit?: number;
@@ -174,6 +177,9 @@ export interface PaymentVoucher {
   category?: PaymentCategory;
   partyId?: string;
   partyName?: string;
+  parentPartyIdSnapshot?: string | null;
+  branchId?: string | null;
+  gstRegistrationId?: string | null;
   payeeType?: 'customer' | 'supplier' | 'vendor' | 'employee' | 'other';
   date: string;
   paymentMode: PaymentMode;

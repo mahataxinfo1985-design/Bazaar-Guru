@@ -63,13 +63,26 @@ import {
 import { idbClear, idbGetAll } from '../../services/storage/idb';
 import { supabase } from '../../lib/supabase';
 import { deleteCloudWorkspaceSnapshot } from '../../lib/db';
-import { ROLE_PERMISSIONS } from '../../services/auth/rbacService';
-import { BusinessAuditEvent } from '../../types/workspace';
+import { ROLE_PERMISSIONS, ROLE_METADATA, hasPermission, canManageRole } from '../../services/auth/rbacService';
+import { fetchServerAuditTrail } from '../../services/audit/auditTrailService';
+import {
+  TeamMemberDTO,
+  BusinessInvitationDTO,
+  fetchTeamOverview,
+  createBusinessInvitation,
+  resendBusinessInvitation,
+  revokeBusinessInvitation,
+  changeTeamMemberRole,
+  revokeTeamMemberAccess,
+} from '../../services/team/teamClientService';
+import { BusinessAuditEvent, BusinessRole } from '../../types/workspace';
 import { generateUpiQrDataUrl } from '../../utils/upiQr';
 import LucidTabBar from '../../components/shared/LucidTabBar';
 
 interface SettingsViewProps {
   businessProfile: BusinessProfile;
+  businessId?: string | null;
+  userRole?: BusinessRole | null;
   onUpdateProfile: (profile: BusinessProfile, completeSettings?: CompleteBusinessSettings) => void | Promise<void>;
   onRestoreSuccess: () => void | Promise<void>;
 }
@@ -138,9 +151,21 @@ type SettingsTab =
 
 export default function SettingsView({
   businessProfile,
+  businessId,
+  userRole,
   onUpdateProfile,
   onRestoreSuccess
 }: SettingsViewProps) {
+  const canManageSettings = Boolean(userRole && hasPermission(userRole, 'manage_settings', 'settings'));
+  const canManageUsers = Boolean(userRole && hasPermission(userRole, 'manage_users', 'team'));
+  const canViewAudit = Boolean(userRole && hasPermission(userRole, 'view', 'audit'));
+  const [cloudMembers, setCloudMembers] = useState<TeamMemberDTO[]>([]);
+  const [teamInvitations, setTeamInvitations] = useState<BusinessInvitationDTO[]>([]);
+  const [assignableRoles, setAssignableRoles] = useState<BusinessRole[]>([]);
+  const [teamLoading, setTeamLoading] = useState(false);
+  const [teamError, setTeamError] = useState<string | null>(null);
+  const [teamNotice, setTeamNotice] = useState<string | null>(null);
+  const [teamActionBusy, setTeamActionBusy] = useState(false);
   const [activeTab, setActiveTab] = useState<SettingsTab>('profile');
   const [settings, setSettings] = useState<CompleteBusinessSettings>(DEFAULT_COMPLETE_SETTINGS);
   const [loading, setLoading] = useState(true);
@@ -168,11 +193,19 @@ export default function SettingsView({
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
   const [resetConfirmationInput, setResetConfirmationInput] = useState('');
 
-  // Add Team Member Modal
+  // Invite Team Member Modal (Server-Backed)
   const [isAddMemberOpen, setIsAddMemberOpen] = useState(false);
-  const [newMember, setNewMember] = useState<{ name: string; email: string; role: any }>({
+  const [newMember, setNewMember] = useState<{
+    name: string;
+    method: 'email' | 'phone';
+    email: string;
+    phone: string;
+    role: BusinessRole;
+  }>({
     name: '',
+    method: 'email',
     email: '',
+    phone: '',
     role: 'sales_staff'
   });
 
@@ -210,19 +243,49 @@ export default function SettingsView({
     };
   }, [businessProfile]);
 
-  // Load audit trail when security tab opens
-  useEffect(() => {
-    if (activeTab === 'security') {
-      idbGetAll('audit_events')
-        .then((events) => {
-          const sorted = (events || []).sort(
-            (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-          );
-          setRecentAudits(sorted.slice(0, 8));
-        })
-        .catch(() => setRecentAudits([]));
+  const loadTeamState = async () => {
+    if (!businessId) return;
+    setTeamLoading(true);
+    setTeamError(null);
+    try {
+      const overview = await fetchTeamOverview(businessId);
+      setCloudMembers(overview.members);
+      setTeamInvitations(overview.invitations);
+      setAssignableRoles(overview.assignableRoles);
+      if (overview.assignableRoles.length > 0 && !overview.assignableRoles.includes(newMember.role)) {
+        setNewMember((prev) => ({ ...prev, role: overview.assignableRoles[0] }));
+      }
+    } catch (err: any) {
+      setTeamError(err?.message || 'Unable to load team members and invitations.');
+      setCloudMembers([]);
+      setTeamInvitations([]);
+    } finally {
+      setTeamLoading(false);
     }
-  }, [activeTab]);
+  };
+
+  // Load authoritative members and audit trail when Team / Security tab opens
+  useEffect(() => {
+    if (activeTab === 'team' && businessId) {
+      loadTeamState();
+    }
+    if (activeTab === 'security') {
+      (async () => {
+        if (canViewAudit) {
+          const serverAudits = await fetchServerAuditTrail({ limit: 8 }).catch(() => []);
+          if (serverAudits.length > 0) {
+            setRecentAudits(serverAudits);
+            return;
+          }
+        }
+        const events = await idbGetAll('audit_events').catch(() => []);
+        const sorted = (events || []).sort(
+          (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+        );
+        setRecentAudits(sorted.slice(0, 8));
+      })();
+    }
+  }, [activeTab, businessId, canViewAudit]);
 
   // Generate live UPI QR preview whenever UPI ID changes in A4
   useEffect(() => {
@@ -276,8 +339,8 @@ export default function SettingsView({
   // Change Password
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPassword || newPassword.length < 6) {
-      alert('Password must be at least 6 characters.');
+    if (!newPassword || newPassword.length < 8) {
+      alert('Password must be at least 8 characters.');
       return;
     }
     try {
@@ -461,35 +524,129 @@ export default function SettingsView({
     }
   };
 
-  // Add team member handler
-  const handleAddTeamMember = () => {
-    if (!newMember.name || !newMember.email) {
-      alert('Name and Email are required.');
+  // Create & Dispatch Team Invitation via Backend
+  const handleAddTeamMember = async () => {
+    if (!businessId) {
+      setTeamError('No verified business context selected.');
       return;
     }
-    const member: TeamMemberSetting = {
-      id: `usr_${Date.now()}`,
-      name: newMember.name,
-      email: newMember.email,
-      role: newMember.role,
-      isActive: true,
-      assignedWarehouseId: 'wh_main',
-      createdAt: new Date().toISOString()
-    };
-    setSettings((prev) => ({
-      ...prev,
-      team: [...prev.team, member]
-    }));
-    setNewMember({ name: '', email: '', role: 'sales_staff' });
-    setIsAddMemberOpen(false);
+    if (newMember.method === 'email' && !newMember.email.trim()) {
+      setTeamError('Recipient email address is required.');
+      return;
+    }
+    if (newMember.method === 'phone' && !newMember.phone.trim()) {
+      setTeamError('Recipient phone number is required.');
+      return;
+    }
+
+    setTeamActionBusy(true);
+    setTeamError(null);
+    setTeamNotice(null);
+    try {
+      const res = await createBusinessInvitation(businessId, {
+        invitationMethod: newMember.method,
+        email: newMember.method === 'email' ? newMember.email.trim() : undefined,
+        phone: newMember.method === 'phone' ? newMember.phone.trim() : undefined,
+        invitedName: newMember.name.trim() || undefined,
+        assignedRole: newMember.role,
+      });
+      await loadTeamState();
+      setIsAddMemberOpen(false);
+      setNewMember({
+        name: '',
+        method: 'email',
+        email: '',
+        phone: '',
+        role: assignableRoles[0] || 'sales_staff',
+      });
+
+      if (res.delivery.ok) {
+        setTeamNotice(`Invitation created and dispatched via ${res.delivery.provider}.`);
+      } else {
+        setTeamNotice(
+          `Invitation saved (status: ${res.invitation.deliveryStatus}), but delivery was not completed: ${
+            res.delivery.error || 'Provider unavailable.'
+          }`
+        );
+      }
+    } catch (err: any) {
+      setTeamError(err?.message || 'Failed to send invitation.');
+    } finally {
+      setTeamActionBusy(false);
+    }
   };
 
-  const handleRemoveTeamMember = (id: string) => {
-    if (confirm('Are you sure you want to remove this user from the workspace?')) {
-      setSettings((prev) => ({
-        ...prev,
-        team: prev.team.filter((m) => m.id !== id)
-      }));
+  const handleChangeMemberRole = async (memberId: string, newRole: BusinessRole) => {
+    if (!businessId) return;
+    setTeamActionBusy(true);
+    setTeamError(null);
+    setTeamNotice(null);
+    try {
+      await changeTeamMemberRole(businessId, memberId, newRole);
+      await loadTeamState();
+      setTeamNotice(`Updated member role to ${ROLE_METADATA[newRole]?.label || newRole}.`);
+    } catch (err: any) {
+      setTeamError(err?.message || 'Unable to update member role.');
+    } finally {
+      setTeamActionBusy(false);
+    }
+  };
+
+  const handleRevokeMember = async (memberId: string, label: string) => {
+    if (!businessId) return;
+    if (!confirm(`Revoke access for ${label}? They will immediately lose access to this business.`)) {
+      return;
+    }
+    setTeamActionBusy(true);
+    setTeamError(null);
+    setTeamNotice(null);
+    try {
+      await revokeTeamMemberAccess(businessId, memberId);
+      await loadTeamState();
+      setTeamNotice(`Access revoked for ${label}.`);
+    } catch (err: any) {
+      setTeamError(err?.message || 'Unable to revoke member access.');
+    } finally {
+      setTeamActionBusy(false);
+    }
+  };
+
+  const handleResendInvitation = async (invitationId: string) => {
+    if (!businessId) return;
+    setTeamActionBusy(true);
+    setTeamError(null);
+    setTeamNotice(null);
+    try {
+      const res = await resendBusinessInvitation(businessId, invitationId);
+      await loadTeamState();
+      setTeamNotice(
+        res.delivery.ok
+          ? `Invitation token rotated and resent via ${res.delivery.provider}.`
+          : `Token rotated, but notification failed: ${res.delivery.error || res.invitation.deliveryStatus}`
+      );
+    } catch (err: any) {
+      setTeamError(err?.message || 'Failed to resend invitation.');
+    } finally {
+      setTeamActionBusy(false);
+    }
+  };
+
+  const handleRevokeInvitation = async (invitationId: string) => {
+    if (!businessId) return;
+    if (!confirm('Cancel and revoke this pending invitation? The recipient link will stop working immediately.')) {
+      return;
+    }
+    setTeamActionBusy(true);
+    setTeamError(null);
+    setTeamNotice(null);
+    try {
+      await revokeBusinessInvitation(businessId, invitationId);
+      await loadTeamState();
+      setTeamNotice('Pending invitation revoked.');
+    } catch (err: any) {
+      setTeamError(err?.message || 'Failed to revoke invitation.');
+    } finally {
+      setTeamActionBusy(false);
     }
   };
 
@@ -530,8 +687,9 @@ export default function SettingsView({
         <div className="flex items-center gap-2 self-end sm:self-auto">
           <button
             type="button"
+            disabled={!canManageSettings}
             onClick={() => setIsResetModalOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#C23B3B]/30 text-xs font-semibold text-[#C23B3B] hover:bg-[#FDECEC] transition cursor-pointer shadow-2xs"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#C23B3B]/30 text-xs font-semibold text-[#C23B3B] hover:bg-[#FDECEC] transition cursor-pointer shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Trash2 size={13} />
             <span className="hidden sm:inline">Reset Workspace</span>
@@ -539,8 +697,9 @@ export default function SettingsView({
 
           <button
             type="button"
+            disabled={!canManageSettings}
             onClick={handleSaveAll}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] text-xs font-semibold text-white shadow-2xs transition cursor-pointer"
+            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] text-xs font-semibold text-white shadow-2xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Save size={14} />
             <span>Save Changes</span>
@@ -2027,59 +2186,223 @@ export default function SettingsView({
                   <Users size={16} className="text-[#1F86CC]" /> G1. Team Members & Access Roles
                 </h3>
                 <p className="text-[11px] text-[#3E5368]">
-                  Manage authorized users, assigns roles, and enforce role-based access control policies.
+                  Manage active memberships, canonical roles, and real invitations backed by server authorization.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setIsAddMemberOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#EAF5FD] text-[#1F86CC] border border-[#1F86CC]/30 hover:bg-[#D4EBFA] text-xs font-semibold cursor-pointer"
-              >
-                <Plus size={13} />
-                <span>Add Member</span>
-              </button>
+              {canManageUsers && (
+                <button
+                  type="button"
+                  disabled={!businessId || teamActionBusy}
+                  onClick={() => {
+                    setTeamError(null);
+                    setIsAddMemberOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] text-white text-xs font-semibold shadow-2xs cursor-pointer disabled:opacity-40"
+                >
+                  <Plus size={13} />
+                  <span>Invite Member</span>
+                </button>
+              )}
             </div>
+
+            {teamError && (
+              <div className="p-3 rounded-lg border border-[#C23B3B]/30 bg-[#FDECEC] text-xs font-medium text-[#C23B3B]">
+                {teamError}
+              </div>
+            )}
+            {teamNotice && (
+              <div className="p-3 rounded-lg border border-[#1E8E5A]/30 bg-[#E6F6EE] text-xs font-medium text-[#1E8E5A]">
+                {teamNotice}
+              </div>
+            )}
 
             {/* Team Members List */}
             <div className="overflow-x-auto border border-[#E8DFCF] rounded-lg">
               <table className="w-full text-left text-xs">
                 <thead className="bg-[#FFFBF3] border-b border-[#E8DFCF] text-[#3E5368] font-semibold">
                   <tr>
-                    <th className="p-2.5">Member Name</th>
-                    <th className="p-2.5">Email Address</th>
+                    <th className="p-2.5">Member</th>
                     <th className="p-2.5">Assigned Role</th>
                     <th className="p-2.5">Status</th>
                     <th className="p-2.5 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E8DFCF]">
-                  {settings.team.map((member) => (
-                    <tr key={member.id} className="hover:bg-[#FFFBF3]/50">
-                      <td className="p-2.5 font-bold text-[#12263A]">{member.name}</td>
-                      <td className="p-2.5 text-[#3E5368]">{member.email}</td>
-                      <td className="p-2.5">
-                        <span className="capitalize px-2 py-0.5 rounded text-[10px] font-bold bg-[#EAF5FD] text-[#1F86CC]">
-                          {member.role.replace('_', ' ')}
-                        </span>
-                      </td>
-                      <td className="p-2.5">
-                        <span className="text-[11px] font-semibold text-[#1E8E5A]">Active</span>
-                      </td>
-                      <td className="p-2.5 text-right">
-                        {member.role !== 'owner' && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveTeamMember(member.id)}
-                            className="text-[#C23B3B] hover:underline text-[11px] font-semibold cursor-pointer"
-                          >
-                            Remove
-                          </button>
-                        )}
+                  {teamLoading ? (
+                    <tr>
+                      <td colSpan={4} className="p-4 text-center text-xs text-[#3E5368]">
+                        Loading workspace memberships...
                       </td>
                     </tr>
-                  ))}
+                  ) : cloudMembers.length > 0 ? (
+                    cloudMembers.map((member) => {
+                      const isSelfMember = Boolean(userEmail && member.email?.toLowerCase() === userEmail.toLowerCase());
+                      const canEditTarget = Boolean(
+                        canManageUsers &&
+                          userRole &&
+                          member.isActive &&
+                          !isSelfMember &&
+                          canManageRole(userRole, member.role, false)
+                      );
+                      return (
+                        <tr key={member.id} className="hover:bg-[#FFFBF3]/50">
+                          <td className="p-2.5">
+                            <p className="font-bold text-[#12263A]">{member.name || member.email || member.userId}</p>
+                            {member.email && <p className="text-[11px] text-[#3E5368] font-mono">{member.email}</p>}
+                            {member.phone && <p className="text-[11px] text-[#3E5368] font-mono">{member.phone}</p>}
+                          </td>
+                          <td className="p-2.5">
+                            {canEditTarget ? (
+                              <select
+                                disabled={teamActionBusy}
+                                value={member.role}
+                                onChange={(e) => handleChangeMemberRole(member.id, e.target.value as BusinessRole)}
+                                className="h-8 rounded border border-[#E8DFCF] bg-[#FFFBF3] px-2 text-xs font-semibold text-[#12263A]"
+                              >
+                                {assignableRoles.map((r) => (
+                                  <option key={r} value={r}>
+                                    {ROLE_METADATA[r]?.label || r}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#EAF5FD] text-[#1F86CC]">
+                                {ROLE_METADATA[member.role]?.label || member.role}
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-2.5">
+                            <span className={`text-[11px] font-semibold ${member.isActive ? 'text-[#1E8E5A]' : 'text-[#C23B3B]'}`}>
+                              {member.isActive ? 'Active' : 'Revoked'}
+                            </span>
+                          </td>
+                          <td className="p-2.5 text-right">
+                            {canEditTarget ? (
+                              <button
+                                type="button"
+                                disabled={teamActionBusy}
+                                onClick={() =>
+                                  handleRevokeMember(member.id, member.name || member.email || member.userId)
+                                }
+                                className="text-[#C23B3B] hover:underline text-[11px] font-semibold cursor-pointer disabled:opacity-40"
+                              >
+                                Revoke Access
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-[#3E5368]">
+                                {isSelfMember ? 'You' : member.role === 'owner' ? 'Protected Owner' : '—'}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  ) : (
+                    <tr>
+                      <td colSpan={4} className="p-4 text-center text-xs text-[#3E5368]">
+                        {businessId
+                          ? 'No membership records found for this business.'
+                          : 'No verified business workspace selected.'}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
+            </div>
+
+            {/* G2. Invitations & Delivery Status */}
+            <div>
+              <h3 className="font-bold text-[#12263A] text-sm border-b border-[#E8DFCF] pb-2 flex items-center gap-2">
+                <Clock size={16} className="text-[#1F86CC]" /> G2. Invitations & Delivery Status
+              </h3>
+              <div className="overflow-x-auto mt-3 border border-[#E8DFCF] rounded-lg">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#FFFBF3] border-b border-[#E8DFCF] text-[#3E5368] font-semibold">
+                    <tr>
+                      <th className="p-2.5">Recipient</th>
+                      <th className="p-2.5">Role</th>
+                      <th className="p-2.5">Status</th>
+                      <th className="p-2.5">Delivery</th>
+                      <th className="p-2.5">Expires</th>
+                      <th className="p-2.5 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E8DFCF]">
+                    {teamInvitations.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="p-4 text-center text-xs text-[#3E5368]">
+                          No invitations sent yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      teamInvitations.map((inv) => (
+                        <tr key={inv.id} className="hover:bg-[#FFFBF3]/40">
+                          <td className="p-2.5">
+                            <p className="font-semibold text-[#12263A]">
+                              {inv.invitedEmail || inv.invitedPhone}
+                            </p>
+                            {inv.invitedName && <p className="text-[11px] text-[#3E5368]">{inv.invitedName}</p>}
+                            <span className="text-[10px] uppercase text-[#3E5368]">{inv.invitationMethod}</span>
+                          </td>
+                          <td className="p-2.5">
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#EAF5FD] text-[#1F86CC]">
+                              {ROLE_METADATA[inv.assignedRole]?.label || inv.assignedRole}
+                            </span>
+                          </td>
+                          <td className="p-2.5">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                inv.status === 'accepted'
+                                  ? 'bg-[#E6F6EE] text-[#1E8E5A]'
+                                  : inv.status === 'pending'
+                                  ? 'bg-[#EAF5FD] text-[#1F86CC]'
+                                  : 'bg-[#FDECEC] text-[#C23B3B]'
+                              }`}
+                            >
+                              {inv.status}
+                            </span>
+                          </td>
+                          <td className="p-2.5">
+                            <span className="text-[11px] font-semibold text-[#12263A]">
+                              {inv.deliveryStatus.replace('_', ' ')}
+                            </span>
+                            {inv.deliveryError && (
+                              <p className="text-[10px] text-[#C23B3B] max-w-[200px] truncate" title={inv.deliveryError}>
+                                {inv.deliveryError}
+                              </p>
+                            )}
+                          </td>
+                          <td className="p-2.5 text-[11px] text-[#3E5368]">
+                            {new Date(inv.expiresAt).toLocaleDateString()}
+                          </td>
+                          <td className="p-2.5 text-right space-x-2">
+                            {canManageUsers && (inv.status === 'pending' || inv.status === 'expired') && (
+                              <button
+                                type="button"
+                                disabled={teamActionBusy}
+                                onClick={() => handleResendInvitation(inv.id)}
+                                className="text-[#1F86CC] hover:underline text-[11px] font-semibold cursor-pointer"
+                              >
+                                Resend
+                              </button>
+                            )}
+                            {canManageUsers && inv.status === 'pending' && (
+                              <button
+                                type="button"
+                                disabled={teamActionBusy}
+                                onClick={() => handleRevokeInvitation(inv.id)}
+                                className="text-[#C23B3B] hover:underline text-[11px] font-semibold cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             {/* G3. Visual Permissions Matrix */}
@@ -2300,11 +2623,30 @@ export default function SettingsView({
 
             {/* I2. Live Audit Trail Log */}
             <div>
-              <h3 className="font-bold text-[#12263A] text-sm border-b border-[#E8DFCF] pb-2 flex items-center gap-2">
-                <Clock size={16} className="text-[#1F86CC]" /> I2. Recent Business Audit Trail
-              </h3>
+              <div className="flex items-center justify-between border-b border-[#E8DFCF] pb-2">
+                <h3 className="font-bold text-[#12263A] text-sm flex items-center gap-2">
+                  <Clock size={16} className="text-[#1F86CC]" /> I2. Recent Business Audit Trail
+                </h3>
+                {canViewAudit && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const rows = await fetchServerAuditTrail({ limit: 50 }).catch(() => []);
+                      if (rows.length > 0) {
+                        setRecentAudits(rows);
+                      } else {
+                        const local = await idbGetAll('audit_events').catch(() => []);
+                        setRecentAudits((local || []).slice().reverse().slice(0, 50));
+                      }
+                    }}
+                    className="rounded-lg border border-[#E8DFCF] bg-[#FFFBF3] hover:bg-[#EAF5FD] px-2.5 py-1 text-[11px] font-semibold text-[#1F86CC] cursor-pointer"
+                  >
+                    Refresh Live Feed
+                  </button>
+                )}
+              </div>
               <p className="text-[11px] text-[#3E5368] mt-1">
-                Immutable event stream tracking modifications across documents, parties, and accounts.
+                Immutable event stream tracking modifications across documents, team memberships, parties, and accounts.
               </p>
 
               <div className="overflow-x-auto mt-3 border border-[#E8DFCF] rounded-lg">
@@ -2651,15 +2993,36 @@ export default function SettingsView({
       </div>
 
       {/* ========================================================================= */}
-      {/* MODAL 1: ADD TEAM MEMBER                                                  */}
+      {/* MODAL 1: INVITE TEAM MEMBER (EMAIL OR PHONE OTP)                          */}
       {/* ========================================================================= */}
       {isAddMemberOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-xl bg-white shadow-xl border border-[#E8DFCF] p-5 space-y-4">
-            <h3 className="text-sm font-bold text-[#12263A]">Add Workspace Member</h3>
+            <h3 className="text-sm font-bold text-[#12263A]">Invite Team Member</h3>
             <div className="space-y-3 text-xs">
+              <div className="flex rounded-lg border border-[#E8DFCF] overflow-hidden bg-[#FFFBF3]">
+                <button
+                  type="button"
+                  onClick={() => setNewMember({ ...newMember, method: 'email' })}
+                  className={`flex-1 py-2 font-semibold cursor-pointer ${
+                    newMember.method === 'email' ? 'bg-[#1F86CC] text-white' : 'text-[#3E5368]'
+                  }`}
+                >
+                  Email Invitation
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewMember({ ...newMember, method: 'phone' })}
+                  className={`flex-1 py-2 font-semibold cursor-pointer ${
+                    newMember.method === 'phone' ? 'bg-[#1F86CC] text-white' : 'text-[#3E5368]'
+                  }`}
+                >
+                  Phone (SMS OTP)
+                </button>
+              </div>
+
               <div>
-                <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">Full Name *</label>
+                <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">Recipient Name (Optional)</label>
                 <input
                   type="text"
                   value={newMember.name}
@@ -2669,29 +3032,42 @@ export default function SettingsView({
                 />
               </div>
 
-              <div>
-                <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">Email Address *</label>
-                <input
-                  type="email"
-                  value={newMember.email}
-                  onChange={(e) => setNewMember({ ...newMember, email: e.target.value })}
-                  placeholder="member@company.com"
-                  className="w-full h-9 rounded-lg border border-[#E8DFCF] px-3 bg-[#FFFBF3]"
-                />
-              </div>
+              {newMember.method === 'email' ? (
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">Email Address *</label>
+                  <input
+                    type="email"
+                    value={newMember.email}
+                    onChange={(e) => setNewMember({ ...newMember, email: e.target.value })}
+                    placeholder="member@company.com"
+                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-3 bg-[#FFFBF3]"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">Phone Number (E.164 or 10-digit) *</label>
+                  <input
+                    type="tel"
+                    value={newMember.phone}
+                    onChange={(e) => setNewMember({ ...newMember, phone: e.target.value })}
+                    placeholder="+91 9876543210"
+                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-3 bg-[#FFFBF3] font-mono"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">Assign Role</label>
                 <select
                   value={newMember.role}
-                  onChange={(e) => setNewMember({ ...newMember, role: e.target.value })}
+                  onChange={(e) => setNewMember({ ...newMember, role: e.target.value as BusinessRole })}
                   className="w-full h-9 rounded-lg border border-[#E8DFCF] px-3 bg-[#FFFBF3]"
                 >
-                  <option value="admin">Administrator (Full operational access)</option>
-                  <option value="accountant">Accountant (Ledgers, GST, Banking)</option>
-                  <option value="sales_staff">Sales Staff (Invoicing & Customers)</option>
-                  <option value="inventory_manager">Inventory Manager (Stock & Godowns)</option>
-                  <option value="viewer">Viewer (Read-only)</option>
+                  {assignableRoles.map((r) => (
+                    <option key={r} value={r}>
+                      {ROLE_METADATA[r]?.label || r}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -2699,17 +3075,19 @@ export default function SettingsView({
             <div className="flex justify-end gap-2 pt-2 border-t border-[#E8DFCF]">
               <button
                 type="button"
+                disabled={teamActionBusy}
                 onClick={() => setIsAddMemberOpen(false)}
-                className="px-3 py-1.5 rounded-lg border border-[#E8DFCF] text-xs font-semibold text-[#3E5368] hover:bg-[#FFFBF3]"
+                className="px-3 py-1.5 rounded-lg border border-[#E8DFCF] text-xs font-semibold text-[#3E5368] hover:bg-[#FFFBF3] cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
+                disabled={teamActionBusy || assignableRoles.length === 0}
                 onClick={handleAddTeamMember}
-                className="px-4 py-1.5 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] text-xs font-semibold text-white shadow-2xs"
+                className="px-4 py-1.5 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] text-xs font-semibold text-white shadow-2xs disabled:opacity-50 cursor-pointer"
               >
-                Add User
+                {teamActionBusy ? 'Sending...' : 'Send Invitation'}
               </button>
             </div>
           </div>
@@ -2730,11 +3108,11 @@ export default function SettingsView({
             </p>
 
             <div>
-              <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">New Password (min 6 chars)</label>
+              <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">New Password (min 8 chars)</label>
               <input
                 type="password"
                 required
-                minLength={6}
+                minLength={8}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="••••••••"

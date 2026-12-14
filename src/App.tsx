@@ -24,11 +24,14 @@ import {
   fetchProfile, fetchParties, fetchItems, fetchInvoices, 
   fetchExpenses, fetchAccounts, fetchJournalEntries, fetchPaymentVouchers,
   fetchBankAccounts, fetchWarehouses, clearBusinessIdCache,
+  resolveActiveBusinessContext, BusinessResolutionError, createIntentionalBusiness,
   fetchCloudWorkspaceSnapshot, saveCloudWorkspaceSnapshot,
   upsertInvoice, upsertParty, upsertItem, upsertExpense, 
   insertPaymentVoucher, softDeleteInvoice, deleteParty, deleteItem, deleteExpense,
   upsertProfile
 } from './lib/db';
+import { BusinessRole, ActionPermission, ResourceScope } from './types/workspace';
+import { hasPermission, ROLE_METADATA } from './services/auth/rbacService';
 
 // Inventory & Stock Tracking
 import { 
@@ -92,6 +95,13 @@ import ExpenseModal from './components/ExpenseModal';
 import AuthScreen from './components/AuthScreen';
 import PaymentVoucherModal from './components/modals/PaymentVoucherModal';
 import PartyLedgerModal from './components/modals/PartyLedgerModal';
+import CustomerDetailModal from './components/modals/CustomerDetailModal';
+import { CustomerGroup, HierarchicalParty } from './types/hierarchy';
+import {
+  CustomerSummaryDTO,
+  exportCustomerHierarchy,
+  listCustomerHierarchy,
+} from './services/parties/customerHierarchyClient';
 import CancelInvoiceModal from './components/modals/CancelInvoiceModal';
 import DocumentViewerModal from './components/modals/DocumentViewerModal';
 import { ReceiptVoucherModal } from './components/modals/ReceiptVoucherModal';
@@ -112,10 +122,21 @@ import PartiesView from './features/parties/PartiesView';
 import InventoryView from './features/inventory/InventoryView';
 import AccountingView from './features/accounting/AccountingView';
 import LandingPage from './components/LandingPage';
+import InviteAcceptancePage from './components/InviteAcceptancePage';
+import {
+  listUserBusinesses,
+  createUserBusiness,
+  switchUserBusiness,
+  UserBusinessSummaryClient,
+} from './services/team/teamClientService';
 import { BankingView } from './features/banking/BankingView';
 import ReportsView from './features/reports/ReportsView';
 import ExpensesView from './features/expenses/ExpensesView';
 import SettingsView from './features/settings/SettingsView';
+import StaffClientCollabView from './features/portal/StaffClientCollabView';
+import ClientPortalView from './features/portal/ClientPortalView';
+import { PermissionProvider, canAccessNavigationTab } from './context/PermissionContext';
+import { logAuditEvent } from './services/audit/auditTrailService';
 import NotificationCenter from './components/NotificationCenter';
 import GlobalSearchModal from './components/modals/GlobalSearchModal';
 import ReturnModal from './components/modals/ReturnModal';
@@ -141,6 +162,19 @@ export default function App() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [user, setUser] = useState<any>(null);
   const [session, setSession] = useState<any>(null);
+  const [activeBusinessId, setActiveBusinessId] = useState<string | null>(null);
+  const [activeBusinessRole, setActiveBusinessRole] = useState<BusinessRole | null>(null);
+  const [userBusinesses, setUserBusinesses] = useState<UserBusinessSummaryClient[]>([]);
+  const [businessAuthError, setBusinessAuthError] = useState<{ code: string; message: string } | null>(null);
+  const [newWorkspaceName, setNewWorkspaceName] = useState('');
+  const [inviteToken, setInviteToken] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get('invite');
+    if (q && q.trim()) return q.trim();
+    const match = window.location.pathname.match(/^\/invite\/([^/]+)$/);
+    return match ? decodeURIComponent(match[1]) : null;
+  });
 
   // Business Data State
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -182,10 +216,19 @@ export default function App() {
   // Modals State
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup'>('signin');
-  const [partyModal, setPartyModal] = useState<{ isOpen: boolean; type: PartyType }>({
+  const [partyModal, setPartyModal] = useState<{
+    isOpen: boolean;
+    type: PartyType;
+    partyToEdit?: HierarchicalParty | null;
+  }>({
     isOpen: false,
-    type: 'customer'
+    type: 'customer',
+    partyToEdit: null,
   });
+  const [customerDetailPartyId, setCustomerDetailPartyId] = useState<string | null>(null);
+  const [hierarchySummaries, setHierarchySummaries] = useState<CustomerSummaryDTO[]>([]);
+  const [customerGroups, setCustomerGroups] = useState<CustomerGroup[]>([]);
+  const [portalMode, setPortalMode] = useState(false);
   const [itemModalOpen, setItemModalOpen] = useState(false);
   const [expenseModal, setExpenseModal] = useState<{ isOpen: boolean; expenseToEdit: Expense | null }>({
     isOpen: false,
@@ -319,11 +362,24 @@ export default function App() {
     }
   }, []);
 
-  // Cloud-First: Authoritative Data Loading from Supabase (Relational + Cloud Snapshot fallback)
+  // Cloud-First: Authoritative Data Loading from Supabase (Strictly Membership-Gated)
   const cloudHydratedRef = useRef(false);
+
+  const canPerform = useCallback(
+    (action: ActionPermission, resource: ResourceScope): boolean => {
+      if (!activeBusinessRole) return false;
+      return hasPermission(activeBusinessRole, action, resource);
+    },
+    [activeBusinessRole]
+  );
 
   const loadCloudBusinessData = async (userId: string, authUser?: any) => {
     try {
+      const ctx = await resolveActiveBusinessContext(userId);
+      setActiveBusinessId(ctx.businessId);
+      setActiveBusinessRole(ctx.role);
+      setBusinessAuthError(null);
+
       const [
         cloudProfile,
         cloudParties,
@@ -485,16 +541,31 @@ export default function App() {
       }
 
       cloudHydratedRef.current = true;
+      listUserBusinesses()
+        .then((list) => setUserBusinesses(list))
+        .catch(() => setUserBusinesses([]));
       window.dispatchEvent(new CustomEvent('bg-data-updated'));
-    } catch (err) {
-      console.error('Error loading authoritative cloud data:', err);
-      const localData = await initializeLocalDatabase().catch(() => null);
-      if (localData) {
-        if (localData.invoices) setInvoices(localData.invoices);
-        if (localData.parties) setParties(localData.parties);
-        if (localData.items) setItems(localData.items);
-        if (localData.profile) setProfile(localData.profile);
+    } catch (err: any) {
+      if (err instanceof BusinessResolutionError) {
+        setActiveBusinessId(null);
+        setActiveBusinessRole(null);
+        setBusinessAuthError({ code: err.code, message: err.message });
+        setInvoices([]);
+        setParties([]);
+        setItems([]);
+        setExpenses([]);
+        setPaymentVouchers([]);
+        setJournalEntries([]);
+        setBankAccounts([]);
+        setProfile(DEFAULT_BUSINESS_PROFILE);
+        cloudHydratedRef.current = false;
+        return;
       }
+      console.error('Error loading authoritative cloud data:', err);
+      setBusinessAuthError({
+        code: 'CLOUD_LOAD_FAILED',
+        message: err?.message || 'Unable to verify business membership cleanly.',
+      });
     }
   };
 
@@ -565,6 +636,10 @@ export default function App() {
         currentUserIdRef.current = null;
         cloudHydratedRef.current = false;
         clearBusinessIdCache();
+        setActiveBusinessId(null);
+        setActiveBusinessRole(null);
+        setUserBusinesses([]);
+        setBusinessAuthError(null);
         setUser(null);
         setSession(null);
         setInvoices([]);
@@ -652,7 +727,7 @@ export default function App() {
   // Flush workspace state cleanly with keepalive if user closes or refreshes tab immediately after a change
   useEffect(() => {
     const handlePageHide = () => {
-      if (!user?.id || !cloudHydratedRef.current || !session?.access_token) return;
+      if (!user?.id || !activeBusinessId || !cloudHydratedRef.current || !session?.access_token) return;
       try {
         fetch('/api/workspace/snapshot', {
           method: 'PUT',
@@ -660,6 +735,7 @@ export default function App() {
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${session.access_token}`,
+            'x-business-id': activeBusinessId,
           },
           body: JSON.stringify({ data: latestWorkspaceRef.current }),
         }).catch(() => {});
@@ -669,7 +745,7 @@ export default function App() {
     };
     window.addEventListener('pagehide', handlePageHide);
     return () => window.removeEventListener('pagehide', handlePageHide);
-  }, [user?.id, session?.access_token]);
+  }, [user?.id, activeBusinessId, session?.access_token]);
 
   // Sync active view into session storage to preserve state across tab switches
   useEffect(() => {
@@ -710,6 +786,10 @@ export default function App() {
   // 1. Create / Save Sales Invoice
   const handleSaveSalesInvoice = async (invoice: Invoice, status: InvoiceStatus) => {
     try {
+      if (!canPerform('create', 'sales')) {
+        alert('Unauthorized: your verified role does not permit creating sales invoices.');
+        return;
+      }
       if (!checkPeriodOpen(invoice.date)) return;
       const hsnCheck = await validateDocumentViaBackend('sales', invoice);
       if (!hsnCheck.valid) {
@@ -857,6 +937,10 @@ export default function App() {
   // 2. Create / Save Purchase Bill
   const handleSavePurchaseBill = async (bill: Invoice, status: InvoiceStatus) => {
     try {
+      if (!canPerform('create', 'purchases')) {
+        alert('Unauthorized: your verified role does not permit recording purchase bills.');
+        return;
+      }
       if (!checkPeriodOpen(bill.date)) return;
       const hsnCheck = await validateDocumentViaBackend('purchase', bill);
       if (!hsnCheck.valid) {
@@ -1133,9 +1217,29 @@ export default function App() {
     }
   };
 
-  // 6. Party CRUD
-  const handleSaveParty = async (party: Party) => {
+  const refreshCustomerHierarchy = async () => {
     try {
+      const data = await listCustomerHierarchy({ status: 'all' });
+      setHierarchySummaries(data.items || []);
+      setCustomerGroups(data.groups || []);
+    } catch {
+      // Safe fallback when session or normalized hierarchy endpoint is unavailable
+    }
+  };
+
+  useEffect(() => {
+    if (user?.id && activeBusinessId && currentTab === 'parties') {
+      refreshCustomerHierarchy();
+    }
+  }, [user?.id, activeBusinessId, currentTab]);
+
+  // 6. Party CRUD
+  const handleSaveParty = async (party: HierarchicalParty) => {
+    try {
+      if (!canPerform('create', 'parties')) {
+        alert('Unauthorized: your verified role does not permit creating or modifying parties.');
+        return;
+      }
       await idbPut('parties', party);
       if (user?.id) {
         upsertParty(party, user.id).catch(e => console.error('Cloud party sync error:', e));
@@ -1151,7 +1255,18 @@ export default function App() {
       }
 
       setParties(prev => [party, ...prev.filter(p => p.id !== party.id)]);
-      setPartyModal({ isOpen: false, type: 'customer' });
+      setPartyModal({ isOpen: false, type: 'customer', partyToEdit: null });
+      refreshCustomerHierarchy();
+      logAuditEvent({
+        businessId: activeBusinessId || 'default_business',
+        userId: user?.id || 'local_user',
+        userName: user?.email || 'User',
+        action: 'update',
+        entityType: 'party',
+        entityId: party.id,
+        entityNumber: party.name,
+        afterSnapshot: { name: party.name, gstin: party.gstin, parentPartyId: party.parentPartyId },
+      });
       await refreshPendingCount();
       if (isOnline) triggerSync();
     } catch (err: any) {
@@ -1178,6 +1293,10 @@ export default function App() {
   // 7. Product Master CRUD (Goods, Services, Inventory Tracking)
   const handleSaveProduct = async (productData: Partial<Product>) => {
     try {
+      if (!canPerform('create', 'inventory')) {
+        alert('Unauthorized: your verified role does not permit creating or editing inventory items.');
+        return;
+      }
       const hsnValidation = await validateProductViaBackend(productData);
       if (!hsnValidation.valid) {
         alert(hsnValidation.error || 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.');
@@ -1470,6 +1589,10 @@ export default function App() {
   // 9. Settings CRUD (persists immediately to IDB + Cloud Snapshot + SQL so logos/signatures/fields survive refresh)
   const handleSaveSettings = async (newProfile: BusinessProfile, newCompleteSettings?: any) => {
     try {
+      if (!canPerform('manage_settings', 'settings')) {
+        alert('Unauthorized: your verified role does not permit modifying business settings.');
+        return;
+      }
       const nextComplete = newCompleteSettings || completeSettingsRef.current;
       const updatedProfile: BusinessProfile = {
         ...newProfile,
@@ -2112,11 +2235,63 @@ export default function App() {
       case 'items': return 'Product Inventory';
       case 'accounting': return 'Accounting & Ledgers';
       case 'reports': return 'GST & Sales Reports';
+      case 'client_collab': return 'Client Collaboration';
       case 'expenses': return 'Expenses';
       case 'settings': return 'Settings Centre';
       default: return 'Workspace';
     }
   };
+
+  const handleSwitchBusiness = async (targetBusinessId: string) => {
+    if (!user?.id || targetBusinessId === activeBusinessId) return;
+    try {
+      await switchUserBusiness(targetBusinessId);
+      clearBusinessIdCache(user.id);
+      cloudHydratedRef.current = false;
+      setUserMenuOpen(false);
+      await loadCloudBusinessData(user.id, user);
+      setCurrentTab('dashboard');
+    } catch (err: any) {
+      alert(err?.message || 'Unable to switch business workspace.');
+    }
+  };
+
+  const clearInviteFromUrl = () => {
+    setInviteToken(null);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('invite');
+      if (url.pathname.startsWith('/invite/')) {
+        url.pathname = '/';
+      }
+      window.history.replaceState({}, '', url.toString());
+    }
+  };
+
+  // Invite Acceptance Route View (supports unauthenticated, new, or multi-business users)
+  if (inviteToken) {
+    return (
+      <InviteAcceptancePage
+        token={inviteToken}
+        sessionUser={user ? { id: user.id, email: user.email } : null}
+        onAccepted={async (_joinedBizId) => {
+          clearBusinessIdCache();
+          if (user?.id) {
+            await loadCloudBusinessData(user.id, user);
+          }
+        }}
+        onExit={() => {
+          clearInviteFromUrl();
+          setCurrentTab(user ? 'dashboard' : 'landing');
+        }}
+      />
+    );
+  }
+
+  // Isolated External Client Portal Mode (never mounts internal business dashboard or staff ledgers)
+  if (session && portalMode) {
+    return <ClientPortalView onExitPortalMode={() => setPortalMode(false)} />;
+  }
 
   // Fullscreen Landing Page (Unauthenticated Visitors Always See This First)
   if (currentTab === 'landing' || !session) {
@@ -2159,7 +2334,15 @@ export default function App() {
     );
   }
 
+  const canQuickCreateAny =
+    canPerform('create', 'sales') ||
+    canPerform('create', 'banking') ||
+    canPerform('create', 'purchases') ||
+    canPerform('create', 'parties') ||
+    canPerform('create', 'inventory');
+
   return (
+    <PermissionProvider role={activeBusinessRole} businessId={activeBusinessId}>
     <div className="flex h-screen bg-[#FFF8EC] text-[#12263A] antialiased overflow-hidden font-sans">
       {/* Sidebar Navigation */}
       <Sidebar
@@ -2169,6 +2352,7 @@ export default function App() {
         setIsOpen={setSidebarOpen}
         businessName={profile.name}
         businessGstin={profile.gstin}
+        userRole={activeBusinessRole}
         isCollapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed(prev => !prev)}
       />
@@ -2219,7 +2403,8 @@ export default function App() {
               <Search size={18} />
             </button>
 
-            {/* Quick Action "New" Button with Dropdown */}
+            {/* Quick Action "New" Button with Dropdown (RBAC gated) */}
+            {canQuickCreateAny && (
             <div className="relative" ref={quickActionRef}>
               <button
                 onClick={() => setQuickActionMenuOpen(prev => !prev)}
@@ -2233,45 +2418,56 @@ export default function App() {
 
               {quickActionMenuOpen && (
                 <div className="absolute right-0 mt-2 w-56 bg-white rounded-xl shadow-xl border border-[#E8DFCF] py-1.5 z-50 text-[13px]">
-                  <button
-                    onClick={() => { setQuickActionMenuOpen(false); setCurrentTab('sales-create'); }}
-                    className="flex items-center gap-2.5 w-full px-3.5 py-2 text-left text-[#12263A] hover:bg-[#EAF5FD] transition cursor-pointer font-medium"
-                  >
-                    <Receipt size={16} className="text-[#1F86CC]" />
-                    <span>New Sales Invoice</span>
-                  </button>
-                  <button
-                    onClick={() => { setQuickActionMenuOpen(false); setPaymentVoucherModal({ isOpen: true, defaultType: 'payment_in' }); }}
-                    className="flex items-center gap-2.5 w-full px-3.5 py-2 text-left text-[#12263A] hover:bg-[#EAF5FD] transition cursor-pointer font-medium"
-                  >
-                    <CreditCard size={16} className="text-[#1E8E5A]" />
-                    <span>Record Payment</span>
-                  </button>
-                  <button
-                    onClick={() => { setQuickActionMenuOpen(false); setCurrentTab('purchases-create'); }}
-                    className="flex items-center gap-2.5 w-full px-3.5 py-2 text-left text-[#12263A] hover:bg-[#EAF5FD] transition cursor-pointer font-medium"
-                  >
-                    <ShoppingCart size={16} className="text-[#B85D0F]" />
-                    <span>New Purchase Bill</span>
-                  </button>
+                  {canPerform('create', 'sales') && (
+                    <button
+                      onClick={() => { setQuickActionMenuOpen(false); setCurrentTab('sales-create'); }}
+                      className="flex items-center gap-2.5 w-full px-3.5 py-2 text-left text-[#12263A] hover:bg-[#EAF5FD] transition cursor-pointer font-medium"
+                    >
+                      <Receipt size={16} className="text-[#1F86CC]" />
+                      <span>New Sales Invoice</span>
+                    </button>
+                  )}
+                  {canPerform('create', 'banking') && (
+                    <button
+                      onClick={() => { setQuickActionMenuOpen(false); setPaymentVoucherModal({ isOpen: true, defaultType: 'payment_in' }); }}
+                      className="flex items-center gap-2.5 w-full px-3.5 py-2 text-left text-[#12263A] hover:bg-[#EAF5FD] transition cursor-pointer font-medium"
+                    >
+                      <CreditCard size={16} className="text-[#1E8E5A]" />
+                      <span>Record Payment</span>
+                    </button>
+                  )}
+                  {canPerform('create', 'purchases') && (
+                    <button
+                      onClick={() => { setQuickActionMenuOpen(false); setCurrentTab('purchases-create'); }}
+                      className="flex items-center gap-2.5 w-full px-3.5 py-2 text-left text-[#12263A] hover:bg-[#EAF5FD] transition cursor-pointer font-medium"
+                    >
+                      <ShoppingCart size={16} className="text-[#B85D0F]" />
+                      <span>New Purchase Bill</span>
+                    </button>
+                  )}
                   <div className="my-1 border-t border-[#E8DFCF]" />
-                  <button
-                    onClick={() => { setQuickActionMenuOpen(false); setPartyModal({ isOpen: true, type: 'customer' }); }}
-                    className="flex items-center gap-2.5 w-full px-3.5 py-2 text-left text-[#12263A] hover:bg-[#EAF5FD] transition cursor-pointer font-medium"
-                  >
-                    <Users size={16} className="text-[#14689F]" />
-                    <span>Add Customer / Supplier</span>
-                  </button>
-                  <button
-                    onClick={() => { setQuickActionMenuOpen(false); setItemModalOpen(true); }}
-                    className="flex items-center gap-2.5 w-full px-3.5 py-2 text-left text-[#12263A] hover:bg-[#EAF5FD] transition cursor-pointer font-medium"
-                  >
-                    <Package size={16} className="text-[#E0771A]" />
-                    <span>Add Product / Item</span>
-                  </button>
+                  {canPerform('create', 'parties') && (
+                    <button
+                      onClick={() => { setQuickActionMenuOpen(false); setPartyModal({ isOpen: true, type: 'customer' }); }}
+                      className="flex items-center gap-2.5 w-full px-3.5 py-2 text-left text-[#12263A] hover:bg-[#EAF5FD] transition cursor-pointer font-medium"
+                    >
+                      <Users size={16} className="text-[#14689F]" />
+                      <span>Add Customer / Supplier</span>
+                    </button>
+                  )}
+                  {canPerform('create', 'inventory') && (
+                    <button
+                      onClick={() => { setQuickActionMenuOpen(false); setItemModalOpen(true); }}
+                      className="flex items-center gap-2.5 w-full px-3.5 py-2 text-left text-[#12263A] hover:bg-[#EAF5FD] transition cursor-pointer font-medium"
+                    >
+                      <Package size={16} className="text-[#E0771A]" />
+                      <span>Add Product / Item</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
+            )}
 
             {/* Notification Center */}
             <NotificationCenter onNavigate={(tab) => setCurrentTab(tab)} />
@@ -2300,9 +2496,64 @@ export default function App() {
                   <div className="px-3.5 py-2 border-b border-[#E8DFCF]/70">
                     <p className="font-bold text-[#12263A] truncate">{profile.name || 'Bazaar-Guru Workspace'}</p>
                     <p className="text-[11px] text-[#3E5368] truncate font-mono mt-0.5">{user?.email || 'Logged in'}</p>
+                    {activeBusinessRole && (
+                      <span className="inline-block mt-1 px-2 py-0.5 rounded bg-[#EAF5FD] text-[#1F86CC] text-[10px] font-bold">
+                        {ROLE_METADATA[activeBusinessRole].label}
+                      </span>
+                    )}
                   </div>
 
                   <div className="py-1">
+                    {userBusinesses.length > 0 && (
+                      <div className="px-3.5 py-2 border-b border-[#E8DFCF]/70 space-y-1">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#3E5368]">
+                          Workspaces ({userBusinesses.length})
+                        </p>
+                        <div className="max-h-32 overflow-y-auto space-y-1">
+                          {userBusinesses.map((biz) => (
+                            <button
+                              key={biz.businessId}
+                              type="button"
+                              onClick={() => handleSwitchBusiness(biz.businessId)}
+                              className={`flex items-center justify-between w-full px-2 py-1.5 rounded text-left text-xs transition cursor-pointer ${
+                                biz.businessId === activeBusinessId
+                                  ? 'bg-[#EAF5FD] text-[#1F86CC] font-bold'
+                                  : 'text-[#12263A] hover:bg-[#FFFBF3]'
+                              }`}
+                            >
+                              <span className="truncate">{biz.name}</span>
+                              <span className="text-[10px] uppercase ml-2 shrink-0">{biz.role}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const name = prompt('Enter name for your new business workspace:');
+                        if (!name || !name.trim() || !user?.id) return;
+                        try {
+                          await createUserBusiness(name.trim());
+                          clearBusinessIdCache(user.id);
+                          setUserMenuOpen(false);
+                          await loadCloudBusinessData(user.id, user);
+                        } catch (err: any) {
+                          alert(err?.message || 'Unable to create business.');
+                        }
+                      }}
+                      className="flex items-center gap-2 w-full px-3.5 py-2 text-left text-[#1E8E5A] hover:bg-[#E6F6EE]/50 transition cursor-pointer font-medium text-xs"
+                    >
+                      <Plus size={14} />
+                      <span>New Business Workspace</span>
+                    </button>
+                    <button
+                      onClick={() => { setUserMenuOpen(false); setPortalMode(true); }}
+                      className="flex items-center gap-2 w-full px-3.5 py-2 text-left text-[#12263A] hover:bg-[#EAF5FD] transition cursor-pointer"
+                    >
+                      <Users size={15} className="text-[#E0771A]" />
+                      <span>External Client Portal</span>
+                    </button>
                     <button
                       onClick={() => { setUserMenuOpen(false); setCurrentTab('settings'); }}
                       className="flex items-center gap-2 w-full px-3.5 py-2 text-left text-[#12263A] hover:bg-[#EAF5FD] transition cursor-pointer"
@@ -2329,6 +2580,59 @@ export default function App() {
 
         {/* View Switcher Container */}
         <main className="flex-1 overflow-y-auto p-4 md:p-6 bg-[#FFF8EC]">
+          {businessAuthError && (
+            <div className="mb-4 rounded-xl border border-[#E0771A]/40 bg-white p-4 shadow-2xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold text-[#C23B3B] uppercase tracking-wide">
+                  Workspace Authorization / Schema Notice ({businessAuthError.code})
+                </p>
+                <p className="text-xs text-[#3E5368] mt-1">{businessAuthError.message}</p>
+              </div>
+              {businessAuthError.code === 'NO_ACTIVE_MEMBERSHIP' && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <input
+                    type="text"
+                    value={newWorkspaceName}
+                    onChange={(e) => setNewWorkspaceName(e.target.value)}
+                    placeholder="Business name"
+                    className="h-9 rounded-lg border border-[#E8DFCF] px-3 text-xs bg-[#FFFBF3]"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!user?.id) return;
+                      try {
+                        await createIntentionalBusiness(newWorkspaceName || 'My Business');
+                        clearBusinessIdCache(user.id);
+                        await loadCloudBusinessData(user.id, user);
+                      } catch (e: any) {
+                        alert(e?.message || 'Unable to create business workspace.');
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Create Business Workspace
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          {activeBusinessRole && !canAccessNavigationTab(activeBusinessRole, currentTab) ? (
+            <div className="rounded-xl border border-[#C23B3B]/30 bg-white p-6 shadow-2xs space-y-2">
+              <h3 className="text-sm font-bold text-[#C23B3B]">Access Restricted for Your Role ({activeBusinessRole})</h3>
+              <p className="text-xs text-[#3E5368]">
+                Your verified business role does not permit accessing this module. Contact your business owner or administrator if you require elevated access.
+              </p>
+              <button
+                type="button"
+                onClick={() => setCurrentTab('dashboard')}
+                className="mt-2 rounded-lg bg-[#1F86CC] text-white px-3.5 py-2 text-xs font-semibold cursor-pointer"
+              >
+                Return to Dashboard
+              </button>
+            </div>
+          ) : (
+            <>
           {currentTab === 'dashboard' && (
             <DashboardView
               invoices={invoices}
@@ -2455,14 +2759,32 @@ export default function App() {
 
           {currentTab === 'parties' && (
             <PartiesView
-              parties={parties}
-              onAddParty={(type) => setPartyModal({ isOpen: true, type })}
+              parties={parties as HierarchicalParty[]}
+              hierarchySummaries={hierarchySummaries}
+              customerGroups={customerGroups}
+              onAddParty={(type) => setPartyModal({ isOpen: true, type, partyToEdit: null })}
+              onEditParty={(p) => setPartyModal({ isOpen: true, type: p.type, partyToEdit: p })}
+              onInspectParty={(p) => setCustomerDetailPartyId(p.id)}
               onViewLedger={(party) => setPartyLedgerModal({ isOpen: true, partyId: party.id })}
               onRecordPayment={(party) => setPaymentVoucherModal({
                 isOpen: true,
                 defaultType: party.type === 'supplier' ? 'payment_out' : 'payment_in',
                 partyId: party.id
               })}
+              onExportHierarchy={async () => {
+                try {
+                  const data = await exportCustomerHierarchy();
+                  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `bazaar-guru-customer-hierarchy-${new Date().toISOString().slice(0, 10)}.json`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                } catch (err: any) {
+                  alert(err?.message || 'Unable to export customer hierarchy.');
+                }
+              }}
             />
           )}
 
@@ -2502,15 +2824,23 @@ export default function App() {
           {currentTab === 'reports' && (
             <ReportsView
               invoices={invoices}
-              parties={parties}
+              parties={parties as HierarchicalParty[]}
               items={items}
               expenses={expenses}
               accounts={accounts}
               journalEntries={journalEntries}
+              customerGroups={customerGroups}
               onExportSalesExcel={() => exportInvoicesExcel(invoices.filter(i => i.type !== 'Purchase Invoice'), 'Sales_Invoices')}
               onExportSalesCSV={() => exportInvoicesCSV(invoices.filter(i => i.type !== 'Purchase Invoice'), 'Sales_Invoices')}
               onExportPurchaseExcel={() => exportInvoicesExcel(invoices.filter(i => i.type === 'Purchase Invoice'), 'Purchase_Bills')}
               onExportPurchaseCSV={() => exportInvoicesCSV(invoices.filter(i => i.type === 'Purchase Invoice'), 'Purchase_Bills')}
+            />
+          )}
+
+          {currentTab === 'client_collab' && (
+            <StaffClientCollabView
+              businessId={activeBusinessId}
+              onSwitchToClientPortalView={() => setPortalMode(true)}
             />
           )}
 
@@ -2526,6 +2856,8 @@ export default function App() {
           {currentTab === 'settings' && (
             <SettingsView
               businessProfile={profile}
+              businessId={activeBusinessId}
+              userRole={activeBusinessRole}
               onUpdateProfile={handleSaveSettings}
               onRestoreSuccess={async () => {
                 if (user?.id) {
@@ -2549,6 +2881,8 @@ export default function App() {
               }}
             />
           )}
+            </>
+          )}
         </main>
       </div>
 
@@ -2571,7 +2905,8 @@ export default function App() {
       <PartyLedgerModal
         isOpen={partyLedgerModal.isOpen}
         onClose={() => setPartyLedgerModal({ isOpen: false })}
-        party={parties.find(p => p.id === partyLedgerModal.partyId) || null}
+        party={(parties.find(p => p.id === partyLedgerModal.partyId) as HierarchicalParty) || null}
+        allParties={parties as HierarchicalParty[]}
         invoices={invoices}
         vouchers={paymentVouchers}
       />
@@ -2597,9 +2932,24 @@ export default function App() {
       {/* 5. Party (Customer / Supplier) Modal */}
       <PartyModal
         isOpen={partyModal.isOpen}
-        onClose={() => setPartyModal({ isOpen: false, type: 'customer' })}
+        onClose={() => setPartyModal({ isOpen: false, type: 'customer', partyToEdit: null })}
         onSave={handleSaveParty}
         type={partyModal.type}
+        partyToEdit={partyModal.partyToEdit}
+        availableParents={parties as HierarchicalParty[]}
+      />
+
+      <CustomerDetailModal
+        isOpen={Boolean(customerDetailPartyId)}
+        party={(parties.find((p) => p.id === customerDetailPartyId) as HierarchicalParty) || null}
+        allParties={parties as HierarchicalParty[]}
+        allGroups={customerGroups}
+        onClose={() => setCustomerDetailPartyId(null)}
+        onEditParty={(p) => {
+          setCustomerDetailPartyId(null);
+          setPartyModal({ isOpen: true, type: p.type, partyToEdit: p });
+        }}
+        onRefreshHierarchy={refreshCustomerHierarchy}
       />
 
             {/* Inventory Management Modals */}
@@ -2763,5 +3113,6 @@ export default function App() {
         }}
       />
     </div>
+    </PermissionProvider>
   );
 }

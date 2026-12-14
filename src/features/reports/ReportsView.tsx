@@ -18,14 +18,19 @@ import {
   generateItemProfitability
 } from '../../services/accounting/financialReports';
 import { formatCurrency, formatDate } from '../../utils/formatters';
+import { CustomerBranch, CustomerGroup, HierarchicalParty } from '../../types/hierarchy';
+import { computeHierarchicalAgeingReport } from '../../services/accounting/hierarchicalLedger';
+import { convertToCSV, downloadCSV } from '../../utils/exportHelpers';
 
 interface ReportsViewProps {
   invoices: Invoice[];
-  parties: Party[];
+  parties: HierarchicalParty[];
   items: Item[];
   expenses: Expense[];
   accounts: Account[];
   journalEntries: JournalEntry[];
+  branches?: CustomerBranch[];
+  customerGroups?: CustomerGroup[];
   onExportSalesExcel: () => void;
   onExportSalesCSV: () => void;
   onExportPurchaseExcel: () => void;
@@ -39,14 +44,19 @@ export default function ReportsView({
   expenses,
   accounts,
   journalEntries,
+  branches = [],
+  customerGroups = [],
   onExportSalesExcel,
   onExportSalesCSV,
   onExportPurchaseExcel,
   onExportPurchaseCSV,
 }: ReportsViewProps) {
   const [activeReportTab, setActiveReportTab] = useState<
-    'pnl' | 'balance_sheet' | 'cash_flow' | 'daybook' | 'trial' | 'general_ledger' | 'profitability' | 'tax' | 'registers'
+    'pnl' | 'balance_sheet' | 'cash_flow' | 'daybook' | 'trial' | 'general_ledger' | 'profitability' | 'tax' | 'hierarchy_ageing' | 'registers'
   >('pnl');
+  const [ageingGroupBy, setAgeingGroupBy] = useState<'party' | 'parent_consolidated' | 'branch' | 'customer_group'>('parent_consolidated');
+  const [ageingAsOfDate, setAgeingAsOfDate] = useState(new Date().toISOString().slice(0, 10));
+  const [ageingFy, setAgeingFy] = useState('');
 
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -222,6 +232,7 @@ export default function ReportsView({
           { id: 'general_ledger', label: 'General Ledger' },
           { id: 'profitability', label: 'Item Profitability' },
           { id: 'tax', label: 'GST Registers' },
+          { id: 'hierarchy_ageing', label: 'Customer Hierarchy & Ageing' },
           { id: 'registers', label: 'Export Registers' },
         ]}
       />
@@ -679,7 +690,117 @@ export default function ReportsView({
         </div>
       )}
 
-      {/* TAB 9: EXPORT REGISTERS */}
+      {/* TAB 9: HIERARCHICAL CUSTOMER AGEING */}
+      {activeReportTab === 'hierarchy_ageing' && (() => {
+        const ageingRows = computeHierarchicalAgeingReport({
+          groupBy: ageingGroupBy,
+          asOfDate: ageingAsOfDate || new Date().toISOString().slice(0, 10),
+          parties,
+          branches,
+          groups: customerGroups,
+          invoices,
+          financialYear: ageingFy || undefined,
+        });
+        return (
+          <div className="bg-white rounded-xl border border-[#E8DFCF] p-4 shadow-2xs space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-[#E8DFCF] pb-3">
+              <div>
+                <h3 className="font-bold text-[#12263A] text-sm">Receivables Ageing by Hierarchy (Zero Double-Counting)</h3>
+                <p className="text-xs text-[#3E5368]">Consolidated parent, entity-level, and branch-level receivables deduplicated cleanly by invoice ID.</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  value={ageingGroupBy}
+                  onChange={(e) => setAgeingGroupBy(e.target.value as any)}
+                  className="h-9 rounded-lg border border-[#E8DFCF] bg-[#FFFBF3] px-2.5 text-[#12263A]"
+                >
+                  <option value="parent_consolidated">Parent Consolidated</option>
+                  <option value="party">Individual Customer / Child</option>
+                  <option value="branch">Physical Branch</option>
+                  <option value="customer_group">Customer Group</option>
+                </select>
+                <input
+                  type="date"
+                  value={ageingAsOfDate}
+                  onChange={(e) => setAgeingAsOfDate(e.target.value)}
+                  className="h-9 rounded-lg border border-[#E8DFCF] bg-[#FFFBF3] px-2.5 text-[#12263A]"
+                />
+                <select
+                  value={ageingFy}
+                  onChange={(e) => setAgeingFy(e.target.value)}
+                  className="h-9 rounded-lg border border-[#E8DFCF] bg-[#FFFBF3] px-2.5 text-[#12263A]"
+                >
+                  <option value="">All FYs</option>
+                  <option value="2024-25">FY 2024-25</option>
+                  <option value="2025-26">FY 2025-26</option>
+                  <option value="2026-27">FY 2026-27</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const csv = convertToCSV(ageingRows.map((r) => ({
+                      Entity: r.label,
+                      Scope: r.entityType,
+                      Current: r.current,
+                      '1-30 Days': r.days1to30,
+                      '31-60 Days': r.days31to60,
+                      '61-90 Days': r.days61to90,
+                      '90+ Days': r.days90Plus,
+                      Total: r.totalOutstanding,
+                    })));
+                    downloadCSV(csv, `bazaar-guru-hierarchy-ageing-${ageingAsOfDate}.csv`);
+                  }}
+                  className="h-9 px-3 rounded-lg bg-[#1F86CC] text-white font-semibold hover:bg-[#166EA8] cursor-pointer"
+                >
+                  Export CSV
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-[#E8DFCF] text-[10px] font-bold uppercase text-[#3E5368]">
+                    <th className="py-2 pr-3">Customer / Group / Branch</th>
+                    <th className="py-2 text-right">Current</th>
+                    <th className="py-2 text-right">1–30d</th>
+                    <th className="py-2 text-right">31–60d</th>
+                    <th className="py-2 text-right">61–90d</th>
+                    <th className="py-2 text-right">90+d</th>
+                    <th className="py-2 text-right">Total Due</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E8DFCF]">
+                  {ageingRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-6 text-center text-[#3E5368]">
+                        No open receivable invoices as of {ageingAsOfDate}.
+                      </td>
+                    </tr>
+                  ) : (
+                    ageingRows.map((r) => (
+                      <tr key={r.rowId} className="hover:bg-[#FFFBF3]">
+                        <td className="py-2.5 pr-3">
+                          <div className="font-semibold text-[#12263A]">{r.label}</div>
+                          {r.subLabel && <div className="text-[10px] text-[#3E5368]">{r.subLabel}</div>}
+                        </td>
+                        <td className="py-2.5 text-right tabular-nums">{formatCurrency(r.current)}</td>
+                        <td className="py-2.5 text-right tabular-nums">{formatCurrency(r.days1to30)}</td>
+                        <td className="py-2.5 text-right tabular-nums">{formatCurrency(r.days31to60)}</td>
+                        <td className="py-2.5 text-right tabular-nums">{formatCurrency(r.days61to90)}</td>
+                        <td className="py-2.5 text-right tabular-nums text-[#C23B3B] font-semibold">{formatCurrency(r.days90Plus)}</td>
+                        <td className="py-2.5 text-right tabular-nums font-bold text-[#12263A]">{formatCurrency(r.totalOutstanding)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* TAB 10: EXPORT REGISTERS */}
       {activeReportTab === 'registers' && (
         <div className="bg-white rounded-xl border border-[#E8DFCF] p-4 shadow-2xs space-y-4">
           <div>

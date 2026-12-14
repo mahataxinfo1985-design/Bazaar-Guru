@@ -50,27 +50,53 @@ CREATE TABLE IF NOT EXISTS public.businesses (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
 );
 
--- Business Members (Team & Access Control)
+-- Business Members (Team & Access Control - Canonical 9 Roles)
 CREATE TABLE IF NOT EXISTS public.business_members (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   business_id UUID NOT NULL REFERENCES public.businesses(id) ON DELETE CASCADE,
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-  role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'accountant', 'salesperson', 'viewer')) DEFAULT 'owner',
+  role TEXT NOT NULL CHECK (
+    role IN (
+      'owner', 'admin', 'accountant', 'sales_manager', 'sales_staff',
+      'purchase_manager', 'inventory_manager', 'cashier', 'viewer'
+    )
+  ) DEFAULT 'owner',
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  invited_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  revoked_at TIMESTAMPTZ,
+  revoked_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
   CONSTRAINT unique_business_user UNIQUE (business_id, user_id)
 );
 
--- Helper function to verify membership without recursive RLS
+-- Hardened non-recursive SECURITY DEFINER membership helpers (synced with 2026121402_phase1_*)
 CREATE OR REPLACE FUNCTION public.is_business_member(b_id UUID)
-RETURNS BOOLEAN AS $$
-BEGIN
-  RETURN EXISTS (
-    SELECT 1 FROM public.business_members 
-    WHERE business_id = b_id AND user_id = auth.uid() AND is_active = TRUE
+RETURNS BOOLEAN
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = public, auth
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.business_members
+    WHERE business_id = b_id AND user_id = auth.uid() AND is_active = TRUE AND revoked_at IS NULL
   );
-END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$;
+
+CREATE OR REPLACE FUNCTION public.has_business_role(b_id UUID, allowed_roles TEXT[])
+RETURNS BOOLEAN
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = public, auth
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.business_members
+    WHERE business_id = b_id AND user_id = auth.uid() AND is_active = TRUE AND revoked_at IS NULL
+      AND role = ANY(allowed_roles)
+  );
+$$;
 
 -- ====================================================================
 -- 2. PARTIES (CUSTOMERS & SUPPLIERS)
@@ -620,75 +646,76 @@ CREATE POLICY "profiles_select" ON public.profiles FOR SELECT TO authenticated U
 CREATE POLICY "profiles_insert" ON public.profiles FOR INSERT TO authenticated WITH CHECK (auth.uid() = id);
 CREATE POLICY "profiles_update" ON public.profiles FOR UPDATE TO authenticated USING (auth.uid() = id);
 
--- Businesses: Members can select, Owners can insert/update
+-- Businesses: Members select, Owner/Admin update (owner_id protected by trigger in 2026121403)
 CREATE POLICY "businesses_select" ON public.businesses FOR SELECT TO authenticated 
   USING (owner_id = auth.uid() OR public.is_business_member(id));
 CREATE POLICY "businesses_insert" ON public.businesses FOR INSERT TO authenticated 
   WITH CHECK (owner_id = auth.uid());
 CREATE POLICY "businesses_update" ON public.businesses FOR UPDATE TO authenticated 
-  USING (owner_id = auth.uid() OR public.is_business_member(id));
+  USING (owner_id = auth.uid() OR public.has_business_role(id, ARRAY['owner', 'admin']))
+  WITH CHECK (owner_id = auth.uid() OR public.has_business_role(id, ARRAY['owner', 'admin']));
+CREATE POLICY "businesses_delete" ON public.businesses FOR DELETE TO authenticated
+  USING (owner_id = auth.uid());
 
--- Business Members: Accessible to business members
-CREATE POLICY "members_select" ON public.business_members FOR SELECT TO authenticated 
+-- Business Members: Hardened anti-self-join policies (full triggers & update/delete in 2026121402)
+CREATE POLICY "bm_select" ON public.business_members FOR SELECT TO authenticated 
   USING (user_id = auth.uid() OR public.is_business_member(business_id));
-CREATE POLICY "members_insert" ON public.business_members FOR INSERT TO authenticated 
-  WITH CHECK (user_id = auth.uid() OR public.is_business_member(business_id));
+CREATE POLICY "bm_insert" ON public.business_members FOR INSERT TO authenticated 
+  WITH CHECK (
+    (EXISTS (SELECT 1 FROM public.businesses b WHERE b.id = business_id AND b.owner_id = auth.uid()) AND (user_id <> auth.uid() OR role = 'owner'))
+    OR (public.has_business_role(business_id, ARRAY['admin']) AND user_id <> auth.uid() AND role NOT IN ('owner', 'admin'))
+  );
 
--- Standard tenant isolation macro on all business-owned tables:
--- Allows ALL operations when user is an active member of the business
-CREATE POLICY "parties_all" ON public.parties FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "warehouses_all" ON public.warehouses FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "products_all" ON public.products FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "items_all" ON public.items FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "stock_movements_all" ON public.stock_movements FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "product_batches_all" ON public.product_batches FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "stock_transfers_all" ON public.stock_transfers FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "stock_adjustments_all" ON public.stock_adjustments FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "invoices_all" ON public.invoices FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "invoice_items_all" ON public.invoice_items FOR ALL TO authenticated 
-  USING (invoice_id IN (SELECT id FROM public.invoices WHERE public.is_business_member(business_id) OR business_id = auth.uid()));
-CREATE POLICY "bank_accounts_all" ON public.bank_accounts FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "cash_accounts_all" ON public.cash_accounts FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "fund_transfers_all" ON public.fund_transfers FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "cheque_records_all" ON public.cheque_records FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "bank_statements_all" ON public.bank_statements FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "bank_statement_lines_all" ON public.bank_statement_lines FOR ALL TO authenticated 
-  USING (statement_id IN (SELECT id FROM public.bank_statements WHERE public.is_business_member(business_id) OR business_id = auth.uid()));
-CREATE POLICY "bank_reconciliations_all" ON public.bank_reconciliations FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "accounting_periods_all" ON public.accounting_periods FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "accounts_all" ON public.accounts FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "journal_entries_all" ON public.journal_entries FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "journal_lines_all" ON public.journal_lines FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "payment_vouchers_all" ON public.payment_vouchers FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "payment_allocations_all" ON public.payment_allocations FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "expenses_all" ON public.expenses FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "business_documents_all" ON public.business_documents FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "audit_events_all" ON public.audit_events FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "sync_devices_all" ON public.sync_devices FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
-CREATE POLICY "sync_outbox_log_all" ON public.sync_outbox_log FOR ALL TO authenticated USING (public.is_business_member(business_id) OR business_id = auth.uid());
+-- Role-aware policies on tenant tables (see 2026121404_phase1_tenant_and_audit_rls.sql for complete per-operation policies)
+CREATE POLICY "parties_select" ON public.parties FOR SELECT TO authenticated USING (public.is_business_member(business_id));
+CREATE POLICY "parties_insert" ON public.parties FOR INSERT TO authenticated WITH CHECK (public.has_business_role(business_id, ARRAY['owner', 'admin', 'sales_manager', 'sales_staff', 'purchase_manager']));
+CREATE POLICY "parties_update" ON public.parties FOR UPDATE TO authenticated USING (public.has_business_role(business_id, ARRAY['owner', 'admin', 'accountant', 'sales_manager', 'purchase_manager']));
+CREATE POLICY "parties_delete" ON public.parties FOR DELETE TO authenticated USING (public.has_business_role(business_id, ARRAY['owner', 'admin']));
+
+CREATE POLICY "audit_events_select" ON public.audit_events FOR SELECT TO authenticated USING (public.has_business_role(business_id, ARRAY['owner', 'admin', 'accountant']));
+CREATE POLICY "audit_events_insert" ON public.audit_events FOR INSERT TO authenticated WITH CHECK (public.is_business_member(business_id) AND user_id = auth.uid());
+REVOKE UPDATE, DELETE, TRUNCATE ON public.audit_events FROM anon, authenticated;
 
 -- ====================================================================
--- 10. AUTH TRIGGER (PROFILE & DEFAULT BUSINESS CREATION)
+-- 10. AUTH TRIGGER (PROFILE & FIRST-TIME BUSINESS PROVISIONING)
 -- ====================================================================
 
 CREATE OR REPLACE FUNCTION public.handle_new_user()
-RETURNS trigger AS $$
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth
+AS $$
 DECLARE
   v_biz_id UUID;
   v_biz_name TEXT;
+  v_skip_default_biz BOOLEAN;
 BEGIN
+  v_skip_default_biz :=
+    COALESCE((new.raw_app_meta_data->>'skip_default_business')::BOOLEAN, FALSE)
+    OR (new.raw_user_meta_data ? 'invite_token');
+
+  IF v_skip_default_biz THEN
+    INSERT INTO public.profiles (id, name, email, active_business_id)
+    VALUES (
+      new.id,
+      COALESCE(new.raw_user_meta_data->>'full_name', new.raw_user_meta_data->>'name', 'Team Member'),
+      new.email,
+      NULL
+    )
+    ON CONFLICT (id) DO NOTHING;
+    RETURN new;
+  END IF;
+
   v_biz_name := COALESCE(new.raw_user_meta_data->>'business_name', new.raw_user_meta_data->>'full_name', 'My Business');
 
-  -- Create Business
   INSERT INTO public.businesses (owner_id, name, email)
   VALUES (new.id, v_biz_name, new.email)
   RETURNING id INTO v_biz_id;
 
-  -- Create Membership
-  INSERT INTO public.business_members (business_id, user_id, role)
-  VALUES (v_biz_id, new.id, 'owner');
+  INSERT INTO public.business_members (business_id, user_id, role, is_active)
+  VALUES (v_biz_id, new.id, 'owner', TRUE);
 
-  -- Create Profile
   INSERT INTO public.profiles (id, name, email, active_business_id)
   VALUES (
     new.id,
@@ -700,7 +727,7 @@ BEGIN
 
   RETURN new;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$;
 
 -- Drop trigger if exists and recreate
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;

@@ -1,19 +1,35 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, Users } from 'lucide-react';
 import { Party, PartyType } from '../types';
 import { INDIAN_STATES } from '../utils/gstEngine';
 import { validateParty } from '../services/parties/partyService';
 import { GSTRegistrationType } from '../types/workspace';
+import { HierarchicalParty, PartyHierarchyKind, PartyStatus } from '../types/hierarchy';
 
 interface PartyModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (party: Party) => void;
+  onSave: (party: HierarchicalParty) => void;
   type: PartyType;
+  partyToEdit?: HierarchicalParty | null;
+  availableParents?: HierarchicalParty[];
 }
 
-export default function PartyModal({ isOpen, onClose, onSave, type }: PartyModalProps) {
+export default function PartyModal({
+  isOpen,
+  onClose,
+  onSave,
+  type,
+  partyToEdit,
+  availableParents = [],
+}: PartyModalProps) {
   const [name, setName] = useState('');
+  const [legalName, setLegalName] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [partyKind, setPartyKind] = useState<PartyHierarchyKind>('standalone');
+  const [parentPartyId, setParentPartyId] = useState<string>('');
+  const [dualRole, setDualRole] = useState(false);
+  const [status, setStatus] = useState<PartyStatus>('active');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [gstin, setGstin] = useState('');
@@ -29,15 +45,89 @@ export default function PartyModal({ isOpen, onClose, onSave, type }: PartyModal
   const [openingBalanceType, setOpeningBalanceType] = useState<'debit' | 'credit'>('debit');
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    if (!isOpen) return;
+    if (partyToEdit) {
+      setName(partyToEdit.name || '');
+      setLegalName(partyToEdit.legalName || '');
+      setDisplayName(partyToEdit.displayName || '');
+      setPartyKind(
+        partyToEdit.parentPartyId
+          ? 'child_entity'
+          : partyToEdit.partyKind || 'standalone'
+      );
+      setParentPartyId(partyToEdit.parentPartyId || '');
+      setDualRole(Boolean(partyToEdit.dualRole));
+      setStatus(partyToEdit.status || 'active');
+      setPhone(partyToEdit.phone || '');
+      setEmail(partyToEdit.email || '');
+      setGstin(partyToEdit.gstin || '');
+      setPan(partyToEdit.pan || '');
+      setRegistrationType(partyToEdit.registrationType || (partyToEdit.gstin ? 'regular' : 'unregistered'));
+      setCreditLimit(partyToEdit.creditLimit || 0);
+      setCreditPeriodDays(partyToEdit.creditPeriodDays ?? 30);
+      setState(partyToEdit.state || 'Maharashtra');
+      setBillingAddress(partyToEdit.billingAddress || '');
+      setShippingAddress(partyToEdit.shippingAddress || '');
+      setSameAsBilling(!partyToEdit.shippingAddress || partyToEdit.shippingAddress === partyToEdit.billingAddress);
+      setOpeningBalance(partyToEdit.openingBalance || 0);
+      setOpeningBalanceType(partyToEdit.openingBalanceType || 'debit');
+      setError('');
+    } else {
+      setName('');
+      setLegalName('');
+      setDisplayName('');
+      setPartyKind('standalone');
+      setParentPartyId('');
+      setDualRole(false);
+      setStatus('active');
+      setPhone('');
+      setEmail('');
+      setGstin('');
+      setPan('');
+      setRegistrationType('regular');
+      setCreditLimit(0);
+      setCreditPeriodDays(30);
+      setState('Maharashtra');
+      setBillingAddress('');
+      setShippingAddress('');
+      setSameAsBilling(true);
+      setOpeningBalance(0);
+      setOpeningBalanceType('debit');
+      setError('');
+    }
+  }, [isOpen, partyToEdit]);
+
   if (!isOpen) return null;
+
+  const eligibleParents = availableParents.filter(
+    (p) =>
+      p.id !== partyToEdit?.id &&
+      !p.parentPartyId &&
+      p.status !== 'inactive'
+  );
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
-    const newParty: Party & any = {
-      id: `party_${Date.now()}`,
+    if (partyKind === 'child_entity' && !parentPartyId) {
+      return setError('Select a parent customer for this child customer entity.');
+    }
+
+    const resolvedKind: PartyHierarchyKind =
+      parentPartyId ? 'child_entity' : partyKind === 'parent_group' ? 'parent_group' : 'standalone';
+
+    const newParty: HierarchicalParty = {
+      id: partyToEdit?.id || `party_${Date.now()}`,
       name: name.trim(),
+      legalName: legalName.trim() || undefined,
+      displayName: displayName.trim() || undefined,
+      partyKind: resolvedKind,
+      parentPartyId: resolvedKind === 'child_entity' ? parentPartyId : null,
+      dualRole,
+      status,
+      isActive: status === 'active',
       phone: phone.trim(),
       email: email.trim() || undefined,
       gstin: gstin.trim().toUpperCase() || undefined,
@@ -48,7 +138,11 @@ export default function PartyModal({ isOpen, onClose, onSave, type }: PartyModal
       billingAddress: billingAddress.trim(),
       shippingAddress: (sameAsBilling ? billingAddress.trim() : shippingAddress.trim()) || undefined,
       state,
-      outstandingBalance: openingBalanceType === 'debit' ? openingBalance : -openingBalance,
+      outstandingBalance: partyToEdit
+        ? partyToEdit.outstandingBalance
+        : openingBalanceType === 'debit'
+        ? openingBalance
+        : -openingBalance,
       openingBalance,
       openingBalanceType,
       type,
@@ -60,21 +154,6 @@ export default function PartyModal({ isOpen, onClose, onSave, type }: PartyModal
     }
 
     onSave(newParty);
-    // Reset state
-    setName('');
-    setPhone('');
-    setEmail('');
-    setGstin('');
-    setPan('');
-    setCreditLimit(0);
-    setCreditPeriodDays(30);
-    setState('Maharashtra');
-    setBillingAddress('');
-    setShippingAddress('');
-    setSameAsBilling(true);
-    setOpeningBalance(0);
-    setOpeningBalanceType('debit');
-    setError('');
     onClose();
   };
 
@@ -87,7 +166,9 @@ export default function PartyModal({ isOpen, onClose, onSave, type }: PartyModal
             <div className="p-2 rounded-lg bg-[#EAF5FD] text-[#1F86CC] border border-[#3BA0E6]/30">
               <Users size={18} />
             </div>
-            <h2 className="text-base font-bold text-[#12263A]">Add New {type === 'customer' ? 'Customer' : 'Supplier'}</h2>
+            <h2 className="text-base font-bold text-[#12263A]">
+              {partyToEdit ? 'Edit' : 'Add New'} {type === 'customer' ? 'Customer' : 'Supplier'}
+            </h2>
           </div>
           <button
             type="button"
@@ -121,6 +202,98 @@ export default function PartyModal({ isOpen, onClose, onSave, type }: PartyModal
                 className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-blue-500 focus:outline-hidden"
               />
             </div>
+
+            {/* Legal & Display Name */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                Legal Entity Name
+              </label>
+              <input
+                type="text"
+                value={legalName}
+                onChange={(e) => setLegalName(e.target.value)}
+                placeholder="Registered legal name (optional)"
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-blue-500 focus:outline-hidden"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                Display / Trade Name
+              </label>
+              <input
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Short display name (optional)"
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-blue-500 focus:outline-hidden"
+              />
+            </div>
+
+            {/* Customer Hierarchy Relationship */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                Entity Hierarchy Role
+              </label>
+              <select
+                value={partyKind}
+                onChange={(e) => {
+                  const val = e.target.value as PartyHierarchyKind;
+                  setPartyKind(val);
+                  if (val !== 'child_entity') setParentPartyId('');
+                }}
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-blue-500 focus:outline-hidden bg-white"
+              >
+                <option value="standalone">Standalone Customer</option>
+                <option value="parent_group">Parent Customer (Group Head)</option>
+                <option value="child_entity">Child Customer (Linked Entity)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                Status & Dual Role
+              </label>
+              <div className="flex items-center gap-3">
+                <select
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value as PartyStatus)}
+                  className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-hidden bg-white"
+                >
+                  <option value="active">Active</option>
+                  <option value="inactive">Inactive</option>
+                </select>
+                <label className="flex items-center gap-1.5 text-xs text-slate-600 font-medium cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={dualRole}
+                    onChange={(e) => setDualRole(e.target.checked)}
+                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 h-4 w-4"
+                  />
+                  Also Supplier
+                </label>
+              </div>
+            </div>
+
+            {partyKind === 'child_entity' && (
+              <div className="md:col-span-2">
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                  Parent Customer <span className="text-red-500">*</span>
+                </label>
+                <select
+                  value={parentPartyId}
+                  onChange={(e) => setParentPartyId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-blue-500 focus:outline-hidden bg-white"
+                >
+                  <option value="">-- Select Parent Customer --</option>
+                  {eligibleParents.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} {p.gstin ? `(${p.gstin})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {/* Phone */}
             <div>

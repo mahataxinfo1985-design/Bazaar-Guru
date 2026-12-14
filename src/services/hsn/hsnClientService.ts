@@ -1,4 +1,5 @@
 import { supabase } from '../../lib/supabase';
+import { getCachedBusinessId } from '../../lib/db';
 
 export interface HsnSearchItem {
   code: string;
@@ -50,6 +51,10 @@ async function authHeaders(): Promise<Record<string, string>> {
     } = await supabase.auth.getSession();
     if (session?.access_token) {
       headers['Authorization'] = `Bearer ${session.access_token}`;
+      const bizId = getCachedBusinessId(session.user?.id);
+      if (bizId) {
+        headers['x-business-id'] = bizId;
+      }
     }
   } catch {
     // ignore if unauthenticated
