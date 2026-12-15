@@ -18,14 +18,11 @@ import {
   BarChart3,
   BookOpen,
   Boxes,
-  Building2,
-  ChevronRight,
   DatabaseBackup,
   FolderKanban,
   Landmark,
   LayoutDashboard,
   LogOut,
-  Plus,
   Settings,
   ShoppingCart,
   UserPlus,
@@ -35,12 +32,10 @@ import {
   X,
 } from 'lucide-react-native';
 import { useAuthBusiness } from '../providers/AuthBusinessProvider';
-import { useWorkspaceData } from '../hooks/useWorkspaceData';
 import { useAppStore } from '../store/useAppStore';
 import { BG_COLORS } from '../theme/tokens';
-import { BusinessSelectorModal } from './ui';
 
-const DRAWER_WIDTH = Math.min(Dimensions.get('window').width * 0.84, 320);
+const DRAWER_WIDTH = Math.min(Math.round(Dimensions.get('window').width * 0.74), 282);
 
 export function LeftNavigationDrawer() {
   const router = useRouter();
@@ -50,16 +45,10 @@ export function LeftNavigationDrawer() {
 
   const {
     user,
-    businesses,
-    activeBusinessId,
-    activeBusinessName,
     activeBusinessRole,
-    selectBusiness,
     can,
     signOut,
   } = useAuthBusiness();
-  const { data } = useWorkspaceData();
-  const [switcherOpen, setSwitcherOpen] = useState(false);
 
   const translateX = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
 
@@ -209,8 +198,6 @@ export function LeftNavigationDrawer() {
     },
   ];
 
-  const gstin = data?.profile?.gstin?.trim();
-
   return (
     <>
       <Modal
@@ -230,8 +217,9 @@ export function LeftNavigationDrawer() {
             ]}
           >
             <SafeAreaView style={styles.drawerSafe} edges={['top', 'left', 'bottom']}>
-              {/* Header with Uncropped Bazaar-Guru Logo */}
+              {/* Centered Logo Header */}
               <View style={styles.header}>
+                <View style={{ width: 32 }} />
                 <Image
                   source={require('../assets/logo.png')}
                   style={styles.logo}
@@ -244,26 +232,6 @@ export function LeftNavigationDrawer() {
                   <X size={20} color={BG_COLORS.muted} />
                 </TouchableOpacity>
               </View>
-
-              {/* Business Switcher Banner */}
-              <TouchableOpacity
-                onPress={() => setSwitcherOpen(true)}
-                style={styles.bizBanner}
-                activeOpacity={0.8}
-              >
-                <View style={styles.bizIcon}>
-                  <Building2 size={16} color={BG_COLORS.blue} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.bizName} numberOfLines={1}>
-                    {activeBusinessName || data?.profile?.name || 'My Business'}
-                  </Text>
-                  <Text style={styles.bizMeta} numberOfLines={1}>
-                    GSTIN: {gstin || 'Unregistered'} • {activeBusinessRole || 'member'}
-                  </Text>
-                </View>
-                <ChevronRight size={15} color={BG_COLORS.muted} />
-              </TouchableOpacity>
 
               {/* Scrollable Navigation List */}
               <ScrollView
@@ -321,17 +289,6 @@ export function LeftNavigationDrawer() {
           </Animated.View>
         </View>
       </Modal>
-
-      <BusinessSelectorModal
-        visible={switcherOpen}
-        businesses={businesses}
-        activeBusinessId={activeBusinessId}
-        onSelect={async (bizId) => {
-          setSwitcherOpen(false);
-          await selectBusiness(bizId);
-        }}
-        onClose={() => setSwitcherOpen(false)}
-      />
     </>
   );
 }
@@ -365,8 +322,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   logo: {
-    width: 146,
-    height: 44,
+    width: 132,
+    height: 40,
     resizeMode: 'contain',
   },
   closeBtn: {

@@ -70,6 +70,15 @@ export function mobileOAuthBridgeMiddleware(req: Request, res: Response, next: N
     `bg_mob_oauth_return=; Path=/; Max-Age=0; HttpOnly; ${isHttps ? 'SameSite=None; Secure' : 'SameSite=Lax'}`
   );
 
+  // When Supabase PKCE returns ?code=... or ?error=... on query string, issue a direct HTTP 302
+  // so Android/iOS Custom Tabs return immediately to the mobile app without rendering any HTML page.
+  const qIdx = req.originalUrl.indexOf('?');
+  const rawQuery = qIdx >= 0 ? req.originalUrl.slice(qIdx) : '';
+  if (rawQuery && (/[?&](code|error)=/i.test(rawQuery))) {
+    const sep = returnTo.includes('?') ? '&' + rawQuery.slice(1) : rawQuery;
+    return res.redirect(302, returnTo + sep);
+  }
+
   const safeTargetJson = JSON.stringify(returnTo);
   const html = `<!doctype html>
 <html lang="en">
@@ -79,16 +88,14 @@ export function mobileOAuthBridgeMiddleware(req: Request, res: Response, next: N
   <title>Returning to Bazaar-Guru...</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #FFF8EC; color: #12263A; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 24px; }
-    .card { background: #fff; border: 1px solid #E8DFCF; border-radius: 16px; padding: 28px; max-width: 380px; width: 100%; text-align: center; box-shadow: 0 8px 24px rgba(18,38,58,0.08); }
-    h1 { font-size: 18px; margin: 0 0 8px; }
-    p { font-size: 13px; color: #3E5368; margin: 0 0 20px; }
-    a.btn { display: inline-block; background: #E0771A; color: #fff; text-decoration: none; font-weight: 700; font-size: 14px; padding: 12px 20px; border-radius: 10px; }
+    .card { background: #fff; border: 1px solid #E8DFCF; border-radius: 16px; padding: 24px; max-width: 360px; width: 100%; text-align: center; box-shadow: 0 8px 24px rgba(18,38,58,0.08); }
+    p { font-size: 13px; color: #3E5368; margin: 0 0 16px; }
+    a.btn { display: inline-block; background: #E0771A; color: #fff; text-decoration: none; font-weight: 700; font-size: 14px; padding: 11px 18px; border-radius: 10px; }
   </style>
 </head>
 <body>
   <div class="card">
-    <h1>Signed In Successfully</h1>
-    <p>Returning to your Bazaar-Guru mobile app...</p>
+    <p>Redirecting back to Bazaar-Guru Mobile...</p>
     <a id="openBtn" class="btn" href="#">Open Bazaar-Guru App</a>
   </div>
   <script>
@@ -99,9 +106,20 @@ export function mobileOAuthBridgeMiddleware(req: Request, res: Response, next: N
       var h = window.location.hash || '';
       var sep = (q && base.indexOf('?') !== -1) ? '&' + q.slice(1) : q;
       var target = base + sep + h;
+      var navTarget = target;
+      if (/android/i.test(navigator.userAgent || '')) {
+        if (/^exp:\\/\\//i.test(target)) {
+          navTarget = target.replace(/^exp:\\/\\//i, 'intent://') + '#Intent;scheme=exp;package=host.exp.exponent;end';
+        } else if (/^bazaarguru:\\/\\//i.test(target)) {
+          navTarget = target.replace(/^bazaarguru:\\/\\//i, 'intent://') + '#Intent;scheme=bazaarguru;package=com.bazaarguru.app;end';
+        }
+      }
       var btn = document.getElementById('openBtn');
-      if (btn) btn.setAttribute('href', target);
+      if (btn) btn.setAttribute('href', navTarget);
       window.location.replace(target);
+      if (navTarget !== target) {
+        setTimeout(function () { window.location.replace(navTarget); }, 250);
+      }
     })();
   </script>
 </body>
@@ -151,28 +169,17 @@ export function createMobileSyncRouter(options?: {
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Connecting to Google...</title>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #FFF8EC; color: #12263A; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 24px; }
-    .card { background: #fff; border: 1px solid #E8DFCF; border-radius: 16px; padding: 28px; max-width: 380px; width: 100%; text-align: center; box-shadow: 0 8px 24px rgba(18,38,58,0.08); }
-    h1 { font-size: 18px; margin: 0 0 8px; }
-    p { font-size: 13px; color: #3E5368; margin: 0 0 20px; }
-    a.btn { display: inline-block; background: #E0771A; color: #fff; text-decoration: none; font-weight: 700; font-size: 14px; padding: 12px 20px; border-radius: 10px; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #FFF8EC; color: #3E5368; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; font-size: 13px; }
   </style>
 </head>
 <body>
-  <div class="card">
-    <h1>Opening Google Sign-In...</h1>
-    <p>Please complete sign-in with your Google account to return to Bazaar-Guru Mobile.</p>
-    <a id="continueBtn" class="btn" href="#">Continue to Google</a>
-  </div>
+  <div>Redirecting to Google Sign-In...</div>
   <script>
     (function () {
       var payload = JSON.stringify({ returnTo: ${safeReturnJson}, exp: Date.now() + 600000 });
       try { localStorage.setItem('bg_mob_oauth_return', payload); } catch (e) {}
       try { sessionStorage.setItem('bg_mob_oauth_return', payload); } catch (e) {}
-      var target = ${safeAuthJson};
-      var btn = document.getElementById('continueBtn');
-      if (btn) btn.setAttribute('href', target);
-      window.location.replace(target);
+      window.location.replace(${safeAuthJson});
     })();
   </script>
 </body>

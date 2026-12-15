@@ -944,12 +944,20 @@ test('Mobile-Desktop Complete 5-Area Parity Suite', async (t) => {
     assert.ok(startHtml.includes('bg_mob_oauth_return'));
     assert.ok(startHtml.includes(`${supaUrl}/auth/v1/authorize?provider=google`));
 
-    // Landing on `/` with cookie serves mobile OAuth bridge HTML forwarding search & hash back to Expo Go
+    // Landing on `/` with cookie & ?code= issues an immediate HTTP 302 redirect back to mobile app (no intermediate HTML)
     const handoff = await fetch(`${base}/?code=pkce_test_code`, {
+      redirect: 'manual',
       headers: { cookie: `bg_mob_oauth_return=${encodeURIComponent(goodReturn)}` },
     });
-    assert.equal(handoff.status, 200);
-    const html = await handoff.text();
+    assert.equal(handoff.status, 302);
+    assert.equal(handoff.headers.get('location'), `${goodReturn}?code=pkce_test_code`);
+
+    // Landing on `/` without query string serves hash-forwarding fallback HTML
+    const hashFallback = await fetch(`${base}/`, {
+      headers: { cookie: `bg_mob_oauth_return=${encodeURIComponent(goodReturn)}` },
+    });
+    assert.equal(hashFallback.status, 200);
+    const html = await hashFallback.text();
     assert.ok(html.includes('exp://192.168.1.5:8081/--/auth/callback'));
     assert.ok(html.includes('window.location.replace'));
   });

@@ -5,6 +5,7 @@ interface AppTransientState {
   activeBusinessId: string | null;
   activeBusinessName: string | null;
   activeBusinessRole: BusinessRole | null;
+  workspaceConfirmed: boolean;
   isOnline: boolean;
   biometricEnabled: boolean;
   isLocked: boolean;
@@ -15,6 +16,7 @@ interface AppTransientState {
     name: string | null;
     role: BusinessRole | null;
   }) => void;
+  setWorkspaceConfirmed: (confirmed: boolean) => void;
   setOnline: (online: boolean) => void;
   setBiometricEnabled: (enabled: boolean) => void;
   setLocked: (locked: boolean) => void;
@@ -27,6 +29,7 @@ export const useAppStore = create<AppTransientState>((set) => ({
   activeBusinessId: null,
   activeBusinessName: null,
   activeBusinessRole: null,
+  workspaceConfirmed: false,
   isOnline: true,
   biometricEnabled: false,
   isLocked: false,
@@ -38,6 +41,7 @@ export const useAppStore = create<AppTransientState>((set) => ({
       activeBusinessName: biz.name,
       activeBusinessRole: biz.role,
     }),
+  setWorkspaceConfirmed: (workspaceConfirmed) => set({ workspaceConfirmed }),
   setOnline: (isOnline) => set({ isOnline }),
   setBiometricEnabled: (biometricEnabled) => set({ biometricEnabled }),
   setLocked: (isLocked) => set({ isLocked }),
@@ -48,6 +52,7 @@ export const useAppStore = create<AppTransientState>((set) => ({
       activeBusinessId: null,
       activeBusinessName: null,
       activeBusinessRole: null,
+      workspaceConfirmed: false,
       isLocked: false,
       drawerOpen: false,
       lastSyncedAt: null,

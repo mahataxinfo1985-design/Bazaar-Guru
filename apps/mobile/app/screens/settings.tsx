@@ -154,6 +154,38 @@ export default function SettingsScreen() {
         subtitle={`${user?.email || 'Account'} • Role: ${activeBusinessRole || 'member'}`}
       />
 
+      {/* Active Workspace & Quick Switcher Card */}
+      <BgCard style={{ gap: 10 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <View style={{ width: 34, height: 34, borderRadius: 9, backgroundColor: BG_COLORS.blueSoft, alignItems: 'center', justifyContent: 'center' }}>
+            <Building2 size={17} color={BG_COLORS.blue} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 13.5, fontWeight: '800', color: BG_COLORS.navy }}>
+              {activeBusinessName || 'My Business'}
+            </Text>
+            <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
+              Role: {activeBusinessRole || 'member'} • {businesses.length} workspace(s)
+            </Text>
+          </View>
+        </View>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flex: 1 }}>
+            <OutlineButton
+              title="Switch Workspace"
+              color={BG_COLORS.blue}
+              onPress={() => setSwitcherOpen(true)}
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <OutlineButton
+              title="Manage All"
+              onPress={() => router.push('/workspace-select')}
+            />
+          </View>
+        </View>
+      </BgCard>
+
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
         {(
           [
@@ -252,16 +284,12 @@ export default function SettingsScreen() {
       {section === 'security' ? (
         <>
           <BgCard style={{ gap: 8 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Building2 size={16} color={BG_COLORS.blue} />
-              <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
-                Active Workspace: {activeBusinessName || 'My Business'}
-              </Text>
-            </View>
+            <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
+              Account Session & Cloud Sync
+            </Text>
             <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
               Last cloud sync: {lastSyncedAt ? new Date(lastSyncedAt).toLocaleString() : 'Live'}
             </Text>
-            <OutlineButton title="Switch Business Workspace" onPress={() => setSwitcherOpen(true)} />
           </BgCard>
 
           <BgCard style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>

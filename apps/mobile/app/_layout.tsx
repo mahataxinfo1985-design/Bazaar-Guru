@@ -14,12 +14,14 @@ import {
 } from '../providers/AuthBusinessProvider';
 import { LeftNavigationDrawer } from '../components/LeftNavigationDrawer';
 import { BiometricLockOverlay } from '../components/ui';
+import { useAppStore } from '../store/useAppStore';
 import { BG_COLORS } from '../theme/tokens';
 
 WebBrowser.maybeCompleteAuthSession();
 
 function RootNavigationGate() {
   const { session, authLoading, isLocked, unlockWithBiometrics, signOut } = useAuthBusiness();
+  const workspaceConfirmed = useAppStore((s) => s.workspaceConfirmed);
   const segments = useSegments();
   const router = useRouter();
 
@@ -87,12 +89,15 @@ function RootNavigationGate() {
     if (authLoading) return;
     const inAuthGroup = segments[0] === '(auth)';
     const onInviteScreen = segments[0] === 'invite';
+    const onWorkspaceSelect = segments[0] === 'workspace-select';
     if (!session && !inAuthGroup && !onInviteScreen) {
       router.replace('/(auth)/landing');
     } else if (session && inAuthGroup) {
-      router.replace('/(tabs)/dashboard');
+      router.replace(workspaceConfirmed ? '/(tabs)/dashboard' : '/workspace-select');
+    } else if (session && !workspaceConfirmed && !onWorkspaceSelect && !onInviteScreen) {
+      router.replace('/workspace-select');
     }
-  }, [session, authLoading, segments, router]);
+  }, [session, authLoading, workspaceConfirmed, segments, router]);
 
   return (
     <>
@@ -100,12 +105,14 @@ function RootNavigationGate() {
         screenOptions={{
           headerStyle: { backgroundColor: BG_COLORS.white },
           headerTintColor: BG_COLORS.navy,
+          headerTitleAlign: 'center',
           headerTitleStyle: { fontWeight: '700', fontSize: 16 },
           contentStyle: { backgroundColor: BG_COLORS.background },
         }}
       >
         <Stack.Screen name="index" options={{ headerShown: false }} />
         <Stack.Screen name="(auth)" options={{ headerShown: false }} />
+        <Stack.Screen name="workspace-select" options={{ title: 'Select Workspace', headerBackVisible: false }} />
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="invite" options={{ title: 'Team Invitation' }} />
         <Stack.Screen name="screens/create-invoice" options={{ title: 'New Document' }} />

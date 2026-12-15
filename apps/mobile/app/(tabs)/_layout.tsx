@@ -157,6 +157,7 @@ export default function TabsLayout() {
         screenOptions={{
           headerStyle: { backgroundColor: BG_COLORS.white },
           headerTintColor: BG_COLORS.navy,
+          headerTitleAlign: 'center',
           headerTitleStyle: { fontWeight: '800', fontSize: 16 },
           headerLeft: () => (
             <TouchableOpacity

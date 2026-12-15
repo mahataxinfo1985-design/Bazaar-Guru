@@ -4,6 +4,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { ROLE_METADATA } from '@permissions';
 import { mobileApi } from '../lib/api';
 import { useAuthBusiness } from '../providers/AuthBusinessProvider';
+import { useAppStore } from '../store/useAppStore';
 import { BG_COLORS } from '../theme/tokens';
 import { Badge, BgCard, OutlineButton, PrimaryButton, ScreenShell } from '../components/ui';
 
@@ -38,6 +39,7 @@ export default function InviteAcceptanceScreen() {
       const res = await mobileApi.acceptInvitation(rawToken);
       await refreshBusinesses();
       await selectBusiness(res.businessId);
+      useAppStore.getState().setWorkspaceConfirmed(true);
       Alert.alert(
         'Invitation Accepted',
         `You joined ${res.businessName} as ${ROLE_METADATA[res.role]?.label || res.role}.`,

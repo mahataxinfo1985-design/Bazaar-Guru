@@ -28,8 +28,19 @@
           localStorage.removeItem('bg_mob_oauth_return');
           var sep = q && parsed.returnTo.indexOf('?') !== -1 ? '&' + q.slice(1) : q;
           var target = parsed.returnTo + sep + h;
+          var navTarget = target;
+          if (/android/i.test(navigator.userAgent || '')) {
+            if (/^exp:\/\//i.test(target)) {
+              navTarget = target.replace(/^exp:\/\//i, 'intent://') + '#Intent;scheme=exp;package=host.exp.exponent;end';
+            } else if (/^bazaarguru:\/\//i.test(target)) {
+              navTarget = target.replace(/^bazaarguru:\/\//i, 'intent://') + '#Intent;scheme=bazaarguru;package=com.bazaarguru.app;end';
+            }
+          }
           window.__BG_MOB_OAUTH_TARGET__ = target;
           window.location.replace(target);
+          if (navTarget !== target) {
+            setTimeout(function () { window.location.replace(navTarget); }, 250);
+          }
           document.addEventListener('DOMContentLoaded', function () {
             var root = document.getElementById('root');
             if (!root) return;
@@ -37,18 +48,14 @@
             var wrap = document.createElement('div');
             wrap.style.cssText = 'min-height:100vh;display:flex;align-items:center;justify-content:center;background:#FFF8EC;padding:24px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;';
             var card = document.createElement('div');
-            card.style.cssText = 'background:#fff;border:1px solid #E8DFCF;border-radius:16px;padding:28px;max-width:380px;width:100%;text-align:center;box-shadow:0 8px 24px rgba(18,38,58,0.08);';
-            var h1 = document.createElement('h1');
-            h1.textContent = 'Signed In Successfully';
-            h1.style.cssText = 'font-size:18px;margin:0 0 8px;color:#12263A;';
+            card.style.cssText = 'background:#fff;border:1px solid #E8DFCF;border-radius:16px;padding:24px;max-width:360px;width:100%;text-align:center;box-shadow:0 8px 24px rgba(18,38,58,0.08);';
             var p = document.createElement('p');
-            p.textContent = 'Returning to your Bazaar-Guru mobile app...';
-            p.style.cssText = 'font-size:13px;color:#3E5368;margin:0 0 20px;';
+            p.textContent = 'Redirecting back to Bazaar-Guru Mobile...';
+            p.style.cssText = 'font-size:13px;color:#3E5368;margin:0 0 16px;';
             var a = document.createElement('a');
             a.textContent = 'Open Bazaar-Guru App';
-            a.href = target;
+            a.href = navTarget;
             a.style.cssText = 'display:inline-block;background:#E0771A;color:#fff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 20px;border-radius:10px;';
-            card.appendChild(h1);
             card.appendChild(p);
             card.appendChild(a);
             wrap.appendChild(card);
