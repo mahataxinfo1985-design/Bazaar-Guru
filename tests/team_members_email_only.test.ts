@@ -14,6 +14,7 @@ import {
   InvitationEmailPayload,
   UnconfiguredEmailProvider,
   renderInvitationEmailTemplate,
+  resolveAppBaseUrl,
 } from '../server/services/emailProvider';
 import {
   BusinessInvitationRecord,
@@ -734,6 +735,29 @@ describe('Team Members Email-Only Collaboration (Brevo + RBAC + UUID-Free Client
       assert.strictEqual(src.includes('Supabase Auth User UUID'), false, `${rel} must not ask for Auth UUIDs`);
       assert.strictEqual(src.includes('Staff Auth User UUID'), false, `${rel} must not ask for Staff UUIDs`);
       assert.strictEqual(src.includes('Phone (SMS OTP)'), false, `${rel} must not offer SMS OTP UI`);
+    }
+  });
+
+  it('resolveAppBaseUrl prefers live non-localhost origin over leftover localhost APP_BASE_URL', () => {
+    const prevBase = process.env.APP_BASE_URL;
+    const prevUrl = process.env.APP_URL;
+    try {
+      process.env.APP_BASE_URL = 'http://localhost:3001';
+      delete process.env.APP_URL;
+      assert.strictEqual(
+        resolveAppBaseUrl('https://bazaar-guru.onrender.com'),
+        'https://bazaar-guru.onrender.com'
+      );
+      process.env.APP_BASE_URL = 'https://custom.bazaarguru.in/';
+      assert.strictEqual(
+        resolveAppBaseUrl('https://bazaar-guru.onrender.com'),
+        'https://custom.bazaarguru.in'
+      );
+    } finally {
+      if (prevBase !== undefined) process.env.APP_BASE_URL = prevBase;
+      else delete process.env.APP_BASE_URL;
+      if (prevUrl !== undefined) process.env.APP_URL = prevUrl;
+      else delete process.env.APP_URL;
     }
   });
 });

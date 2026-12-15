@@ -46,6 +46,24 @@ function handleTeamError(res: Response, err: any) {
   });
 }
 
+function getPublicOrigin(req: AuthenticatedRequest): string | undefined {
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (originHeader && /^https?:\/\//i.test(originHeader) && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(originHeader)) {
+    return originHeader;
+  }
+  const forwardedHost =
+    (typeof req.headers['x-forwarded-host'] === 'string' && req.headers['x-forwarded-host'].split(',')[0].trim()) ||
+    req.get('host');
+  if (forwardedHost) {
+    const forwardedProto =
+      (typeof req.headers['x-forwarded-proto'] === 'string' && req.headers['x-forwarded-proto'].split(',')[0].trim()) ||
+      req.protocol ||
+      'https';
+    return `${forwardedProto}://${forwardedHost}`;
+  }
+  return originHeader || undefined;
+}
+
 function verifyRouteBusinessMatch(req: AuthenticatedRequest, res: Response): boolean {
   const paramBizId = req.params.businessId;
   if (!paramBizId || paramBizId !== req.businessId) {
@@ -215,9 +233,7 @@ export function createBusinessTeamRouter(options?: {
             code: 'EMAIL_ONLY_POLICY',
           });
         }
-        const origin =
-          (typeof req.headers.origin === 'string' && req.headers.origin) ||
-          (req.get('host') ? `${req.protocol}://${req.get('host')}` : undefined);
+        const origin = getPublicOrigin(req);
 
         const result = await service.createAndSendInvitation({
           businessId: req.businessId!,
@@ -252,9 +268,7 @@ export function createBusinessTeamRouter(options?: {
     async (req: AuthenticatedRequest, res) => {
       if (!verifyRouteBusinessMatch(req, res)) return;
       try {
-        const origin =
-          (typeof req.headers.origin === 'string' && req.headers.origin) ||
-          (req.get('host') ? `${req.protocol}://${req.get('host')}` : undefined);
+        const origin = getPublicOrigin(req);
 
         const result = await service.resendInvitation({
           businessId: req.businessId!,

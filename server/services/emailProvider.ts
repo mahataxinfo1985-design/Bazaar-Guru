@@ -26,17 +26,31 @@ export interface EmailProvider {
   sendInvitationEmail(payload: InvitationEmailPayload): Promise<EmailDeliveryResult>;
 }
 
+function isLocalhostUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:|\/|$)/i.test(url);
+}
+
 /**
  * Resolves configurable public application base URL (`APP_BASE_URL` / `APP_URL`)
- * without hardcoding localhost in production.
+ * without leaking localhost into production invitation links when live host/origin is present.
  */
 export function resolveAppBaseUrl(requestOrigin?: string): string {
   const configured = (process.env.APP_BASE_URL || process.env.APP_URL || '')
     .trim()
     .replace(/\/+$/, '');
+  const reqOrigin = (requestOrigin || '').trim().replace(/\/+$/, '');
+
+  // If a real non-localhost public URL is explicitly configured, always use it.
+  if (configured && !isLocalhostUrl(configured)) return configured;
+
+  // Prefer live public request origin/host (e.g. https://bazaar-guru.onrender.com) over a localhost env fallback.
+  if (reqOrigin && /^https?:\/\//i.test(reqOrigin) && !isLocalhostUrl(reqOrigin)) {
+    return reqOrigin;
+  }
+
   if (configured) return configured;
-  if (requestOrigin && /^https?:\/\//i.test(requestOrigin)) {
-    return requestOrigin.replace(/\/+$/, '');
+  if (reqOrigin && /^https?:\/\//i.test(reqOrigin)) {
+    return reqOrigin;
   }
   return '';
 }
