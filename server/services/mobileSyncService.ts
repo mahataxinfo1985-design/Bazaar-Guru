@@ -762,15 +762,77 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
     });
   }
 
+  public async resolveOrCreateWarehouse(
+    businessId: string,
+    preferredId?: string | null
+  ): Promise<{ id: string; name: string }> {
+    const admin = getSupabaseAdmin();
+    const { data: existing, error: listErr } = await admin
+      .from('warehouses')
+      .select('id, name, is_default, is_active')
+      .eq('business_id', businessId);
+
+    if (!listErr && Array.isArray(existing) && existing.length > 0) {
+      if (preferredId && preferredId !== 'wh_default') {
+        const match = existing.find((w: any) => String(w.id) === String(preferredId));
+        if (match) {
+          return { id: String(match.id), name: String(match.name || 'Main Godown') };
+        }
+      }
+      const def =
+        existing.find((w: any) => w.is_default && w.is_active !== false) ||
+        existing.find((w: any) => w.is_active !== false) ||
+        existing[0];
+      if (def) {
+        return { id: String(def.id), name: String(def.name || 'Main Godown') };
+      }
+    }
+
+    const cleanBiz = String(businessId).replace(/[^a-zA-Z0-9]/g, '').slice(0, 12) || 'biz';
+    const defaultId = `wh_${cleanBiz}_main`;
+    const { error: upsertErr } = await admin
+      .from('warehouses')
+      .upsert(
+        {
+          id: defaultId,
+          business_id: businessId,
+          name: 'Main Godown',
+          code: 'MAIN',
+          address: 'Primary Location',
+          is_default: true,
+          is_active: true,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' }
+      );
+
+    if (upsertErr) {
+      const { data: retryRows } = await admin
+        .from('warehouses')
+        .select('id, name')
+        .eq('business_id', businessId)
+        .limit(1);
+      if (retryRows && retryRows.length > 0) {
+        return { id: String(retryRows[0].id), name: String(retryRows[0].name || 'Main Godown') };
+      }
+      throw new MobileSyncError(upsertErr.message, 'DB_ERROR', 500);
+    }
+
+    return { id: defaultId, name: 'Main Godown' };
+  }
+
   public async saveStockMovement(businessId: string, movement: StockMovement): Promise<StockMovement> {
     const admin = getSupabaseAdmin();
+    const resolvedWh = await this.resolveOrCreateWarehouse(businessId, movement.warehouseId);
+    movement.warehouseId = resolvedWh.id;
+    movement.warehouseName = movement.warehouseName || resolvedWh.name;
     const { error } = await admin.from('stock_movements').upsert({
       id: movement.id,
       business_id: businessId,
       product_id: movement.productId,
       product_name: movement.productName || 'Item',
       sku: movement.sku || null,
-      warehouse_id: movement.warehouseId || 'wh_default',
+      warehouse_id: resolvedWh.id,
       warehouse_name: movement.warehouseName || null,
       movement_type: movement.movementType,
       quantity_in: Number(movement.quantityIn || 0),

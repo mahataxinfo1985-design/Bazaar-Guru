@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Plus, ScanBarcode, X } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
@@ -32,6 +32,7 @@ import type { Item } from '@shared-types';
 
 export default function InventoryTab() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ add?: string; scan?: string; ts?: string }>();
   const queryClient = useQueryClient();
   const { activeBusinessId, isOnline, can } = useAuthBusiness();
   const lastSyncedAt = useAppStore((s) => s.lastSyncedAt);
@@ -42,6 +43,16 @@ export default function InventoryTab() {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannerMode, setScannerMode] = useState<'lookup' | 'form'>('lookup');
   const [addOpen, setAddOpen] = useState(false);
+
+  useEffect(() => {
+    if (params.add === '1') {
+      setAddOpen(true);
+    }
+    if (params.scan === '1') {
+      setScannerMode('lookup');
+      setScannerOpen(true);
+    }
+  }, [params.add, params.scan, params.ts]);
   const [adjustItem, setAdjustItem] = useState<Item | null>(null);
   const [adjustQty, setAdjustQty] = useState('1');
   const [adjustType, setAdjustType] = useState<'adjustment_in' | 'adjustment_out'>('adjustment_in');

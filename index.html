@@ -8,6 +8,55 @@
     <link rel="manifest" href="/manifest.json" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>Bazaar-Guru | GST Billing, Inventory & Accounting</title>
+    <script>
+      (function () {
+        try {
+          var q = window.location.search || '';
+          var h = window.location.hash || '';
+          var hasAuth =
+            q.indexOf('code=') !== -1 ||
+            q.indexOf('error=') !== -1 ||
+            h.indexOf('access_token=') !== -1 ||
+            h.indexOf('error=') !== -1;
+          if (!hasAuth) return;
+          var raw = sessionStorage.getItem('bg_mob_oauth_return') || localStorage.getItem('bg_mob_oauth_return');
+          if (!raw) return;
+          var parsed = JSON.parse(raw);
+          if (!parsed || !parsed.returnTo || !parsed.exp || parsed.exp < Date.now()) return;
+          if (!/^(bazaarguru:\/\/|exps?:\/\/)/i.test(parsed.returnTo) || /[\r\n<>"'`]/.test(parsed.returnTo)) return;
+          sessionStorage.removeItem('bg_mob_oauth_return');
+          localStorage.removeItem('bg_mob_oauth_return');
+          var sep = q && parsed.returnTo.indexOf('?') !== -1 ? '&' + q.slice(1) : q;
+          var target = parsed.returnTo + sep + h;
+          window.__BG_MOB_OAUTH_TARGET__ = target;
+          window.location.replace(target);
+          document.addEventListener('DOMContentLoaded', function () {
+            var root = document.getElementById('root');
+            if (!root) return;
+            root.innerHTML = '';
+            var wrap = document.createElement('div');
+            wrap.style.cssText = 'min-height:100vh;display:flex;align-items:center;justify-content:center;background:#FFF8EC;padding:24px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;';
+            var card = document.createElement('div');
+            card.style.cssText = 'background:#fff;border:1px solid #E8DFCF;border-radius:16px;padding:28px;max-width:380px;width:100%;text-align:center;box-shadow:0 8px 24px rgba(18,38,58,0.08);';
+            var h1 = document.createElement('h1');
+            h1.textContent = 'Signed In Successfully';
+            h1.style.cssText = 'font-size:18px;margin:0 0 8px;color:#12263A;';
+            var p = document.createElement('p');
+            p.textContent = 'Returning to your Bazaar-Guru mobile app...';
+            p.style.cssText = 'font-size:13px;color:#3E5368;margin:0 0 20px;';
+            var a = document.createElement('a');
+            a.textContent = 'Open Bazaar-Guru App';
+            a.href = target;
+            a.style.cssText = 'display:inline-block;background:#E0771A;color:#fff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 20px;border-radius:10px;';
+            card.appendChild(h1);
+            card.appendChild(p);
+            card.appendChild(a);
+            wrap.appendChild(card);
+            root.appendChild(wrap);
+          });
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

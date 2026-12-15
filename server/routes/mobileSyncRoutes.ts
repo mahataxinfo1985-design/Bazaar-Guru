@@ -63,8 +63,12 @@ export function mobileOAuthBridgeMiddleware(req: Request, res: Response, next: N
     return next();
   }
 
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-  res.setHeader('Set-Cookie', 'bg_mob_oauth_return=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax');
+  res.setHeader(
+    'Set-Cookie',
+    `bg_mob_oauth_return=; Path=/; Max-Age=0; HttpOnly; ${isHttps ? 'SameSite=None; Secure' : 'SameSite=Lax'}`
+  );
 
   const safeTargetJson = JSON.stringify(returnTo);
   const html = `<!doctype html>
@@ -89,10 +93,12 @@ export function mobileOAuthBridgeMiddleware(req: Request, res: Response, next: N
   </div>
   <script>
     (function () {
+      try { localStorage.removeItem('bg_mob_oauth_return'); sessionStorage.removeItem('bg_mob_oauth_return'); } catch (e) {}
       var base = ${safeTargetJson};
       var q = window.location.search || '';
       var h = window.location.hash || '';
-      var target = base + q + h;
+      var sep = (q && base.indexOf('?') !== -1) ? '&' + q.slice(1) : q;
+      var target = base + sep + h;
       var btn = document.getElementById('openBtn');
       if (btn) btn.setAttribute('href', target);
       window.location.replace(target);
@@ -131,12 +137,47 @@ export function createMobileSyncRouter(options?: {
         return res.status(400).json({ error: 'Invalid OAuth authorization origin.', code: 'INVALID_OAUTH_ORIGIN' });
       }
       const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
-      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.setHeader(
         'Set-Cookie',
-        `bg_mob_oauth_return=${encodeURIComponent(returnTo)}; Path=/; Max-Age=600; HttpOnly; SameSite=Lax${isHttps ? '; Secure' : ''}`
+        `bg_mob_oauth_return=${encodeURIComponent(returnTo)}; Path=/; Max-Age=600; HttpOnly; ${isHttps ? 'SameSite=None; Secure' : 'SameSite=Lax'}`
       );
-      return res.redirect(302, parsedAuth.toString());
+      const safeReturnJson = JSON.stringify(returnTo);
+      const safeAuthJson = JSON.stringify(parsedAuth.toString());
+      const startHtml = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Connecting to Google...</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #FFF8EC; color: #12263A; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 24px; }
+    .card { background: #fff; border: 1px solid #E8DFCF; border-radius: 16px; padding: 28px; max-width: 380px; width: 100%; text-align: center; box-shadow: 0 8px 24px rgba(18,38,58,0.08); }
+    h1 { font-size: 18px; margin: 0 0 8px; }
+    p { font-size: 13px; color: #3E5368; margin: 0 0 20px; }
+    a.btn { display: inline-block; background: #E0771A; color: #fff; text-decoration: none; font-weight: 700; font-size: 14px; padding: 12px 20px; border-radius: 10px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Opening Google Sign-In...</h1>
+    <p>Please complete sign-in with your Google account to return to Bazaar-Guru Mobile.</p>
+    <a id="continueBtn" class="btn" href="#">Continue to Google</a>
+  </div>
+  <script>
+    (function () {
+      var payload = JSON.stringify({ returnTo: ${safeReturnJson}, exp: Date.now() + 600000 });
+      try { localStorage.setItem('bg_mob_oauth_return', payload); } catch (e) {}
+      try { sessionStorage.setItem('bg_mob_oauth_return', payload); } catch (e) {}
+      var target = ${safeAuthJson};
+      var btn = document.getElementById('continueBtn');
+      if (btn) btn.setAttribute('href', target);
+      window.location.replace(target);
+    })();
+  </script>
+</body>
+</html>`;
+      return res.status(200).type('html').send(startHtml);
     } catch {
       return res.status(400).json({ error: 'Malformed auth_url.', code: 'INVALID_AUTH_URL' });
     }

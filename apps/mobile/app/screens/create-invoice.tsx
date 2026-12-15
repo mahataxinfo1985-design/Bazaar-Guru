@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -11,7 +12,7 @@ import {
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { Plus, Save, ScanBarcode, Trash2 } from 'lucide-react-native';
+import { Plus, Save, ScanBarcode, Trash2, X } from 'lucide-react-native';
 import { formatINRCurrency, round2, safeAdd, safeSub } from '@business-rules';
 import { generateIdempotencyKey } from '@api-client';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
@@ -59,6 +60,19 @@ export default function CreateInvoiceScreen() {
   const [lines, setLines] = useState<Array<DraftLine & { batchNumber?: string }>>([]);
   const [batches, setBatches] = useState<any[]>([]);
   const [scannerOpen, setScannerOpen] = useState(false);
+
+  // Quick-add product/service modal right inside invoice creation
+  const [quickItemOpen, setQuickItemOpen] = useState(false);
+  const [quickSaving, setQuickSaving] = useState(false);
+  const [quickType, setQuickType] = useState<'goods' | 'service'>('goods');
+  const [quickName, setQuickName] = useState('');
+  const [quickCode, setQuickCode] = useState('');
+  const [quickSuggestions, setQuickSuggestions] = useState<Array<{ code: string; description: string | null }>>([]);
+  const [quickRate, setQuickRate] = useState('');
+  const [quickGst, setQuickGst] = useState('18');
+  const [quickStock, setQuickStock] = useState('0');
+  const [quickUnit, setQuickUnit] = useState('PCS');
+  const [quickBarcode, setQuickBarcode] = useState('');
 
   useEffect(() => {
     mobileApi.getBatches().then((res) => setBatches(res.batches || [])).catch(() => {});
@@ -170,7 +184,103 @@ export default function CreateInvoiceScreen() {
       const res = await mobileApi.lookupItemByBarcode(code);
       addCatalogItem(res.item.id);
     } catch (err: any) {
-      Alert.alert('Barcode Not Matched', err?.message || `No product matched "${code}".`);
+      Alert.alert(
+        'Barcode Not Matched',
+        `No catalog product matched "${code}". Create a new item now and add it to this document?`,
+        [
+          {
+            text: 'Create Item',
+            onPress: () => {
+              setQuickBarcode(code);
+              setQuickItemOpen(true);
+            },
+          },
+          { text: 'Cancel', style: 'cancel' },
+        ]
+      );
+    }
+  };
+
+  const handleQuickCodeSearch = async (val: string, targetType: 'goods' | 'service' = quickType) => {
+    setQuickCode(val);
+    if (val.trim().length < 2) {
+      setQuickSuggestions([]);
+      return;
+    }
+    try {
+      const res =
+        targetType === 'service'
+          ? await mobileApi.searchSac(val.trim())
+          : await mobileApi.searchHsn(val.trim());
+      setQuickSuggestions((res.results || []).slice(0, 5));
+    } catch {
+      setQuickSuggestions([]);
+    }
+  };
+
+  const handleQuickSaveItem = async () => {
+    if (!quickName.trim() || !quickCode.trim()) {
+      Alert.alert(
+        'Validation',
+        `Item name and exact ${quickType === 'service' ? 'SAC' : 'HSN'} code are required.`
+      );
+      return;
+    }
+    const parsedRate = Number(quickRate || 0);
+    const parsedGst = Number(quickGst || 18);
+    const parsedStock = quickType === 'service' ? 0 : Math.max(0, Number(quickStock || 0));
+    setQuickSaving(true);
+    try {
+      const res = await mobileApi.saveItem({
+        name: quickName.trim(),
+        itemType: quickType,
+        hsnCode: quickType === 'goods' ? quickCode.trim() : '',
+        sacCode: quickType === 'service' ? quickCode.trim() : undefined,
+        unit: quickUnit.trim().toUpperCase() || 'PCS',
+        unitPrice: Number.isFinite(parsedRate) ? parsedRate : 0,
+        purchasePrice: isSupplierDoc && Number.isFinite(parsedRate) ? parsedRate : 0,
+        gstRate: Number.isFinite(parsedGst) ? parsedGst : 18,
+        stockQty: Number.isFinite(parsedStock) ? parsedStock : 0,
+        barcode: quickBarcode.trim() || undefined,
+      });
+
+      const created = res.item;
+      if (created && activeBusinessId) {
+        queryClient.setQueryData(['bootstrap', activeBusinessId], (prev: any) => {
+          if (!prev) return prev;
+          const rest = (prev.items || []).filter((i: any) => i.id !== created.id);
+          return { ...prev, items: [created, ...rest] };
+        });
+        setLines((prev) => [
+          ...prev,
+          {
+            itemId: created.id,
+            name: created.name,
+            itemType: created.itemType === 'service' ? 'service' : 'goods',
+            hsnCode: created.hsnCode || '',
+            sacCode: created.sacCode,
+            qty: 1,
+            unit: created.unit || 'PCS',
+            rate: isSupplierDoc ? created.purchasePrice || created.unitPrice : created.unitPrice,
+            gstRate: created.gstRate ?? 18,
+          },
+        ]);
+      }
+
+      setQuickName('');
+      setQuickCode('');
+      setQuickSuggestions([]);
+      setQuickRate('');
+      setQuickGst('18');
+      setQuickStock('0');
+      setQuickUnit('PCS');
+      setQuickBarcode('');
+      setQuickItemOpen(false);
+      await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+    } catch (err: any) {
+      Alert.alert('Save Item Failed', err?.message || 'Unable to create product or service.');
+    } finally {
+      setQuickSaving(false);
     }
   };
 
@@ -326,28 +436,55 @@ export default function CreateInvoiceScreen() {
 
         {/* Add Items & Barcode Scan */}
         <BgCard style={{ gap: 10 }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
             <Text style={styles.label}>Line Items ({lines.length})</Text>
-            <OutlineButton
-              title="Scan Barcode"
-              color={BG_COLORS.blue}
-              icon={<ScanBarcode size={14} color={BG_COLORS.blue} />}
-              onPress={() => setScannerOpen(true)}
-            />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <OutlineButton
+                title="New Item"
+                color={BG_COLORS.orange}
+                icon={<Plus size={14} color={BG_COLORS.orange} />}
+                onPress={() => setQuickItemOpen(true)}
+              />
+              <OutlineButton
+                title="Scan"
+                color={BG_COLORS.blue}
+                icon={<ScanBarcode size={14} color={BG_COLORS.blue} />}
+                onPress={() => setScannerOpen(true)}
+              />
+            </View>
           </View>
 
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-            {(data?.items || []).map((item) => (
+          {(data?.items || []).length === 0 ? (
+            <TouchableOpacity
+              onPress={() => setQuickItemOpen(true)}
+              style={styles.emptyCatalogBtn}
+            >
+              <Plus size={14} color={BG_COLORS.orange} />
+              <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.orange }}>
+                No catalog items yet — Tap to add your first item directly
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
               <TouchableOpacity
-                key={item.id}
-                onPress={() => addCatalogItem(item.id)}
-                style={styles.catalogChip}
+                onPress={() => setQuickItemOpen(true)}
+                style={[styles.catalogChip, { borderColor: BG_COLORS.orange, backgroundColor: '#FFF7ED' }]}
               >
                 <Plus size={12} color={BG_COLORS.orange} />
-                <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>{item.name}</Text>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.orange }}>New Item</Text>
               </TouchableOpacity>
-            ))}
-          </ScrollView>
+              {(data?.items || []).map((item) => (
+                <TouchableOpacity
+                  key={item.id}
+                  onPress={() => addCatalogItem(item.id)}
+                  style={styles.catalogChip}
+                >
+                  <Plus size={12} color={BG_COLORS.orange} />
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>{item.name}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          )}
 
           {lines.map((line, idx) => (
             <View key={`${line.itemId}_${idx}`} style={styles.lineBox}>
@@ -489,6 +626,153 @@ export default function CreateInvoiceScreen() {
         onScanned={handleBarcodeScan}
         onClose={() => setScannerOpen(false)}
       />
+
+      {/* Quick Add Product / Service Modal */}
+      <Modal
+        visible={quickItemOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setQuickItemOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={{ width: '100%', maxHeight: '92%' }}
+          >
+            <View style={styles.modalSheet}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>
+                  Quick Add Item to Invoice
+                </Text>
+                <TouchableOpacity onPress={() => setQuickItemOpen(false)}>
+                  <X size={20} color={BG_COLORS.muted} />
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView contentContainerStyle={{ gap: 10 }} keyboardShouldPersistTaps="handled">
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  {(['goods', 'service'] as const).map((t) => (
+                    <TouchableOpacity
+                      key={t}
+                      onPress={() => {
+                        setQuickType(t);
+                        setQuickSuggestions([]);
+                        if (quickCode.trim().length >= 2) {
+                          void handleQuickCodeSearch(quickCode, t);
+                        }
+                      }}
+                      style={[
+                        styles.typeChip,
+                        quickType === t && styles.typeChipActive,
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '700',
+                          color: quickType === t ? '#FFFFFF' : BG_COLORS.navy,
+                        }}
+                      >
+                        {t === 'goods' ? 'Goods (HSN)' : 'Service (SAC)'}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                <BgInput
+                  label="Item Name *"
+                  value={quickName}
+                  onChangeText={setQuickName}
+                  placeholder="e.g. Steel Mould, PVC Pipe"
+                />
+
+                <BgInput
+                  label={`${quickType === 'service' ? 'SAC' : 'HSN'} Code * (Search or Enter Exact Code)`}
+                  value={quickCode}
+                  onChangeText={(v) => void handleQuickCodeSearch(v)}
+                  placeholder={quickType === 'service' ? 'e.g. 998314 or design' : 'e.g. 84807900 or mould'}
+                />
+
+                {quickSuggestions.length > 0 ? (
+                  <View style={{ gap: 4 }}>
+                    {quickSuggestions.map((s) => (
+                      <TouchableOpacity
+                        key={s.code}
+                        onPress={() => {
+                          setQuickCode(s.code);
+                          setQuickSuggestions([]);
+                        }}
+                        style={styles.suggestionRow}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.blue }}>{s.code}</Text>
+                        <Text style={{ fontSize: 11, color: BG_COLORS.muted }} numberOfLines={2}>
+                          {s.description || 'Verified master code'}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                ) : null}
+
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <View style={{ flex: 1 }}>
+                    <BgInput
+                      label={isSupplierDoc ? 'Purchase Rate (₹)' : 'Selling Rate (₹)'}
+                      keyboardType="numeric"
+                      value={quickRate}
+                      onChangeText={setQuickRate}
+                      placeholder="0"
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <BgInput
+                      label="GST %"
+                      keyboardType="numeric"
+                      value={quickGst}
+                      onChangeText={setQuickGst}
+                      placeholder="18"
+                    />
+                  </View>
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <View style={{ flex: 1 }}>
+                    <BgInput
+                      label="Unit"
+                      value={quickUnit}
+                      onChangeText={setQuickUnit}
+                      placeholder="PCS"
+                    />
+                  </View>
+                  {quickType === 'goods' ? (
+                    <View style={{ flex: 1 }}>
+                      <BgInput
+                        label="Opening Stock"
+                        keyboardType="numeric"
+                        value={quickStock}
+                        onChangeText={setQuickStock}
+                        placeholder="0"
+                      />
+                    </View>
+                  ) : null}
+                </View>
+
+                <BgInput
+                  label="Barcode / SKU (Optional)"
+                  value={quickBarcode}
+                  onChangeText={setQuickBarcode}
+                  placeholder="Optional barcode"
+                />
+
+                <PrimaryButton
+                  title="Save & Add to Invoice"
+                  loading={quickSaving}
+                  onPress={handleQuickSaveItem}
+                />
+              </ScrollView>
+            </View>
+          </KeyboardAvoidingView>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -544,5 +828,40 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingTop: 6,
+  },
+  emptyCatalogBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: BG_COLORS.orange,
+    backgroundColor: '#FFF7ED',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(18, 38, 58, 0.45)',
+    justifyContent: 'flex-end',
+    padding: 12,
+  },
+  modalSheet: {
+    backgroundColor: BG_COLORS.card,
+    borderRadius: 16,
+    padding: 16,
+    gap: 12,
+    borderWidth: 1,
+    borderColor: BG_COLORS.border,
+  },
+  suggestionRow: {
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    backgroundColor: BG_COLORS.surfaceSoft,
+    borderWidth: 1,
+    borderColor: BG_COLORS.border,
   },
 });

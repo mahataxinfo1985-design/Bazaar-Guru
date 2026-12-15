@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -9,7 +9,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { ChevronRight, Plus, X } from 'lucide-react-native';
 import { useQueryClient } from '@tanstack/react-query';
 import { formatINRCurrency } from '@business-rules';
@@ -29,6 +29,7 @@ import {
 
 export default function PartiesTab() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ add?: string; ts?: string }>();
   const queryClient = useQueryClient();
   const { activeBusinessId, isOnline, can } = useAuthBusiness();
   const lastSyncedAt = useAppStore((s) => s.lastSyncedAt);
@@ -38,6 +39,12 @@ export default function PartiesTab() {
   const [query, setQuery] = useState('');
   const [addOpen, setAddOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (params.add === '1') {
+      setAddOpen(true);
+    }
+  }, [params.add, params.ts]);
 
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');

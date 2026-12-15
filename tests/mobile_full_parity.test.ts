@@ -930,16 +930,19 @@ test('Mobile-Desktop Complete 5-Area Parity Suite', async (t) => {
     );
     assert.equal(badAuth.status, 400);
 
-    // Accepts valid Expo Go / bazaarguru:// URI + Supabase auth URL, sets cookie & redirects 302
+    // Accepts valid Expo Go / bazaarguru:// URI + Supabase auth URL, sets cookie & hands off to Google
     const supaUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://lftbzabnaxvnhbamyhot.supabase.co';
     const goodReturn = 'exp://192.168.1.5:8081/--/auth/callback';
     const okStart = await fetch(
       `${base}/api/mobile/oauth-start?return_to=${encodeURIComponent(goodReturn)}&auth_url=${encodeURIComponent(`${supaUrl}/auth/v1/authorize?provider=google`)}`,
       { redirect: 'manual' }
     );
-    assert.equal(okStart.status, 302);
+    assert.equal(okStart.status, 200);
     const setCookie = okStart.headers.get('set-cookie') || '';
     assert.ok(setCookie.includes('bg_mob_oauth_return='));
+    const startHtml = await okStart.text();
+    assert.ok(startHtml.includes('bg_mob_oauth_return'));
+    assert.ok(startHtml.includes(`${supaUrl}/auth/v1/authorize?provider=google`));
 
     // Landing on `/` with cookie serves mobile OAuth bridge HTML forwarding search & hash back to Expo Go
     const handoff = await fetch(`${base}/?code=pkce_test_code`, {
