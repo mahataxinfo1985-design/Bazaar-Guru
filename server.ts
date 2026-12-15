@@ -22,7 +22,7 @@ import {
 } from './server/routes/clientPortalRoutes';
 import { ClientPortalStore, PortalStorageAdapter } from './server/services/clientPortalService';
 import { createSequenceRouter } from './server/routes/sequenceRoutes';
-import { createMobileSyncRouter } from './server/routes/mobileSyncRoutes';
+import { createMobileSyncRouter, mobileOAuthBridgeMiddleware } from './server/routes/mobileSyncRoutes';
 import { createParityRouter } from './server/routes/parityRoutes';
 import { MobileSyncService, MobileSyncStore } from './server/services/mobileSyncService';
 import { ParityOperationsService, ParityStore } from './server/services/parityOperationsService';
@@ -126,6 +126,7 @@ export function createApp(options?: {
 
   // Shared Mobile & Cross-Device Relational Sync, Barcode Lookup, Push Tokens & Signed Storage
   app.use('/api/mobile', createMobileSyncRouter(options));
+  app.use(mobileOAuthBridgeMiddleware);
 
   // Complete Feature Parity Operations: Godowns, Transfers, Batches, Banking/Cheques/Recon, Journals/Periods, Reports/XLSX
   app.use('/api/operations', createParityRouter(options));

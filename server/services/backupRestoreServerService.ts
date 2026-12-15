@@ -481,9 +481,7 @@ export class SupabaseBackupAdapter implements BackupPersistenceAdapter {
               invoice_id: inv.id,
               item_id: l.itemId || null,
               name: l.name,
-              item_type: l.itemType === 'service' ? 'service' : 'goods',
-              hsn_code: l.hsnCode || null,
-              sac_code: l.sacCode || null,
+              hsn_code: l.hsnCode || l.sacCode || '',
               qty: Number(l.qty || 0),
               unit: l.unit || 'PCS',
               unit_price: Number(l.unitPrice || 0),
@@ -510,16 +508,15 @@ export class SupabaseBackupAdapter implements BackupPersistenceAdapter {
           toApply.map((e) => ({
             id: e.id,
             business_id: businessId,
-            expense_number: (e as any).expenseNumber || e.id,
             date: e.date,
             category: e.category,
-            vendor_name: e.vendorName || null,
+            vendor_name: e.vendorName || 'Vendor',
             vendor_gstin: e.vendorGstin || null,
             amount: Number(e.amount || 0),
             gst_amount: Number(e.gstAmount || 0),
-            total_amount: Number(e.amount || 0) + Number(e.gstAmount || 0),
             payment_mode: e.paymentMode || 'Cash',
-            notes: e.description || null,
+            description: e.description || null,
+            receipt_url: e.receiptUrl || null,
           }))
         );
       }

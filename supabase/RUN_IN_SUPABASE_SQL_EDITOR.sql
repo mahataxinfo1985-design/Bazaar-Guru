@@ -1667,11 +1667,14 @@ ALTER TABLE public.stock_transfers
   ADD COLUMN IF NOT EXISTS transfer_number TEXT,
   ADD COLUMN IF NOT EXISTS source_warehouse_name TEXT,
   ADD COLUMN IF NOT EXISTS destination_warehouse_name TEXT,
+  ADD COLUMN IF NOT EXISTS lines JSONB DEFAULT '[]'::jsonb,
   ADD COLUMN IF NOT EXISTS created_by UUID,
   ADD COLUMN IF NOT EXISTS cancelled_reason TEXT,
   ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now());
 
 ALTER TABLE public.stock_movements
+  ADD COLUMN IF NOT EXISTS date DATE DEFAULT CURRENT_DATE,
+  ADD COLUMN IF NOT EXISTS batch_id TEXT,
   ADD COLUMN IF NOT EXISTS product_name TEXT,
   ADD COLUMN IF NOT EXISTS sku TEXT,
   ADD COLUMN IF NOT EXISTS warehouse_name TEXT,
@@ -1679,6 +1682,15 @@ ALTER TABLE public.stock_movements
   ADD COLUMN IF NOT EXISTS batch_number TEXT,
   ADD COLUMN IF NOT EXISTS reference_number TEXT,
   ADD COLUMN IF NOT EXISTS created_by UUID;
+
+ALTER TABLE public.cash_accounts
+  ADD COLUMN IF NOT EXISTS account_name TEXT,
+  ADD COLUMN IF NOT EXISTS linked_account_id TEXT;
+
+ALTER TABLE public.journal_lines
+  ADD COLUMN IF NOT EXISTS account_code TEXT,
+  ADD COLUMN IF NOT EXISTS account_name TEXT,
+  ADD COLUMN IF NOT EXISTS party_name TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_product_batches_biz_exp
   ON public.product_batches (business_id, expiry_date);
@@ -1690,6 +1702,8 @@ CREATE INDEX IF NOT EXISTS idx_stock_transfers_biz_date
 ALTER TABLE public.cheque_records
   ADD COLUMN IF NOT EXISTS cheque_type TEXT,
   ADD COLUMN IF NOT EXISTS party_id TEXT,
+  ADD COLUMN IF NOT EXISTS party_name TEXT,
+  ADD COLUMN IF NOT EXISTS bank_account_id TEXT,
   ADD COLUMN IF NOT EXISTS voucher_id TEXT,
   ADD COLUMN IF NOT EXISTS clearing_date DATE,
   ADD COLUMN IF NOT EXISTS bounce_date DATE,
@@ -1703,12 +1717,15 @@ ALTER TABLE public.fund_transfers
   ADD COLUMN IF NOT EXISTS source_account_name TEXT,
   ADD COLUMN IF NOT EXISTS destination_account_name TEXT,
   ADD COLUMN IF NOT EXISTS transfer_mode TEXT DEFAULT 'internal_transfer',
+  ADD COLUMN IF NOT EXISTS journal_entry_id TEXT,
   ADD COLUMN IF NOT EXISTS cancelled_reason TEXT,
   ADD COLUMN IF NOT EXISTS created_by UUID;
 
 ALTER TABLE public.bank_statements
   ADD COLUMN IF NOT EXISTS bank_account_name TEXT,
+  ADD COLUMN IF NOT EXISTS file_name TEXT,
   ADD COLUMN IF NOT EXISTS file_type TEXT DEFAULT 'csv',
+  ADD COLUMN IF NOT EXISTS import_date TIMESTAMPTZ DEFAULT timezone('utc'::text, now()),
   ADD COLUMN IF NOT EXISTS total_rows INT DEFAULT 0,
   ADD COLUMN IF NOT EXISTS imported_rows_count INT DEFAULT 0,
   ADD COLUMN IF NOT EXISTS duplicate_rows_count INT DEFAULT 0,
@@ -1737,6 +1754,8 @@ WHERE l.statement_id = s.id
 
 ALTER TABLE public.bank_reconciliations
   ADD COLUMN IF NOT EXISTS statement_id TEXT,
+  ADD COLUMN IF NOT EXISTS book_closing_balance NUMERIC(15, 2),
+  ADD COLUMN IF NOT EXISTS statement_closing_balance NUMERIC(15, 2),
   ADD COLUMN IF NOT EXISTS difference NUMERIC(15, 2) NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS is_balanced BOOLEAN NOT NULL DEFAULT FALSE,
   ADD COLUMN IF NOT EXISTS matched_count INT NOT NULL DEFAULT 0,
@@ -1747,6 +1766,10 @@ ALTER TABLE public.bank_reconciliations
 -- 3. Accounting Operations: Periods & Manual Journals
 ALTER TABLE public.accounting_periods
   ADD COLUMN IF NOT EXISTS period_type TEXT NOT NULL DEFAULT 'monthly',
+  ADD COLUMN IF NOT EXISTS closed_by UUID,
+  ADD COLUMN IF NOT EXISTS reopened_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS reopened_by UUID,
+  ADD COLUMN IF NOT EXISTS reopen_reason TEXT,
   ADD COLUMN IF NOT EXISTS locked_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS locked_by UUID,
   ADD COLUMN IF NOT EXISTS lock_history JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -1814,4 +1837,3 @@ END $$;
 NOTIFY pgrst, 'reload schema';
 
 -- <<< END supabase\migrations\2026121701_mobile_full_parity_support.sql
-

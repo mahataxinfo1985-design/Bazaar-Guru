@@ -911,4 +911,43 @@ test('Mobile-Desktop Complete 5-Area Parity Suite', async (t) => {
     }
     assert.ok(crypto.randomUUID());
   });
+
+  await t.test('6. Mobile Google OAuth Bridge: Origin Validation, Scheme Guard & Handoff HTML', async () => {
+    const addr = server.address() as any;
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    // Rejects malicious open redirect return_to (http/https/javascript)
+    const badReturn = await fetch(
+      `${base}/api/mobile/oauth-start?return_to=${encodeURIComponent('https://evil.example/steal')}&auth_url=${encodeURIComponent('https://lftbzabnaxvnhbamyhot.supabase.co/auth/v1/authorize')}`,
+      { redirect: 'manual' }
+    );
+    assert.equal(badReturn.status, 400);
+
+    // Rejects non-Supabase auth_url
+    const badAuth = await fetch(
+      `${base}/api/mobile/oauth-start?return_to=${encodeURIComponent('exp://192.168.1.5:8081/--/auth/callback')}&auth_url=${encodeURIComponent('https://evil.example/login')}`,
+      { redirect: 'manual' }
+    );
+    assert.equal(badAuth.status, 400);
+
+    // Accepts valid Expo Go / bazaarguru:// URI + Supabase auth URL, sets cookie & redirects 302
+    const supaUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://lftbzabnaxvnhbamyhot.supabase.co';
+    const goodReturn = 'exp://192.168.1.5:8081/--/auth/callback';
+    const okStart = await fetch(
+      `${base}/api/mobile/oauth-start?return_to=${encodeURIComponent(goodReturn)}&auth_url=${encodeURIComponent(`${supaUrl}/auth/v1/authorize?provider=google`)}`,
+      { redirect: 'manual' }
+    );
+    assert.equal(okStart.status, 302);
+    const setCookie = okStart.headers.get('set-cookie') || '';
+    assert.ok(setCookie.includes('bg_mob_oauth_return='));
+
+    // Landing on `/` with cookie serves mobile OAuth bridge HTML forwarding search & hash back to Expo Go
+    const handoff = await fetch(`${base}/?code=pkce_test_code`, {
+      headers: { cookie: `bg_mob_oauth_return=${encodeURIComponent(goodReturn)}` },
+    });
+    assert.equal(handoff.status, 200);
+    const html = await handoff.text();
+    assert.ok(html.includes('exp://192.168.1.5:8081/--/auth/callback'));
+    assert.ok(html.includes('window.location.replace'));
+  });
 });

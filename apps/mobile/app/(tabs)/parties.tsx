@@ -32,7 +32,7 @@ export default function PartiesTab() {
   const queryClient = useQueryClient();
   const { activeBusinessId, isOnline, can } = useAuthBusiness();
   const lastSyncedAt = useAppStore((s) => s.lastSyncedAt);
-  const { data, isRefetching, refetch } = useWorkspaceData();
+  const { data, error: syncError, isRefetching, refetch } = useWorkspaceData();
 
   const [tab, setTab] = useState<'customer' | 'supplier'>('customer');
   const [query, setQuery] = useState('');
@@ -102,8 +102,15 @@ export default function PartiesTab() {
       setOpeningBalance('');
       setAddOpen(false);
       await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
-      await refetch();
-      Alert.alert('Saved', `${res.party.name} saved to your ${tab === 'customer' ? 'Customers' : 'Suppliers'} list.`);
+      const refreshed = await refetch();
+      if (refreshed.isError) {
+        Alert.alert(
+          'Saved to Cloud (Sync Issue)',
+          `${res.party.name} was saved to the database, but reloading the list failed: ${(refreshed.error as any)?.message || 'Please pull to refresh.'}`
+        );
+      } else {
+        Alert.alert('Saved', `${res.party.name} saved to your ${tab === 'customer' ? 'Customers' : 'Suppliers'} list.`);
+      }
     } catch (err: any) {
       Alert.alert('Save Failed', err?.message || 'Unable to save party.');
     } finally {
@@ -156,6 +163,14 @@ export default function PartiesTab() {
           onChangeText={setQuery}
           placeholder="Search by name, phone, or GSTIN..."
         />
+
+        {syncError ? (
+          <BgCard style={{ backgroundColor: BG_COLORS.redSoft, borderColor: BG_COLORS.red }}>
+            <Text style={{ fontSize: 12.5, fontWeight: '700', color: BG_COLORS.red }}>
+              Sync Error: {(syncError as any)?.message || 'Unable to load customers from cloud.'}
+            </Text>
+          </BgCard>
+        ) : null}
 
         {parties.length === 0 ? (
           <BgCard>

@@ -409,12 +409,23 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
 
   public async listInvoices(businessId: string): Promise<Invoice[]> {
     const admin = getSupabaseAdmin();
-    const [{ data: invs, error: invErr }, { data: lineItems, error: lineErr }] = await Promise.all([
-      admin.from('invoices').select('*').eq('business_id', businessId).order('date', { ascending: false }),
-      admin.from('invoice_items').select('*').eq('business_id', businessId),
-    ]);
+    const { data: invs, error: invErr } = await admin
+      .from('invoices')
+      .select('*')
+      .eq('business_id', businessId)
+      .order('date', { ascending: false });
     if (invErr) throw new MobileSyncError(invErr.message, 'DB_ERROR', 500);
-    if (lineErr) throw new MobileSyncError(lineErr.message, 'DB_ERROR', 500);
+
+    const invIds = (invs || []).map((r: any) => String(r.id)).filter(Boolean);
+    let lineItems: any[] = [];
+    if (invIds.length > 0) {
+      const { data: lines, error: lineErr } = await admin
+        .from('invoice_items')
+        .select('*')
+        .in('invoice_id', invIds);
+      if (lineErr) throw new MobileSyncError(lineErr.message, 'DB_ERROR', 500);
+      lineItems = lines || [];
+    }
 
     const linesByInv = new Map<string, InvoiceItem[]>();
     for (const r of lineItems || []) {
@@ -524,31 +535,27 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
     });
     if (invErr) throw new MobileSyncError(invErr.message, 'DB_ERROR', 500);
 
-    await admin.from('invoice_items').delete().eq('invoice_id', invoice.id).eq('business_id', businessId);
+    await admin.from('invoice_items').delete().eq('invoice_id', invoice.id);
     if (invoice.items.length > 0) {
       const { error: lineErr } = await admin.from('invoice_items').insert(
         invoice.items.map((line) => ({
           id: line.id || `line_${crypto.randomUUID().slice(0, 12)}`,
           invoice_id: invoice.id,
-          business_id: businessId,
-          item_id: line.itemId,
+          item_id: line.itemId || null,
           name: line.name,
-          item_type: line.itemType === 'service' ? 'service' : 'goods',
-          hsn_code: line.itemType === 'service' ? null : line.hsnCode || null,
-          sac_code: line.itemType === 'service' ? line.sacCode || null : null,
-          classification_description: line.classificationDescription || null,
+          hsn_code: line.hsnCode || line.sacCode || '',
           qty: line.qty,
           unit: line.unit || 'PCS',
-          rate: Number((line as { rate?: number }).rate ?? line.unitPrice ?? 0),
-          discount_percent: Number((line as { discountPercent?: number }).discountPercent || 0),
-          discount_amount: Number((line as { discountAmount?: number }).discountAmount ?? line.discount ?? 0),
-          taxable_amount: Number((line as { taxableAmount?: number }).taxableAmount ?? line.taxableValue ?? 0),
+          unit_price: Number((line as { rate?: number }).rate ?? line.unitPrice ?? 0),
+          discount: Number((line as { discountAmount?: number }).discountAmount ?? line.discount ?? 0),
+          discount_type: line.discountType === 'fixed' ? 'fixed' : 'percentage',
+          taxable_value: Number((line as { taxableAmount?: number }).taxableAmount ?? line.taxableValue ?? 0),
           gst_rate: line.gstRate,
-          cgst_amount: Number((line as { cgstAmount?: number }).cgstAmount ?? line.cgst ?? 0),
-          sgst_amount: Number((line as { sgstAmount?: number }).sgstAmount ?? line.sgst ?? 0),
-          igst_amount: Number((line as { igstAmount?: number }).igstAmount ?? line.igst ?? 0),
-          cess_amount: Number((line as { cessAmount?: number }).cessAmount || 0),
+          cgst: Number((line as { cgstAmount?: number }).cgstAmount ?? line.cgst ?? 0),
+          sgst: Number((line as { sgstAmount?: number }).sgstAmount ?? line.sgst ?? 0),
+          igst: Number((line as { igstAmount?: number }).igstAmount ?? line.igst ?? 0),
           total: line.total,
+          batch_number: (line as any).batchNumber || null,
         }))
       );
       if (lineErr) throw new MobileSyncError(lineErr.message, 'DB_ERROR', 500);
@@ -581,7 +588,6 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
 
   public async upsertExpense(businessId: string, expense: Expense): Promise<Expense> {
     const admin = getSupabaseAdmin();
-    const totalAmt = safeAdd(expense.amount, expense.gstAmount || 0);
     const { error } = await admin.from('expenses').upsert({
       id: expense.id,
       business_id: businessId,
@@ -589,12 +595,11 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
       date: expense.date,
       amount: expense.amount,
       gst_amount: expense.gstAmount || 0,
-      total_amount: totalAmt,
       payment_mode: expense.paymentMode,
-      paid_status: 'Paid',
-      vendor_name: expense.vendorName,
+      vendor_name: expense.vendorName || 'Vendor',
       description: expense.description || '',
-      attachment_url: expense.receiptUrl || null,
+      receipt_url: expense.receiptUrl || null,
+      vendor_gstin: expense.vendorGstin || null,
     });
     if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
     return expense;
@@ -602,29 +607,42 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
 
   public async listPaymentVouchers(businessId: string): Promise<PaymentVoucher[]> {
     const admin = getSupabaseAdmin();
-    const { data, error } = await admin
-      .from('payment_vouchers')
-      .select('*')
-      .eq('business_id', businessId)
-      .order('date', { ascending: false });
+    const [{ data, error }, { data: allocs }, parties] = await Promise.all([
+      admin.from('payment_vouchers').select('*').eq('business_id', businessId).order('date', { ascending: false }),
+      admin.from('payment_allocations').select('*').eq('business_id', businessId),
+      this.listParties(businessId).catch(() => [] as Party[]),
+    ]);
     if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+    const partyNameById = new Map(parties.map((p) => [p.id, p.name]));
+    const allocsByVoucher = new Map<string, PaymentVoucher['allocations']>();
+    for (const a of allocs || []) {
+      const vid = String(a.voucher_id);
+      if (!allocsByVoucher.has(vid)) allocsByVoucher.set(vid, []);
+      allocsByVoucher.get(vid)!.push({
+        id: String(a.id),
+        voucherId: vid,
+        invoiceId: String(a.invoice_id),
+        invoiceNumber: String(a.invoice_number || ''),
+        amount: Number(a.amount || 0),
+      });
+    }
     return (data || []).map((v: any) => ({
       id: String(v.id),
       voucherNumber: String(v.voucher_number),
       type: v.type === 'payment_out' ? 'payment_out' : 'payment_in',
       date: String(v.date),
       partyId: String(v.party_id || ''),
-      partyName: String(v.party_name || ''),
+      partyName: String(v.party_name || partyNameById.get(String(v.party_id || '')) || ''),
       amount: Number(v.amount || 0),
       paymentMode: (v.payment_mode || 'Cash') as any,
       accountId: String(v.account_id || '1010'),
       referenceNumber: v.reference_number || undefined,
       notes: v.notes || undefined,
-      allocations: Array.isArray(v.allocations) ? v.allocations : [],
+      allocations: allocsByVoucher.get(String(v.id)) || (Array.isArray(v.allocations) ? v.allocations : []),
       unallocatedAmount: Number(v.unallocated_amount || 0),
       journalEntryId: String(v.journal_entry_id || ''),
       createdAt: String(v.created_at),
-      status: v.status || 'active',
+      status: v.status || 'completed',
     }));
   }
 
@@ -636,19 +654,26 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
       voucher_number: voucher.voucherNumber,
       type: voucher.type,
       date: voucher.date,
-      party_id: voucher.partyId,
-      party_name: voucher.partyName,
+      party_id: voucher.partyId || '',
       amount: voucher.amount,
       payment_mode: voucher.paymentMode,
-      account_id: voucher.accountId,
+      account_id: voucher.accountId || '1010',
       reference_number: voucher.referenceNumber || null,
       notes: voucher.notes || null,
-      allocations: voucher.allocations || [],
-      unallocated_amount: voucher.unallocatedAmount || 0,
-      journal_entry_id: voucher.journalEntryId || null,
-      status: voucher.status || 'active',
+      status: voucher.status || 'completed',
     });
     if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+    if (voucher.allocations && voucher.allocations.length > 0) {
+      await admin.from('payment_allocations').upsert(
+        voucher.allocations.map((a) => ({
+          id: a.id,
+          voucher_id: voucher.id,
+          business_id: businessId,
+          invoice_id: a.invoiceId,
+          amount: a.amount,
+        }))
+      );
+    }
     return voucher;
   }
 
@@ -713,14 +738,14 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
       .from('stock_movements')
       .select('*')
       .eq('business_id', businessId)
-      .order('date', { ascending: false });
+      .order('created_at', { ascending: false });
     if (error) return [];
     return (data || []).map((m: any) => {
       const qtyChange = Number(m.quantity_change ?? m.qty ?? 0);
       return {
         id: String(m.id),
-        productId: String(m.item_id || m.product_id || ''),
-        productName: String(m.item_name || m.product_name || ''),
+        productId: String(m.product_id || m.item_id || ''),
+        productName: String(m.product_name || m.item_name || ''),
         warehouseId: String(m.warehouse_id || 'wh_default'),
         movementType: (m.movement_type || m.type || 'stock_adjustment') as StockMovement['movementType'],
         quantityIn: Number(m.quantity_in ?? (qtyChange > 0 ? qtyChange : 0)),
@@ -728,7 +753,7 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
         quantityChange: qtyChange,
         unitCost: Number(m.unit_cost || 0),
         totalCost: Number(m.total_cost ?? round2(Math.abs(qtyChange) * Number(m.unit_cost || 0))),
-        date: String(m.date),
+        date: String(m.date || String(m.created_at || '').slice(0, 10) || new Date().toISOString().slice(0, 10)),
         referenceType: (m.reference_type || 'manual') as StockMovement['referenceType'],
         referenceId: String(m.reference_id || ''),
         notes: m.notes || undefined,
@@ -742,15 +767,21 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
     const { error } = await admin.from('stock_movements').upsert({
       id: movement.id,
       business_id: businessId,
-      item_id: movement.productId,
-      item_name: movement.productName,
-      warehouse_id: movement.warehouseId || null,
-      type: movement.movementType,
-      qty: Math.abs(movement.quantityChange || movement.quantityIn || movement.quantityOut || 0),
-      unit_cost: movement.unitCost ?? 0,
-      date: movement.date,
+      product_id: movement.productId,
+      product_name: movement.productName || 'Item',
+      sku: movement.sku || null,
+      warehouse_id: movement.warehouseId || 'wh_default',
+      warehouse_name: movement.warehouseName || null,
+      movement_type: movement.movementType,
+      quantity_in: Number(movement.quantityIn || 0),
+      quantity_out: Number(movement.quantityOut || 0),
+      quantity_change: Number(movement.quantityChange || 0),
+      unit_cost: Number(movement.unitCost ?? 0),
+      total_cost: Number(movement.totalCost ?? round2(Math.abs(movement.quantityChange || 0) * Number(movement.unitCost || 0))),
       reference_type: movement.referenceType,
       reference_id: movement.referenceId || '',
+      reference_number: movement.referenceNumber || null,
+      batch_number: movement.batchNumber || null,
       notes: movement.notes || null,
     });
     if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);

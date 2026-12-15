@@ -1,4 +1,4 @@
-import { Router, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import {
   AuthenticatedRequest,
   MembershipResolver,
@@ -27,6 +27,82 @@ function handleMobileError(res: Response, err: any) {
   });
 }
 
+export function isAllowedMobileOAuthReturn(rawReturnTo: string): boolean {
+  const clean = String(rawReturnTo || '').trim();
+  return /^(bazaarguru:\/\/|exps?:\/\/)/i.test(clean) && !/[\r\n<>"'`]/.test(clean);
+}
+
+function parseCookies(header?: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+/**
+ * Intercepts Supabase OAuth redirects back to `/` when Chrome Custom Tab holds `bg_mob_oauth_return`,
+ * handing off both `?code=` and `#access_token=` to the native Expo Go / Standalone app cleanly.
+ */
+export function mobileOAuthBridgeMiddleware(req: Request, res: Response, next: NextFunction) {
+  if (req.method !== 'GET' || (req.path !== '/' && req.path !== '/auth/callback')) {
+    return next();
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  const returnTo = cookies.bg_mob_oauth_return;
+  if (!returnTo || !isAllowedMobileOAuthReturn(returnTo)) {
+    return next();
+  }
+
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('Set-Cookie', 'bg_mob_oauth_return=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax');
+
+  const safeTargetJson = JSON.stringify(returnTo);
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Returning to Bazaar-Guru...</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #FFF8EC; color: #12263A; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 24px; }
+    .card { background: #fff; border: 1px solid #E8DFCF; border-radius: 16px; padding: 28px; max-width: 380px; width: 100%; text-align: center; box-shadow: 0 8px 24px rgba(18,38,58,0.08); }
+    h1 { font-size: 18px; margin: 0 0 8px; }
+    p { font-size: 13px; color: #3E5368; margin: 0 0 20px; }
+    a.btn { display: inline-block; background: #E0771A; color: #fff; text-decoration: none; font-weight: 700; font-size: 14px; padding: 12px 20px; border-radius: 10px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Signed In Successfully</h1>
+    <p>Returning to your Bazaar-Guru mobile app...</p>
+    <a id="openBtn" class="btn" href="#">Open Bazaar-Guru App</a>
+  </div>
+  <script>
+    (function () {
+      var base = ${safeTargetJson};
+      var q = window.location.search || '';
+      var h = window.location.hash || '';
+      var target = base + q + h;
+      var btn = document.getElementById('openBtn');
+      if (btn) btn.setAttribute('href', target);
+      window.location.replace(target);
+    })();
+  </script>
+</body>
+</html>`;
+  return res.status(200).type('html').send(html);
+}
+
 export function createMobileSyncRouter(options?: {
   tokenVerifier?: TokenVerifier;
   membershipResolver?: MembershipResolver;
@@ -38,6 +114,33 @@ export function createMobileSyncRouter(options?: {
   const requireAuth = createAuthMiddleware(options?.tokenVerifier, options?.membershipResolver);
   const service =
     options?.mobileService || new MobileSyncService(options?.mobileStore, options?.hsnRepo);
+
+  // GET /api/mobile/oauth-start — Starts mobile OAuth via HTTPS relay so Chrome Custom Tab always returns cleanly
+  router.get('/oauth-start', (req, res) => {
+    const returnTo = String(req.query.return_to || '').trim();
+    const authUrlRaw = String(req.query.auth_url || '').trim();
+    if (!isAllowedMobileOAuthReturn(returnTo)) {
+      return res.status(400).json({ error: 'Invalid mobile return_to URI scheme.', code: 'INVALID_RETURN_TO' });
+    }
+    try {
+      const parsedAuth = new URL(authUrlRaw);
+      const supaOrigin = new URL(
+        process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://lftbzabnaxvnhbamyhot.supabase.co'
+      ).origin;
+      if (parsedAuth.protocol !== 'https:' || parsedAuth.origin !== supaOrigin) {
+        return res.status(400).json({ error: 'Invalid OAuth authorization origin.', code: 'INVALID_OAUTH_ORIGIN' });
+      }
+      const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader(
+        'Set-Cookie',
+        `bg_mob_oauth_return=${encodeURIComponent(returnTo)}; Path=/; Max-Age=600; HttpOnly; SameSite=Lax${isHttps ? '; Secure' : ''}`
+      );
+      return res.redirect(302, parsedAuth.toString());
+    } catch {
+      return res.status(400).json({ error: 'Malformed auth_url.', code: 'INVALID_AUTH_URL' });
+    }
+  });
 
   // GET /api/mobile/bootstrap — Full authorized relational dataset + KPI summary for active business
   router.get('/bootstrap', requireAuth, async (req: AuthenticatedRequest, res) => {

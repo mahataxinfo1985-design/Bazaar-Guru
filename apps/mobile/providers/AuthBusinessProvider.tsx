@@ -5,7 +5,7 @@ import NetInfo from '@react-native-community/netinfo';
 import { QueryClient, useQueryClient } from '@tanstack/react-query';
 import { Session, User } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
-import { mobileApi } from '../lib/api';
+import { API_BASE_URL, mobileApi } from '../lib/api';
 import { useAppStore } from '../store/useAppStore';
 import { hasPermission } from '@permissions';
 import type { ActionPermission, BusinessRole, ResourceScope } from '@shared-types';
@@ -317,11 +317,19 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
   };
 
   const signInWithGoogle = async () => {
-    const redirectTo = Linking.createURL('auth/callback');
+    const appRedirectTo = Linking.createURL('auth/callback');
+    const isWebRedirect = appRedirectTo.startsWith('http://') || appRedirectTo.startsWith('https://');
+    const relayBase = API_BASE_URL.startsWith('https://')
+      ? API_BASE_URL.replace(/\/+$/, '')
+      : 'https://bazaar-guru.onrender.com';
+
+    // Use the verified HTTPS Site URL relay on native so Expo Go works regardless of LAN IP or tunnel URL
+    const oauthRedirectTo = isWebRedirect ? appRedirectTo : relayBase;
+
     const { data, error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
-        redirectTo,
+        redirectTo: oauthRedirectTo,
         skipBrowserRedirect: true,
         queryParams: {
           access_type: 'offline',
@@ -332,22 +340,32 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
     if (error) throw error;
     if (!data?.url) throw new Error('Unable to initialize Google sign-in URL.');
 
-    const res = await WebBrowser.openAuthSessionAsync(data.url, redirectTo);
+    const authEntryUrl = isWebRedirect
+      ? data.url
+      : `${relayBase}/api/mobile/oauth-start?return_to=${encodeURIComponent(appRedirectTo)}&auth_url=${encodeURIComponent(data.url)}`;
+
+    const res = await WebBrowser.openAuthSessionAsync(authEntryUrl, appRedirectTo);
     if (res.type === 'success' && res.url) {
       const ok = await applyOAuthCallbackUrl(res.url);
       if (!ok) {
-        throw new Error(
-          `Google completed without an auth token. Ensure "${redirectTo}" is added in Supabase Authentication -> Redirect URLs.`
-        );
+        const { data: postSess } = await supabase.auth.getSession();
+        if (!postSess.session) {
+          throw new Error('Google completed without an auth token. Please try again.');
+        }
       }
-    } else if (res.type === 'dismiss' || res.type === 'cancel') {
-      // Check if an incoming OS link already authenticated a session
-      const { data: currentSess } = await supabase.auth.getSession();
-      if (!currentSess.session) {
-        throw new Error(
-          `Google sign-in closed before returning to the app. Add "${redirectTo}" (or "exp://**") in Supabase -> Authentication -> Redirect URLs.`
-        );
+      return;
+    }
+
+    if (res.type === 'dismiss' || res.type === 'cancel') {
+      // Android / MIUI custom tabs sometimes deliver the deep link asynchronously via Linking slightly after dismiss
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const { data: currentSess } = await supabase.auth.getSession();
+        if (currentSess.session) return;
+        await new Promise((r) => setTimeout(r, 400));
       }
+      throw new Error(
+        `Google sign-in closed before completing. If using Chrome Custom Tabs, ensure you complete sign-in without tapping Close.`
+      );
     }
   };
 

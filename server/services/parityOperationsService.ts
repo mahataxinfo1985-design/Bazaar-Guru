@@ -248,6 +248,16 @@ export class InMemoryParityStore implements ParityStore {
  * Production Supabase PostgreSQL Parity Store
  */
 export class SupabaseParityStore implements ParityStore {
+  private async upsertWithFallback(table: string, extendedRow: Record<string, any> | Record<string, any>[], baseRow: Record<string, any> | Record<string, any>[]) {
+    const admin = getSupabaseAdmin();
+    let { error } = await admin.from(table).upsert(extendedRow);
+    if (error && (error.code === '42703' || error.code === 'PGRST204' || String(error.message || '').includes('column'))) {
+      const retry = await admin.from(table).upsert(baseRow);
+      error = retry.error;
+    }
+    if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
+  }
+
   public async getBusinessProfile(businessId: string) {
     const admin = getSupabaseAdmin();
     const { data, error } = await admin
@@ -331,8 +341,7 @@ export class SupabaseParityStore implements ParityStore {
   }
 
   public async upsertBatch(businessId: string, batch: ProductBatch): Promise<ProductBatch> {
-    const admin = getSupabaseAdmin();
-    const { error } = await admin.from('product_batches').upsert({
+    const ext = {
       id: batch.id,
       business_id: businessId,
       product_id: batch.productId,
@@ -341,15 +350,26 @@ export class SupabaseParityStore implements ParityStore {
       manufacturing_date: batch.manufacturingDate || null,
       expiry_date: batch.expiryDate,
       purchase_reference: batch.purchaseReference || null,
-      qty: Number(batch.remainingQuantity || 0),
+      quantity: Number(batch.remainingQuantity || 0),
       quantity_received: Number(batch.quantityReceived || 0),
       remaining_quantity: Number(batch.remainingQuantity || 0),
       unit_cost: Number(batch.unitCost || 0),
       mrp: batch.mrp ?? null,
       is_active: true,
       updated_at: new Date().toISOString(),
-    });
-    if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
+    };
+    const base = {
+      id: batch.id,
+      business_id: businessId,
+      product_id: batch.productId,
+      batch_number: batch.batchNumber,
+      manufacturing_date: batch.manufacturingDate || null,
+      expiry_date: batch.expiryDate,
+      quantity: Number(batch.remainingQuantity || 0),
+      unit_cost: Number(batch.unitCost || 0),
+      mrp: batch.mrp ?? null,
+    };
+    await this.upsertWithFallback('product_batches', ext, base);
     return batch;
   }
 
@@ -372,14 +392,13 @@ export class SupabaseParityStore implements ParityStore {
       destinationWarehouseName: t.destination_warehouse_name || undefined,
       status: (t.status || 'completed') as StockTransfer['status'],
       notes: t.notes || undefined,
-      lines: Array.isArray(t.lines) ? t.lines : [],
+      lines: Array.isArray(t.lines) ? t.lines : Array.isArray(t.items) ? t.items : [],
       createdAt: String(t.created_at || new Date().toISOString()),
     }));
   }
 
   public async upsertStockTransfer(businessId: string, trf: StockTransfer): Promise<StockTransfer> {
-    const admin = getSupabaseAdmin();
-    const { error } = await admin.from('stock_transfers').upsert({
+    const ext = {
       id: trf.id,
       business_id: businessId,
       transfer_number: trf.transferNumber,
@@ -390,10 +409,22 @@ export class SupabaseParityStore implements ParityStore {
       destination_warehouse_name: trf.destinationWarehouseName || null,
       status: trf.status,
       notes: trf.notes || null,
+      items: trf.lines,
       lines: trf.lines,
       updated_at: new Date().toISOString(),
-    });
-    if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
+    };
+    const base = {
+      id: trf.id,
+      business_id: businessId,
+      transfer_number: trf.transferNumber,
+      date: trf.date,
+      source_warehouse_id: trf.sourceWarehouseId,
+      destination_warehouse_id: trf.destinationWarehouseId,
+      status: trf.status,
+      items: trf.lines,
+      notes: trf.notes || null,
+    };
+    await this.upsertWithFallback('stock_transfers', ext, base);
     return trf;
   }
 
@@ -454,8 +485,7 @@ export class SupabaseParityStore implements ParityStore {
   }
 
   public async saveStockMovement(businessId: string, m: StockMovement): Promise<StockMovement> {
-    const admin = getSupabaseAdmin();
-    const { error } = await admin.from('stock_movements').upsert({
+    const base = {
       id: m.id,
       business_id: businessId,
       product_id: m.productId,
@@ -470,15 +500,14 @@ export class SupabaseParityStore implements ParityStore {
       running_balance: m.runningBalance ?? null,
       unit_cost: Number(m.unitCost || 0),
       total_cost: Number(m.totalCost || 0),
-      date: m.date,
       reference_type: m.referenceType,
-      reference_id: m.referenceId || null,
+      reference_id: m.referenceId || '',
       reference_number: m.referenceNumber || null,
-      batch_id: m.batchId || null,
       batch_number: m.batchNumber || null,
       notes: m.notes || null,
-    });
-    if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
+    };
+    const ext = { ...base, date: m.date, batch_id: m.batchId || null };
+    await this.upsertWithFallback('stock_movements', ext, base);
     return m;
   }
 
@@ -672,24 +701,38 @@ export class SupabaseParityStore implements ParityStore {
 
   public async savePaymentVoucher(businessId: string, v: PaymentVoucher): Promise<PaymentVoucher> {
     const admin = getSupabaseAdmin();
-    const { error } = await admin.from('payment_vouchers').upsert({
+    const base = {
       id: v.id,
       business_id: businessId,
       voucher_number: v.voucherNumber,
       type: v.type,
-      party_id: v.partyId || null,
-      party_name: v.partyName || null,
+      party_id: v.partyId || '',
       date: v.date,
       payment_mode: v.paymentMode,
-      account_id: v.accountId || null,
+      account_id: v.accountId || '1010',
       amount: Number(v.amount || 0),
-      unallocated_amount: Number(v.unallocatedAmount || 0),
       reference_number: v.referenceNumber || null,
       notes: v.notes || null,
-      journal_entry_id: v.journalEntryId || null,
       status: v.status,
-    });
-    if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
+    };
+    const ext = {
+      ...base,
+      party_name: v.partyName || null,
+      unallocated_amount: Number(v.unallocatedAmount || 0),
+      journal_entry_id: v.journalEntryId || null,
+    };
+    await this.upsertWithFallback('payment_vouchers', ext, base);
+    if (v.allocations && v.allocations.length > 0) {
+      await admin.from('payment_allocations').upsert(
+        v.allocations.map((a) => ({
+          id: a.id,
+          voucher_id: v.id,
+          business_id: businessId,
+          invoice_id: a.invoiceId,
+          amount: a.amount,
+        }))
+      );
+    }
     return v;
   }
 
@@ -750,9 +793,9 @@ export class SupabaseParityStore implements ParityStore {
     return (data || []).map((c: any) => ({
       id: String(c.id),
       businessId: String(c.business_id),
-      accountName: String(c.account_name),
-      name: String(c.account_name),
-      accountType: c.account_type || 'main',
+      accountName: String(c.account_name || c.name || 'Cash'),
+      name: String(c.account_name || c.name || 'Cash'),
+      accountType: c.account_type || 'main_cash',
       openingBalance: Number(c.opening_balance || 0),
       currentBalance: Number(c.current_balance || 0),
       linkedAccountId: c.linked_account_id || undefined,
@@ -763,20 +806,21 @@ export class SupabaseParityStore implements ParityStore {
   }
 
   public async upsertCashAccount(businessId: string, acc: CashAccount): Promise<CashAccount> {
-    const admin = getSupabaseAdmin();
-    const { error } = await admin.from('cash_accounts').upsert({
+    const label = acc.accountName || acc.name || 'Main Cash';
+    const mappedType = acc.accountType === 'petty_cash' ? 'petty_cash' : 'main_cash';
+    const base = {
       id: acc.id,
       business_id: businessId,
-      account_name: acc.accountName || acc.name || 'Main Cash',
-      account_type: acc.accountType || 'main',
+      name: label,
+      account_type: mappedType,
       opening_balance: Number(acc.openingBalance || 0),
       current_balance: Number(acc.currentBalance || 0),
-      linked_account_id: acc.linkedAccountId || null,
       is_default: Boolean(acc.isDefault),
       is_active: acc.isActive !== false,
       updated_at: new Date().toISOString(),
-    });
-    if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
+    };
+    const ext = { ...base, account_name: label, linked_account_id: acc.linkedAccountId || null };
+    await this.upsertWithFallback('cash_accounts', ext, base);
     return acc;
   }
 
@@ -795,9 +839,9 @@ export class SupabaseParityStore implements ParityStore {
       chequeDate: String(c.cheque_date),
       amount: Number(c.amount || 0),
       partyId: c.party_id || undefined,
-      partyName: String(c.party_name || ''),
-      type: c.cheque_type === 'issued' ? 'issued' : 'received',
-      chequeType: c.cheque_type === 'issued' ? 'issued' : 'received',
+      partyName: String(c.party_name || c.party_id || 'Party'),
+      type: (c.cheque_type || c.type) === 'issued' ? 'issued' : 'received',
+      chequeType: (c.cheque_type || c.type) === 'issued' ? 'issued' : 'received',
       bankName: String(c.bank_name || ''),
       bankAccountId: c.bank_account_id || undefined,
       depositDate: c.deposit_date || undefined,
@@ -814,30 +858,33 @@ export class SupabaseParityStore implements ParityStore {
   }
 
   public async upsertCheque(businessId: string, c: ChequeRecord): Promise<ChequeRecord> {
-    const admin = getSupabaseAdmin();
-    const { error } = await admin.from('cheque_records').upsert({
+    const base = {
       id: c.id,
       business_id: businessId,
       cheque_number: c.chequeNumber,
       cheque_date: c.chequeDate,
       amount: Number(c.amount || 0),
-      party_id: c.partyId || null,
-      party_name: c.partyName,
-      cheque_type: c.type || c.chequeType || 'received',
-      bank_name: c.bankName,
-      bank_account_id: c.bankAccountId || null,
+      party_id: c.partyId || c.partyName || 'walkin',
+      type: c.type || c.chequeType || 'received',
+      bank_name: c.bankName || 'Bank',
       deposit_date: c.depositDate || null,
       clearing_date: c.clearingDate || null,
-      bounce_date: c.bounceDate || null,
       status: c.status,
       bounce_reason: c.bounceReason || null,
       bounce_charges: Number(c.bounceCharges || 0),
-      bounce_journal_id: c.bounceJournalId || null,
       voucher_id: c.voucherId || null,
+    };
+    const ext = {
+      ...base,
+      party_name: c.partyName,
+      cheque_type: c.type || c.chequeType || 'received',
+      bank_account_id: c.bankAccountId || null,
+      bounce_date: c.bounceDate || null,
+      bounce_journal_id: c.bounceJournalId || null,
       notes: c.notes || null,
       updated_at: new Date().toISOString(),
-    });
-    if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
+    };
+    await this.upsertWithFallback('cheque_records', ext, base);
     return c;
   }
 
@@ -872,27 +919,29 @@ export class SupabaseParityStore implements ParityStore {
   }
 
   public async upsertFundTransfer(businessId: string, trf: FundTransfer): Promise<FundTransfer> {
-    const admin = getSupabaseAdmin();
-    const { error } = await admin.from('fund_transfers').upsert({
+    const base = {
       id: trf.id,
       business_id: businessId,
       transfer_number: trf.transferNumber,
       date: trf.date,
       source_account_id: trf.sourceAccountId,
       source_account_type: trf.sourceAccountType,
-      source_account_name: trf.sourceAccountName || null,
       destination_account_id: trf.destinationAccountId,
       destination_account_type: trf.destinationAccountType,
-      destination_account_name: trf.destinationAccountName || null,
       amount: Number(trf.amount || 0),
       transfer_mode: trf.transferMode || 'internal_transfer',
       reference_number: trf.referenceNumber || null,
       narration: trf.narration || null,
-      journal_entry_id: trf.journalEntryId || null,
       status: trf.status,
+    };
+    const ext = {
+      ...base,
+      source_account_name: trf.sourceAccountName || null,
+      destination_account_name: trf.destinationAccountName || null,
+      journal_entry_id: trf.journalEntryId || null,
       cancelled_reason: trf.cancelledReason || null,
-    });
-    if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
+    };
+    await this.upsertWithFallback('fund_transfers', ext, base);
     return trf;
   }
 
@@ -902,19 +951,19 @@ export class SupabaseParityStore implements ParityStore {
       .from('bank_statements')
       .select('*')
       .eq('business_id', businessId)
-      .order('import_date', { ascending: false });
+      .order('imported_at', { ascending: false });
     if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
     return (data || []).map((s: any) => ({
       id: String(s.id),
       businessId: String(s.business_id),
       bankAccountId: String(s.bank_account_id),
       bankAccountName: s.bank_account_name || undefined,
-      fileName: String(s.file_name),
+      fileName: String(s.file_name || s.filename || 'statement.csv'),
       fileType: s.file_type || 'csv',
-      importDate: String(s.import_date),
-      importedAt: String(s.import_date),
-      totalRows: Number(s.total_rows || 0),
-      importedRowsCount: Number(s.imported_rows_count || 0),
+      importDate: String(s.import_date || s.imported_at || new Date().toISOString()),
+      importedAt: String(s.imported_at || s.import_date || new Date().toISOString()),
+      totalRows: Number(s.total_rows ?? s.total_lines ?? 0),
+      importedRowsCount: Number(s.imported_rows_count ?? s.total_lines ?? 0),
       duplicateRowsCount: Number(s.duplicate_rows_count || 0),
       openingBalance: s.opening_balance !== null ? Number(s.opening_balance) : undefined,
       closingBalance: s.closing_balance !== null ? Number(s.closing_balance) : undefined,
@@ -924,23 +973,27 @@ export class SupabaseParityStore implements ParityStore {
   }
 
   public async saveStatement(businessId: string, s: BankStatementImport): Promise<BankStatementImport> {
-    const admin = getSupabaseAdmin();
-    const { error } = await admin.from('bank_statements').upsert({
+    const base = {
       id: s.id,
       business_id: businessId,
       bank_account_id: s.bankAccountId,
+      filename: s.fileName,
+      total_lines: Number(s.totalRows || 0),
+      opening_balance: s.openingBalance ?? null,
+      closing_balance: s.closingBalance ?? null,
+    };
+    const ext = {
+      ...base,
       bank_account_name: s.bankAccountName || null,
       file_name: s.fileName,
       file_type: s.fileType || 'csv',
       total_rows: Number(s.totalRows || 0),
       imported_rows_count: Number(s.importedRowsCount || 0),
       duplicate_rows_count: Number(s.duplicateRowsCount || 0),
-      opening_balance: s.openingBalance ?? null,
-      closing_balance: s.closingBalance ?? null,
       checksum: s.checksum || null,
       status: s.status || 'imported',
-    });
-    if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
+    };
+    await this.upsertWithFallback('bank_statements', ext, base);
     return s;
   }
 
@@ -950,7 +1003,7 @@ export class SupabaseParityStore implements ParityStore {
       .from('bank_statement_lines')
       .select('*')
       .eq('business_id', businessId)
-      .order('transaction_date', { ascending: false });
+      .order('date', { ascending: false });
     if (bankAccountId) q = q.eq('bank_account_id', bankAccountId);
     const { data, error } = await q;
     if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
@@ -960,17 +1013,17 @@ export class SupabaseParityStore implements ParityStore {
       statementId: String(l.statement_id),
       importId: String(l.statement_id),
       bankAccountId: String(l.bank_account_id || ''),
-      date: String(l.transaction_date),
-      transactionDate: String(l.transaction_date),
+      date: String(l.date || l.transaction_date),
+      transactionDate: String(l.date || l.transaction_date),
       description: String(l.description || ''),
       referenceNumber: l.reference_number || undefined,
-      debit: Number(l.withdrawal_amount || 0),
-      withdrawalAmount: Number(l.withdrawal_amount || 0),
-      credit: Number(l.deposit_amount || 0),
-      depositAmount: Number(l.deposit_amount || 0),
-      balance: l.balance_after !== null && l.balance_after !== undefined ? Number(l.balance_after) : undefined,
-      matchedStatus: (l.matched_status || (l.is_reconciled ? 'matched' : 'unmatched')) as BankStatementLine['matchedStatus'],
-      isReconciled: Boolean(l.is_reconciled),
+      debit: Number(l.debit ?? l.withdrawal_amount ?? 0),
+      withdrawalAmount: Number(l.debit ?? l.withdrawal_amount ?? 0),
+      credit: Number(l.credit ?? l.deposit_amount ?? 0),
+      depositAmount: Number(l.credit ?? l.deposit_amount ?? 0),
+      balance: l.balance !== null && l.balance !== undefined ? Number(l.balance) : l.balance_after !== null && l.balance_after !== undefined ? Number(l.balance_after) : undefined,
+      matchedStatus: (l.matched_status || l.status || (l.is_reconciled ? 'matched' : 'unmatched')) as BankStatementLine['matchedStatus'],
+      isReconciled: Boolean(l.is_reconciled || l.status === 'matched' || l.status === 'reconciled'),
       matchedVoucherId: l.matched_voucher_id || undefined,
       matchedTransactionId: l.matched_transaction_id || l.matched_voucher_id || undefined,
       matchedJournalLineId: l.matched_journal_line_id || undefined,
@@ -981,44 +1034,55 @@ export class SupabaseParityStore implements ParityStore {
 
   public async saveStatementLines(businessId: string, lines: BankStatementLine[]): Promise<BankStatementLine[]> {
     if (lines.length === 0) return [];
-    const admin = getSupabaseAdmin();
-    const rows = lines.map((l) => ({
+    const baseRows = lines.map((l) => ({
       id: l.id,
       business_id: businessId,
       statement_id: l.statementId || l.importId,
       bank_account_id: l.bankAccountId,
-      transaction_date: l.date || l.transactionDate,
+      date: l.date || l.transactionDate,
       description: l.description,
       reference_number: l.referenceNumber || null,
-      withdrawal_amount: Number(l.debit ?? l.withdrawalAmount ?? 0),
-      deposit_amount: Number(l.credit ?? l.depositAmount ?? 0),
-      balance_after: l.balance ?? l.balanceAfter ?? null,
+      debit: Number(l.debit ?? l.withdrawalAmount ?? 0),
+      credit: Number(l.credit ?? l.depositAmount ?? 0),
+      balance: l.balance ?? l.balanceAfter ?? null,
+      status: l.matchedStatus === 'matched' ? 'matched' : 'unmatched',
+      matched_voucher_id: l.matchedVoucherId || l.matchedTransactionId || null,
+    }));
+    const extRows = lines.map((l, idx) => ({
+      ...baseRows[idx],
       matched_status: l.matchedStatus || 'unmatched',
-      is_reconciled: Boolean(l.isReconciled),
-      matched_voucher_id: l.matchedVoucherId || null,
       matched_transaction_id: l.matchedTransactionId || null,
-      matched_journal_line_id: l.matchedJournalLineId || null,
       matched_type: l.matchedType || null,
       row_checksum: l.rowChecksum || null,
     }));
-    const { error } = await admin.from('bank_statement_lines').upsert(rows);
-    if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
+    await this.upsertWithFallback('bank_statement_lines', extRows, baseRows);
     return lines;
   }
 
   public async updateStatementLine(businessId: string, l: BankStatementLine): Promise<BankStatementLine> {
     const admin = getSupabaseAdmin();
-    const { error } = await admin
+    let { error } = await admin
       .from('bank_statement_lines')
       .update({
+        status: l.matchedStatus === 'matched' ? 'matched' : 'unmatched',
         matched_status: l.matchedStatus || 'unmatched',
-        is_reconciled: Boolean(l.isReconciled),
-        matched_voucher_id: l.matchedVoucherId || null,
+        matched_voucher_id: l.matchedVoucherId || l.matchedTransactionId || null,
         matched_transaction_id: l.matchedTransactionId || null,
         matched_type: l.matchedType || null,
       })
       .eq('id', l.id)
       .eq('business_id', businessId);
+    if (error && (error.code === '42703' || error.code === 'PGRST204' || String(error.message || '').includes('column'))) {
+      const retry = await admin
+        .from('bank_statement_lines')
+        .update({
+          status: l.matchedStatus === 'matched' ? 'matched' : 'unmatched',
+          matched_voucher_id: l.matchedVoucherId || l.matchedTransactionId || null,
+        })
+        .eq('id', l.id)
+        .eq('business_id', businessId);
+      error = retry.error;
+    }
     if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
     return l;
   }
@@ -1040,13 +1104,13 @@ export class SupabaseParityStore implements ParityStore {
       statementId: r.statement_id || undefined,
       reconciliationDate: String(r.reconciliation_date),
       statementDate: String(r.reconciliation_date),
-      statementClosingBalance: Number(r.statement_closing_balance || 0),
-      bookClosingBalance: Number(r.book_closing_balance || 0),
-      unreconciledAmount: Number(r.unreconciled_amount || 0),
+      statementClosingBalance: Number(r.statement_closing_balance ?? r.bank_statement_balance ?? 0),
+      bookClosingBalance: Number(r.book_closing_balance ?? r.book_balance ?? 0),
+      unreconciledAmount: Number(r.unreconciled_amount ?? r.difference ?? 0),
       difference: Number(r.difference || 0),
-      isBalanced: Boolean(r.is_balanced),
+      isBalanced: Boolean(r.is_balanced ?? r.status === 'balanced'),
       matchedCount: Number(r.matched_count || 0),
-      status: (r.status || 'completed') as BankReconciliation['status'],
+      status: (r.status === 'balanced' ? 'completed' : r.status || 'completed') as BankReconciliation['status'],
       completedAt: r.completed_at || undefined,
       notes: r.notes || undefined,
       createdAt: String(r.created_at || new Date().toISOString()),
@@ -1054,25 +1118,27 @@ export class SupabaseParityStore implements ParityStore {
   }
 
   public async saveReconciliation(businessId: string, rec: BankReconciliation): Promise<BankReconciliation> {
-    const admin = getSupabaseAdmin();
-    const { error } = await admin.from('bank_reconciliations').upsert({
+    const base = {
       id: rec.id,
       business_id: businessId,
       bank_account_id: rec.bankAccountId,
-      statement_id: rec.statementId || null,
       reconciliation_date: rec.reconciliationDate || rec.statementDate,
+      book_balance: Number(rec.bookClosingBalance || 0),
+      bank_statement_balance: Number(rec.statementClosingBalance || 0),
+      difference: Number(rec.difference ?? 0),
+      status: rec.isBalanced ? 'balanced' : 'discrepancy',
+      notes: rec.notes || null,
+    };
+    const ext = {
+      ...base,
+      statement_id: rec.statementId || null,
       statement_closing_balance: Number(rec.statementClosingBalance || 0),
       book_closing_balance: Number(rec.bookClosingBalance || 0),
-      unreconciled_amount: Number(rec.unreconciledAmount ?? rec.difference ?? 0),
-      difference: Number(rec.difference ?? 0),
       is_balanced: Boolean(rec.isBalanced),
       matched_count: Number(rec.matchedCount || 0),
-      status: rec.status,
       completed_at: rec.completedAt || null,
-      notes: rec.notes || null,
-      updated_at: new Date().toISOString(),
-    });
-    if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
+    };
+    await this.upsertWithFallback('bank_reconciliations', ext, base);
     return rec;
   }
 
@@ -1180,41 +1246,46 @@ export class SupabaseParityStore implements ParityStore {
 
   public async saveJournalEntry(businessId: string, entry: JournalEntry): Promise<JournalEntry> {
     const admin = getSupabaseAdmin();
-    const { error } = await admin.from('journal_entries').upsert({
+    const baseEntry = {
       id: entry.id,
       business_id: businessId,
       entry_number: entry.entryNumber,
       date: entry.date,
       source_type: entry.sourceType,
-      source_id: entry.sourceId || null,
+      source_id: entry.sourceId || entry.id,
       party_id: entry.partyId || null,
       narration: entry.narration || '',
       total_debit: Number(entry.totalDebit || 0),
       total_credit: Number(entry.totalCredit || 0),
       status: entry.status,
+    };
+    const extEntry = {
+      ...baseEntry,
       period_id: entry.periodId || null,
       reversal_of: entry.reversalOf || null,
       reversal_entry_id: entry.reversalEntryId || null,
       is_system_generated: Boolean(entry.isSystemGenerated),
-    });
-    if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
+    };
+    await this.upsertWithFallback('journal_entries', extEntry, baseEntry);
     await admin.from('journal_lines').delete().eq('entry_id', entry.id);
     if (entry.lines.length > 0) {
-      const { error: lineErr } = await admin.from('journal_lines').insert(
-        entry.lines.map((l) => ({
-          id: l.id,
-          entry_id: entry.id,
-          account_id: l.accountId,
-          account_code: l.accountCode || null,
-          account_name: l.accountName || null,
-          party_id: l.partyId || null,
-          party_name: l.partyName || null,
-          description: l.description || null,
-          debit: Number(l.debit || 0),
-          credit: Number(l.credit || 0),
-        }))
-      );
-      if (lineErr) throw new ParityError(lineErr.message, 'DB_ERROR', 500);
+      const baseLines = entry.lines.map((l) => ({
+        id: l.id,
+        entry_id: entry.id,
+        business_id: businessId,
+        account_id: l.accountId,
+        party_id: l.partyId || null,
+        description: l.description || null,
+        debit: Number(l.debit || 0),
+        credit: Number(l.credit || 0),
+      }));
+      const extLines = entry.lines.map((l, idx) => ({
+        ...baseLines[idx],
+        account_code: l.accountCode || null,
+        account_name: l.accountName || null,
+        party_name: l.partyName || null,
+      }));
+      await this.upsertWithFallback('journal_lines', extLines, baseLines);
     }
     return entry;
   }
@@ -1243,8 +1314,7 @@ export class SupabaseParityStore implements ParityStore {
   }
 
   public async upsertAccountingPeriod(businessId: string, p: AccountingPeriod): Promise<AccountingPeriod> {
-    const admin = getSupabaseAdmin();
-    const { error } = await admin.from('accounting_periods').upsert({
+    const base = {
       id: p.id,
       business_id: businessId,
       name: p.name,
@@ -1252,13 +1322,16 @@ export class SupabaseParityStore implements ParityStore {
       end_date: p.endDate,
       status: p.status,
       closed_at: p.closedAt || null,
+    };
+    const ext = {
+      ...base,
       closed_by: p.closedBy || null,
       reopened_at: p.reopenedAt || null,
       reopened_by: p.reopenedBy || null,
       reopen_reason: p.reopenReason || null,
       updated_at: new Date().toISOString(),
-    });
-    if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
+    };
+    await this.upsertWithFallback('accounting_periods', ext, base);
     return p;
   }
 
