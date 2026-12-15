@@ -262,6 +262,20 @@ export function createMobileSyncRouter(options?: {
     }
   );
 
+  router.delete(
+    '/items/:id',
+    requireAuth,
+    requirePermission('delete_draft', 'inventory'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        await service.deleteItem(req.businessId!, req.params.id);
+        return res.status(200).json({ success: true });
+      } catch (err) {
+        return handleMobileError(res, err);
+      }
+    }
+  );
+
   // POST /api/mobile/stock-adjustments
   router.post(
     '/stock-adjustments',
@@ -303,6 +317,20 @@ export function createMobileSyncRouter(options?: {
           id: req.params.id,
         });
         return res.status(200).json({ success: true, party });
+      } catch (err) {
+        return handleMobileError(res, err);
+      }
+    }
+  );
+
+  router.delete(
+    '/parties/:id',
+    requireAuth,
+    requirePermission('delete_draft', 'parties'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        await service.deleteParty(req.businessId!, req.params.id);
+        return res.status(200).json({ success: true });
       } catch (err) {
         return handleMobileError(res, err);
       }
@@ -361,6 +389,55 @@ export function createMobileSyncRouter(options?: {
     }
   );
 
+  // PUT /api/mobile/invoices/:id
+  router.put(
+    '/invoices/:id',
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const docType = String(req.body?.type || 'Tax Invoice');
+        const scope =
+          docType === 'Purchase Invoice' || docType === 'Debit Note' ? 'purchases' : 'sales';
+        const { hasPermission } = await import('../../src/services/auth/rbacService');
+        if (!hasPermission(req.businessRole, 'edit', scope)) {
+          return res.status(403).json({
+            error: `Role '${req.businessRole}' lacks permission to edit '${scope}' documents.`,
+            code: 'PERMISSION_DENIED',
+          });
+        }
+        const invoice = await service.updateTransactionDocument({
+          businessId: req.businessId!,
+          invoiceId: req.params.id,
+          payload: req.body || {},
+        });
+        return res.status(200).json({ success: true, invoice });
+      } catch (err) {
+        return handleMobileError(res, err);
+      }
+    }
+  );
+
+  // DELETE /api/mobile/invoices/:id
+  router.delete(
+    '/invoices/:id',
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { hasPermission } = await import('../../src/services/auth/rbacService');
+        if (!hasPermission(req.businessRole, 'delete_draft', 'sales') && !hasPermission(req.businessRole, 'delete_draft', 'purchases')) {
+          return res.status(403).json({
+            error: `Role '${req.businessRole}' lacks permission to delete documents.`,
+            code: 'PERMISSION_DENIED',
+          });
+        }
+        await service.deleteTransactionDocument(req.businessId!, req.params.id);
+        return res.status(200).json({ success: true });
+      } catch (err) {
+        return handleMobileError(res, err);
+      }
+    }
+  );
+
   // POST /api/mobile/payments
   router.post(
     '/payments',
@@ -385,6 +462,21 @@ export function createMobileSyncRouter(options?: {
     }
   );
 
+  // DELETE /api/mobile/payments/:id
+  router.delete(
+    '/payments/:id',
+    requireAuth,
+    requirePermission('delete_draft', 'banking'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        await service.deletePaymentVoucher(req.businessId!, req.params.id);
+        return res.status(200).json({ success: true });
+      } catch (err) {
+        return handleMobileError(res, err);
+      }
+    }
+  );
+
   // POST /api/mobile/expenses
   router.post(
     '/expenses',
@@ -394,6 +486,39 @@ export function createMobileSyncRouter(options?: {
       try {
         const expense = await service.upsertExpense(req.businessId!, req.body || {});
         return res.status(201).json({ success: true, expense });
+      } catch (err) {
+        return handleMobileError(res, err);
+      }
+    }
+  );
+
+  // PUT /api/mobile/expenses/:id
+  router.put(
+    '/expenses/:id',
+    requireAuth,
+    requirePermission('edit', 'expenses'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const expense = await service.upsertExpense(req.businessId!, {
+          ...(req.body || {}),
+          id: req.params.id,
+        });
+        return res.status(200).json({ success: true, expense });
+      } catch (err) {
+        return handleMobileError(res, err);
+      }
+    }
+  );
+
+  // DELETE /api/mobile/expenses/:id
+  router.delete(
+    '/expenses/:id',
+    requireAuth,
+    requirePermission('delete_draft', 'expenses'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        await service.deleteExpense(req.businessId!, req.params.id);
+        return res.status(200).json({ success: true });
       } catch (err) {
         return handleMobileError(res, err);
       }

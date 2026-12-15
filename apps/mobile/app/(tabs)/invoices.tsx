@@ -58,7 +58,7 @@ export default function InvoicesTab() {
     return list.filter((inv) => {
       if (filterType === 'SALES' && !['Tax Invoice', 'Non-GST Invoice', 'Bill of Supply'].includes(inv.type)) return false;
       if (filterType === 'PURCHASE' && !['Purchase Invoice', 'Purchase Order'].includes(inv.type)) return false;
-      if (filterType === 'QUOTATION' && inv.type !== 'Proforma Invoice') return false;
+      if (filterType === 'QUOTATION' && !['Quotation', 'Proforma Invoice'].includes(inv.type)) return false;
       if (filterType === 'CHALLAN' && inv.type !== 'Delivery Challan') return false;
       if (filterType === 'NOTE' && !['Credit Note', 'Debit Note', 'Purchase Return'].includes(inv.type)) return false;
       const q = query.trim().toLowerCase();
@@ -84,20 +84,6 @@ export default function InvoicesTab() {
         <SectionHeader
           title={filterType === 'PURCHASE' ? 'Purchase Bills & Orders' : 'Sales & Tax Documents'}
           subtitle="Sales Invoices, Quotations, Challans, Purchases & Notes"
-          right={
-            can('create', 'sales') || can('create', 'purchases') ? (
-              <PrimaryButton
-                title="New"
-                icon={<Plus size={14} color="#FFFFFF" />}
-                onPress={() =>
-                  router.push({
-                    pathname: '/screens/create-invoice',
-                    params: { type: filterType === 'PURCHASE' ? 'Purchase Invoice' : 'Tax Invoice' },
-                  })
-                }
-              />
-            ) : null
-          }
         />
 
         <BgInput

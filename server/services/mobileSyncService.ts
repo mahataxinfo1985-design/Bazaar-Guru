@@ -95,21 +95,26 @@ export interface MobileSyncStore {
   listParties(businessId: string): Promise<Party[]>;
   getParty(businessId: string, partyId: string): Promise<Party | null>;
   upsertParty(businessId: string, party: Party): Promise<Party>;
+  deleteParty?(businessId: string, partyId: string): Promise<void>;
 
   listItems(businessId: string): Promise<Item[]>;
   getItem(businessId: string, itemId: string): Promise<Item | null>;
   findItemByBarcode(businessId: string, barcode: string): Promise<Item | null>;
   upsertItem(businessId: string, item: Item): Promise<Item>;
+  deleteItem?(businessId: string, itemId: string): Promise<void>;
 
   listInvoices(businessId: string): Promise<Invoice[]>;
   getInvoice(businessId: string, invoiceId: string): Promise<Invoice | null>;
   saveInvoiceWithItems(businessId: string, invoice: Invoice): Promise<Invoice>;
+  deleteInvoice?(businessId: string, invoiceId: string): Promise<void>;
 
   listExpenses(businessId: string): Promise<Expense[]>;
   upsertExpense(businessId: string, expense: Expense): Promise<Expense>;
+  deleteExpense?(businessId: string, expenseId: string): Promise<void>;
 
   listPaymentVouchers(businessId: string): Promise<PaymentVoucher[]>;
   savePaymentVoucher(businessId: string, voucher: PaymentVoucher): Promise<PaymentVoucher>;
+  deletePaymentVoucher?(businessId: string, voucherId: string): Promise<void>;
 
   listAccounts(businessId: string): Promise<Account[]>;
   listJournalEntries(businessId: string): Promise<JournalEntry[]>;
@@ -321,6 +326,12 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
     };
   }
 
+  public async deleteParty(businessId: string, partyId: string): Promise<void> {
+    const admin = getSupabaseAdmin();
+    const { error } = await admin.from('parties').delete().eq('id', partyId).eq('business_id', businessId);
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+  }
+
   public async listItems(businessId: string): Promise<Item[]> {
     const admin = getSupabaseAdmin();
     const { data, error } = await admin
@@ -405,6 +416,12 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
     }
     if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
     return item;
+  }
+
+  public async deleteItem(businessId: string, itemId: string): Promise<void> {
+    const admin = getSupabaseAdmin();
+    const { error } = await admin.from('items').delete().eq('id', itemId).eq('business_id', businessId);
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
   }
 
   public async listInvoices(businessId: string): Promise<Invoice[]> {
@@ -537,30 +554,47 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
 
     await admin.from('invoice_items').delete().eq('invoice_id', invoice.id);
     if (invoice.items.length > 0) {
-      const { error: lineErr } = await admin.from('invoice_items').insert(
-        invoice.items.map((line) => ({
-          id: line.id || `line_${crypto.randomUUID().slice(0, 12)}`,
-          invoice_id: invoice.id,
-          item_id: line.itemId || null,
-          name: line.name,
-          hsn_code: line.hsnCode || line.sacCode || '',
-          qty: line.qty,
-          unit: line.unit || 'PCS',
-          unit_price: Number((line as { rate?: number }).rate ?? line.unitPrice ?? 0),
-          discount: Number((line as { discountAmount?: number }).discountAmount ?? line.discount ?? 0),
-          discount_type: line.discountType === 'fixed' ? 'fixed' : 'percentage',
-          taxable_value: Number((line as { taxableAmount?: number }).taxableAmount ?? line.taxableValue ?? 0),
-          gst_rate: line.gstRate,
-          cgst: Number((line as { cgstAmount?: number }).cgstAmount ?? line.cgst ?? 0),
-          sgst: Number((line as { sgstAmount?: number }).sgstAmount ?? line.sgst ?? 0),
-          igst: Number((line as { igstAmount?: number }).igstAmount ?? line.igst ?? 0),
-          total: line.total,
-          batch_number: (line as any).batchNumber || null,
-        }))
-      );
+      const baseLines = invoice.items.map((line) => ({
+        id: line.id || `line_${crypto.randomUUID().slice(0, 12)}`,
+        invoice_id: invoice.id,
+        item_id: line.itemId || null,
+        name: line.name,
+        hsn_code: line.hsnCode || line.sacCode || '',
+        qty: line.qty,
+        unit: line.unit || 'PCS',
+        unit_price: Number((line as { rate?: number }).rate ?? line.unitPrice ?? 0),
+        discount: Number((line as { discountAmount?: number }).discountAmount ?? line.discount ?? 0),
+        discount_type: line.discountType === 'fixed' ? 'fixed' : 'percentage',
+        taxable_value: Number((line as { taxableAmount?: number }).taxableAmount ?? line.taxableValue ?? 0),
+        gst_rate: line.gstRate,
+        cgst: Number((line as { cgstAmount?: number }).cgstAmount ?? line.cgst ?? 0),
+        sgst: Number((line as { sgstAmount?: number }).sgstAmount ?? line.sgst ?? 0),
+        igst: Number((line as { igstAmount?: number }).igstAmount ?? line.igst ?? 0),
+        total: line.total,
+        batch_number: (line as any).batchNumber || null,
+      }));
+      const extLines = invoice.items.map((line, idx) => ({
+        ...baseLines[idx],
+        item_type: line.itemType === 'service' ? 'service' : 'goods',
+        sac_code: line.sacCode || null,
+        classification_description: line.classificationDescription || null,
+      }));
+      let { error: lineErr } = await admin.from('invoice_items').insert(extLines);
+      if (lineErr && (lineErr.code === '42703' || String(lineErr.message || '').includes('column'))) {
+        const retry = await admin.from('invoice_items').insert(baseLines);
+        lineErr = retry.error;
+      }
       if (lineErr) throw new MobileSyncError(lineErr.message, 'DB_ERROR', 500);
     }
     return invoice;
+  }
+
+  public async deleteInvoice(businessId: string, invoiceId: string): Promise<void> {
+    const admin = getSupabaseAdmin();
+    await admin.from('payment_allocations').delete().eq('invoice_id', invoiceId).eq('business_id', businessId);
+    await admin.from('invoice_items').delete().eq('invoice_id', invoiceId);
+    const { error } = await admin.from('invoices').delete().eq('id', invoiceId).eq('business_id', businessId);
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
   }
 
   public async listExpenses(businessId: string): Promise<Expense[]> {
@@ -603,6 +637,12 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
     });
     if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
     return expense;
+  }
+
+  public async deleteExpense(businessId: string, expenseId: string): Promise<void> {
+    const admin = getSupabaseAdmin();
+    const { error } = await admin.from('expenses').delete().eq('id', expenseId).eq('business_id', businessId);
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
   }
 
   public async listPaymentVouchers(businessId: string): Promise<PaymentVoucher[]> {
@@ -675,6 +715,17 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
       );
     }
     return voucher;
+  }
+
+  public async deletePaymentVoucher(businessId: string, voucherId: string): Promise<void> {
+    const admin = getSupabaseAdmin();
+    await admin.from('payment_allocations').delete().eq('voucher_id', voucherId).eq('business_id', businessId);
+    const { error } = await admin
+      .from('payment_vouchers')
+      .delete()
+      .eq('id', voucherId)
+      .eq('business_id', businessId);
+    if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
   }
 
   public async listAccounts(businessId: string): Promise<Account[]> {
@@ -1460,6 +1511,319 @@ export class MobileSyncService {
     }
 
     return updated;
+  }
+
+  private async reverseDocumentInventory(
+    businessId: string,
+    existing: Invoice,
+    reasonLabel: string
+  ): Promise<void> {
+    const isSalesOut =
+      existing.type === 'Tax Invoice' ||
+      existing.type === 'Non-GST Invoice' ||
+      existing.type === 'Bill of Supply' ||
+      existing.type === 'Delivery Challan';
+    const isPurchaseIn = existing.type === 'Purchase Invoice';
+    if (!isSalesOut && !isPurchaseIn) return;
+
+    for (const line of existing.items) {
+      if (line.itemType !== 'goods' || !line.itemId) continue;
+      const catalogItem = await this.store.getItem(businessId, line.itemId);
+      if (!catalogItem) continue;
+      const delta = isSalesOut ? line.qty : -line.qty;
+      await this.store.upsertItem(businessId, {
+        ...catalogItem,
+        stockQty: round2(Number(catalogItem.stockQty || 0) + delta),
+      });
+      const uCost = catalogItem.costPrice || catalogItem.purchasePrice || 0;
+      await this.store.saveStockMovement(businessId, {
+        id: `sm_${crypto.randomUUID().slice(0, 12)}`,
+        productId: catalogItem.id,
+        productName: catalogItem.name,
+        warehouseId: catalogItem.warehouseId || 'wh_default',
+        movementType: isSalesOut ? 'sales_return' : 'purchase_return',
+        quantityIn: isSalesOut ? line.qty : 0,
+        quantityOut: isSalesOut ? 0 : line.qty,
+        quantityChange: delta,
+        unitCost: uCost,
+        totalCost: round2(line.qty * uCost),
+        date: new Date().toISOString().slice(0, 10),
+        referenceType: isSalesOut ? 'credit_note' : 'debit_note',
+        referenceId: existing.id,
+        referenceNumber: existing.invoiceNumber,
+        notes: `${reasonLabel} ${existing.type} #${existing.invoiceNumber}`,
+        createdAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  public async updateTransactionDocument(params: {
+    businessId: string;
+    invoiceId: string;
+    payload: Partial<Invoice> & { partyId: string; items: Partial<InvoiceItem>[] };
+  }): Promise<Invoice> {
+    const existing = await this.store.getInvoice(params.businessId, params.invoiceId);
+    if (!existing) {
+      throw new MobileSyncError('Document not found in this business.', 'INVOICE_NOT_FOUND', 404);
+    }
+    this.concurrency.assertExpectedVersion(params.payload.version, existing.version);
+
+    // Reverse previous stock impact cleanly if document was active
+    if (existing.status === 'Active') {
+      await this.reverseDocumentInventory(params.businessId, existing, 'Edited reversal');
+    }
+
+    const docType: InvoiceType = params.payload.type || existing.type;
+    const party = await this.store.getParty(params.businessId, params.payload.partyId || existing.partyId);
+    if (!party) {
+      throw new MobileSyncError('Selected customer/supplier does not belong to this business.', 'PARTY_NOT_FOUND', 404);
+    }
+    const rawLines = Array.isArray(params.payload.items) ? params.payload.items : [];
+    if (rawLines.length === 0) {
+      throw new MobileSyncError('At least one line item is required.', 'EMPTY_ITEMS', 400);
+    }
+
+    const bizInfo = await this.store.getBusinessProfile(params.businessId);
+    const businessState = bizInfo?.profile.state || 'Maharashtra';
+    const allowNegative = bizInfo?.profile.inventoryConfig?.allowNegativeStock !== false;
+    const isInterState =
+      Boolean(party.state) &&
+      party.state.trim().toLowerCase() !== businessState.trim().toLowerCase();
+    const isSalesOut =
+      docType === 'Tax Invoice' ||
+      docType === 'Non-GST Invoice' ||
+      docType === 'Bill of Supply' ||
+      docType === 'Delivery Challan';
+    const isPurchaseIn = docType === 'Purchase Invoice';
+
+    const validatedLines: InvoiceItem[] = [];
+    let subtotal = 0;
+    let totalDiscount = 0;
+    let taxableTotal = 0;
+    let totalCgst = 0;
+    let totalSgst = 0;
+    let totalIgst = 0;
+    let totalCess = 0;
+
+    for (let idx = 0; idx < rawLines.length; idx++) {
+      const line = rawLines[idx];
+      const itemType = line.itemType === 'service' ? 'service' : 'goods';
+      const hsnCheck =
+        itemType === 'service'
+          ? this.hsnRepo.validateSACCode(String(line.sacCode || line.hsnCode || ''))
+          : this.hsnRepo.validateHSNCode(String(line.hsnCode || ''));
+      if (!hsnCheck.valid) {
+        throw new MobileSyncError(`Line ${idx + 1} (${line.name || 'Item'}): ${hsnCheck.error}`, 'INVALID_HSN_CODE', 400);
+      }
+      const qty = Number(line.qty || 0);
+      const rate = Number((line as any).rate ?? line.unitPrice ?? 0);
+      if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate < 0) {
+        throw new MobileSyncError(`Line ${idx + 1}: Quantity must be > 0 and rate >= 0.`, 'INVALID_LINE_VALUES', 400);
+      }
+      if (isSalesOut && itemType === 'goods' && !allowNegative && line.itemId) {
+        const catalogItem = await this.store.getItem(params.businessId, line.itemId);
+        if (catalogItem && Number(catalogItem.stockQty || 0) < qty) {
+          throw new MobileSyncError(
+            `Insufficient stock for "${catalogItem.name}": available ${catalogItem.stockQty}, requested ${qty}.`,
+            'INSUFFICIENT_STOCK',
+            409
+          );
+        }
+      }
+      const lineGross = round2(qty * rate);
+      const discountAmt =
+        line.discount !== undefined && line.discountType === 'fixed'
+          ? round2(Number(line.discount))
+          : round2((lineGross * Number(line.discount ?? 0)) / 100);
+      const taxable = safeSub(lineGross, discountAmt);
+      const gstRate = docType === 'Non-GST Invoice' || docType === 'Bill of Supply' ? 0 : Number(line.gstRate || 0);
+      const gstTotal = round2((taxable * gstRate) / 100);
+      const cgstAmount = isInterState ? 0 : round2(gstTotal / 2);
+      const sgstAmount = isInterState ? 0 : safeSub(gstTotal, cgstAmount);
+      const igstAmount = isInterState ? gstTotal : 0;
+      const lineTotal = safeAdd(taxable, cgstAmount, sgstAmount, igstAmount);
+
+      subtotal = safeAdd(subtotal, lineGross);
+      totalDiscount = safeAdd(totalDiscount, discountAmt);
+      taxableTotal = safeAdd(taxableTotal, taxable);
+      totalCgst = safeAdd(totalCgst, cgstAmount);
+      totalSgst = safeAdd(totalSgst, sgstAmount);
+      totalIgst = safeAdd(totalIgst, igstAmount);
+
+      validatedLines.push({
+        id: line.id || `line_${crypto.randomUUID().slice(0, 10)}`,
+        itemId: String(line.itemId || ''),
+        name: String(line.name || 'Item'),
+        itemType,
+        hsnCode: itemType === 'goods' ? hsnCheck.code : '',
+        sacCode: itemType === 'service' ? hsnCheck.code : undefined,
+        classificationDescription: hsnCheck.description ?? null,
+        qty,
+        unit: String(line.unit || 'PCS'),
+        unitPrice: rate,
+        discount: discountAmt,
+        discountType: 'fixed',
+        taxableValue: taxable,
+        gstRate,
+        cgst: cgstAmount,
+        sgst: sgstAmount,
+        igst: igstAmount,
+        total: lineTotal,
+      });
+    }
+
+    const rawGrand = safeAdd(taxableTotal, totalCgst, totalSgst, totalIgst, totalCess);
+    const roundedGrand = Math.round(rawGrand);
+    const roundOff = safeSub(roundedGrand, rawGrand);
+    const amountReceived = round2(Number(params.payload.amountReceived ?? existing.amountReceived ?? 0));
+    const balanceDue = Math.max(0, safeSub(roundedGrand, amountReceived));
+    const paymentStatus = balanceDue <= 0.01 ? 'Paid' : amountReceived > 0 ? 'Partial' : 'Unpaid';
+
+    const saved = await this.store.saveInvoiceWithItems(params.businessId, {
+      ...existing,
+      type: docType,
+      date: params.payload.date || existing.date,
+      dueDate: params.payload.dueDate || params.payload.date || existing.dueDate,
+      partyId: party.id,
+      partyType: isPurchaseIn || docType === 'Debit Note' ? 'supplier' : 'customer',
+      items: validatedLines,
+      subtotal,
+      discount: totalDiscount,
+      taxableAmount: taxableTotal,
+      cgst: totalCgst,
+      sgst: totalSgst,
+      igst: totalIgst,
+      cess: totalCess,
+      roundOff,
+      grandTotal: roundedGrand,
+      amountInWords: numberToIndianWords(roundedGrand),
+      paymentMode: (params.payload.paymentMode || existing.paymentMode || 'Cash') as any,
+      amountReceived,
+      balanceDue,
+      paymentStatus,
+      notes: params.payload.notes ?? existing.notes,
+      terms: params.payload.terms ?? existing.terms,
+      status: 'Active',
+      updatedAt: new Date().toISOString(),
+      version: Number(existing.version || 1) + 1,
+    });
+
+    if (isSalesOut || isPurchaseIn) {
+      for (const line of saved.items) {
+        if (line.itemType !== 'goods' || !line.itemId) continue;
+        const catalogItem = await this.store.getItem(params.businessId, line.itemId);
+        if (!catalogItem) continue;
+        const delta = isPurchaseIn ? line.qty : -line.qty;
+        await this.store.upsertItem(params.businessId, {
+          ...catalogItem,
+          stockQty: round2(Number(catalogItem.stockQty || 0) + delta),
+        });
+        const uCost = isPurchaseIn ? line.unitPrice : catalogItem.costPrice || catalogItem.purchasePrice || 0;
+        await this.store.saveStockMovement(params.businessId, {
+          id: `sm_${crypto.randomUUID().slice(0, 12)}`,
+          productId: catalogItem.id,
+          productName: catalogItem.name,
+          warehouseId: catalogItem.warehouseId || 'wh_default',
+          movementType: isPurchaseIn ? 'purchase' : 'sales',
+          quantityIn: isPurchaseIn ? line.qty : 0,
+          quantityOut: isPurchaseIn ? 0 : line.qty,
+          quantityChange: delta,
+          unitCost: uCost,
+          totalCost: round2(line.qty * uCost),
+          date: saved.date,
+          referenceType: isPurchaseIn ? 'purchase' : 'invoice',
+          referenceId: saved.id,
+          referenceNumber: saved.invoiceNumber,
+          notes: `Updated ${saved.type} #${saved.invoiceNumber}`,
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    return saved;
+  }
+
+  public async deleteTransactionDocument(businessId: string, invoiceId: string): Promise<void> {
+    const existing = await this.store.getInvoice(businessId, invoiceId);
+    if (!existing) {
+      throw new MobileSyncError('Document not found in this business.', 'INVOICE_NOT_FOUND', 404);
+    }
+    if (existing.status === 'Active') {
+      await this.reverseDocumentInventory(businessId, existing, 'Deleted reversal');
+    }
+    if (!this.store.deleteInvoice) {
+      throw new MobileSyncError('Document deletion unavailable in current store.', 'UNSUPPORTED', 501);
+    }
+    await this.store.deleteInvoice(businessId, invoiceId);
+  }
+
+  public async deleteParty(businessId: string, partyId: string): Promise<void> {
+    const existing = await this.store.getParty(businessId, partyId);
+    if (!existing) {
+      throw new MobileSyncError('Party not found in this business.', 'PARTY_NOT_FOUND', 404);
+    }
+    const [invoices, vouchers] = await Promise.all([
+      this.store.listInvoices(businessId),
+      this.store.listPaymentVouchers(businessId),
+    ]);
+    if (invoices.some((i) => !i.deleted && i.partyId === partyId)) {
+      throw new MobileSyncError('Cannot delete party linked to existing invoices. Delete or reassign those invoices first.', 'PARTY_IN_USE', 409);
+    }
+    if (vouchers.some((v) => v.partyId === partyId)) {
+      throw new MobileSyncError('Cannot delete party linked to payment vouchers. Delete those vouchers first.', 'PARTY_IN_USE', 409);
+    }
+    if (!this.store.deleteParty) {
+      throw new MobileSyncError('Party deletion unavailable in current store.', 'UNSUPPORTED', 501);
+    }
+    await this.store.deleteParty(businessId, partyId);
+  }
+
+  public async deleteItem(businessId: string, itemId: string): Promise<void> {
+    const existing = await this.store.getItem(businessId, itemId);
+    if (!existing) {
+      throw new MobileSyncError('Item not found in this business.', 'ITEM_NOT_FOUND', 404);
+    }
+    const invoices = await this.store.listInvoices(businessId);
+    if (invoices.some((inv) => !inv.deleted && inv.status === 'Active' && inv.items.some((l) => l.itemId === itemId))) {
+      throw new MobileSyncError('Cannot delete item used on active invoices. Edit or cancel those invoices first.', 'ITEM_IN_USE', 409);
+    }
+    if (!this.store.deleteItem) {
+      throw new MobileSyncError('Item deletion unavailable in current store.', 'UNSUPPORTED', 501);
+    }
+    await this.store.deleteItem(businessId, itemId);
+  }
+
+  public async deleteExpense(businessId: string, expenseId: string): Promise<void> {
+    if (!this.store.deleteExpense) {
+      throw new MobileSyncError('Expense deletion unavailable in current store.', 'UNSUPPORTED', 501);
+    }
+    await this.store.deleteExpense(businessId, expenseId);
+  }
+
+  public async deletePaymentVoucher(businessId: string, voucherId: string): Promise<void> {
+    const vouchers = await this.store.listPaymentVouchers(businessId);
+    const target = vouchers.find((v) => v.id === voucherId);
+    if (!target) {
+      throw new MobileSyncError('Payment voucher not found.', 'VOUCHER_NOT_FOUND', 404);
+    }
+    // Reverse allocations on linked invoices
+    for (const alloc of target.allocations || []) {
+      const inv = await this.store.getInvoice(businessId, alloc.invoiceId);
+      if (inv) {
+        const nextRecv = Math.max(0, safeSub(inv.amountReceived, alloc.amount));
+        const nextDue = Math.max(0, safeSub(inv.grandTotal, nextRecv));
+        await this.store.saveInvoiceWithItems(businessId, {
+          ...inv,
+          amountReceived: nextRecv,
+          balanceDue: nextDue,
+          paymentStatus: nextDue <= 0.01 ? 'Paid' : nextRecv > 0 ? 'Partial' : 'Unpaid',
+        });
+      }
+    }
+    if (!this.store.deletePaymentVoucher) {
+      throw new MobileSyncError('Payment deletion unavailable in current store.', 'UNSUPPORTED', 501);
+    }
+    await this.store.deletePaymentVoucher(businessId, voucherId);
   }
 
   public async recordPayment(params: {

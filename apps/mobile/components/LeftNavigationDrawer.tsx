@@ -265,20 +265,6 @@ export function LeftNavigationDrawer() {
                 <ChevronRight size={15} color={BG_COLORS.muted} />
               </TouchableOpacity>
 
-              {/* Quick Create Shortcuts */}
-              {can('create', 'sales') ? (
-                <View style={styles.quickWrap}>
-                  <TouchableOpacity
-                    onPress={() => navigateTo('/screens/create-invoice', { type: 'Tax Invoice' })}
-                    style={styles.quickBtn}
-                    activeOpacity={0.85}
-                  >
-                    <Plus size={15} color={BG_COLORS.white} />
-                    <Text style={styles.quickBtnText}>New Sales Invoice</Text>
-                  </TouchableOpacity>
-                </View>
-              ) : null}
-
               {/* Scrollable Navigation List */}
               <ScrollView
                 style={{ flex: 1 }}

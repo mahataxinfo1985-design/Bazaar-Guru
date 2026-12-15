@@ -133,9 +133,10 @@ export default function TabsLayout() {
             <TouchableOpacity
               onPress={() => setQuickOpen(true)}
               style={styles.centerPlusBtn}
-              accessibilityLabel="Open Quick Actions"
+              accessibilityLabel="Open Quick Actions New Menu"
             >
-              <Plus size={24} color={BG_COLORS.white} strokeWidth={2.6} />
+              <Plus size={20} color={BG_COLORS.white} strokeWidth={2.8} />
+              <Text style={styles.centerPlusLabel}>New</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -315,12 +316,14 @@ const styles = StyleSheet.create({
     color: BG_COLORS.white,
   },
   centerPlusBtn: {
-    width: 54,
-    height: 54,
-    borderRadius: 27,
+    paddingHorizontal: 18,
+    height: 50,
+    borderRadius: 25,
     backgroundColor: BG_COLORS.orange,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 5,
     borderWidth: 3,
     borderColor: '#FFF7ED',
     shadowColor: '#000',
@@ -329,6 +332,11 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
     elevation: 5,
     marginTop: -12,
+  },
+  centerPlusLabel: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: BG_COLORS.white,
   },
   modalBackdrop: {
     flex: 1,

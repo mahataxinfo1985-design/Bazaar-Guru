@@ -182,6 +182,10 @@ class InMemoryMobileSyncStore implements MobileSyncStore {
     this.parties.set(party.id, saved);
     return saved;
   }
+  async deleteParty(businessId: string, partyId: string) {
+    const p: any = this.parties.get(partyId);
+    if (p && p._biz === businessId) this.parties.delete(partyId);
+  }
 
   async listItems(businessId: string) {
     return Array.from(this.items.values()).filter((i: any) => i._biz === businessId);
@@ -206,6 +210,10 @@ class InMemoryMobileSyncStore implements MobileSyncStore {
     this.items.set(item.id, saved);
     return saved;
   }
+  async deleteItem(businessId: string, itemId: string) {
+    const i: any = this.items.get(itemId);
+    if (i && i._biz === businessId) this.items.delete(itemId);
+  }
 
   async listInvoices(businessId: string) {
     return Array.from(this.invoices.values()).filter((i: any) => i._biz === businessId);
@@ -219,6 +227,10 @@ class InMemoryMobileSyncStore implements MobileSyncStore {
     this.invoices.set(invoice.id, saved);
     return saved;
   }
+  async deleteInvoice(businessId: string, invoiceId: string) {
+    const inv: any = this.invoices.get(invoiceId);
+    if (inv && inv._biz === businessId) this.invoices.delete(invoiceId);
+  }
 
   async listExpenses(businessId: string) {
     return Array.from(this.expenses.values()).filter((e: any) => e._biz === businessId);
@@ -228,6 +240,10 @@ class InMemoryMobileSyncStore implements MobileSyncStore {
     this.expenses.set(expense.id, saved);
     return saved;
   }
+  async deleteExpense(businessId: string, expenseId: string) {
+    const e: any = this.expenses.get(expenseId);
+    if (e && e._biz === businessId) this.expenses.delete(expenseId);
+  }
 
   async listPaymentVouchers(businessId: string) {
     return Array.from(this.vouchers.values()).filter((v: any) => v._biz === businessId);
@@ -236,6 +252,10 @@ class InMemoryMobileSyncStore implements MobileSyncStore {
     const saved: any = { ...voucher, _biz: businessId };
     this.vouchers.set(voucher.id, saved);
     return saved;
+  }
+  async deletePaymentVoucher(businessId: string, voucherId: string) {
+    const v: any = this.vouchers.get(voucherId);
+    if (v && v._biz === businessId) this.vouchers.delete(voucherId);
   }
 
   async listAccounts(businessId: string) {
@@ -819,5 +839,127 @@ describe('Bazaar-Guru Mobile (M1-M8) — Cross-Device Sync, RBAC, HSN, Concurren
     };
 
     for (const d of scanDirs) checkDir(d);
+  });
+
+  it('verifies full CRUD lifecycle across Parties, Items, Invoices, Payments, and Expenses', async () => {
+    const authHeaders = { Authorization: 'Bearer tok-owner-a', 'x-business-id': BIZ_A };
+
+    // 1. Party CRUD
+    const pCreate = await apiCall(server, 'POST', '/api/mobile/parties', {
+      name: 'CRUD Test Party',
+      type: 'customer',
+      state: 'Maharashtra',
+    }, authHeaders);
+    assert.strictEqual(pCreate.status, 201);
+    const pId = pCreate.json.party.id;
+
+    const pEdit = await apiCall(server, 'PUT', `/api/mobile/parties/${pId}`, {
+      name: 'CRUD Test Party Updated',
+      type: 'customer',
+      version: pCreate.json.party.version,
+    }, authHeaders);
+    assert.strictEqual(pEdit.status, 200);
+    assert.strictEqual(pEdit.json.party.name, 'CRUD Test Party Updated');
+
+    // 2. Item CRUD
+    const iCreate = await apiCall(server, 'POST', '/api/mobile/items', {
+      name: 'CRUD Mould',
+      itemType: 'goods',
+      hsnCode: '84807900',
+      unitPrice: 1000,
+      gstRate: 18,
+      stockQty: 20,
+    }, authHeaders);
+    assert.strictEqual(iCreate.status, 201);
+    const iId = iCreate.json.item.id;
+
+    const iEdit = await apiCall(server, 'PUT', `/api/mobile/items/${iId}`, {
+      name: 'CRUD Mould v2',
+      itemType: 'goods',
+      hsnCode: '84807900',
+      unitPrice: 1200,
+      gstRate: 18,
+      version: iCreate.json.item.version,
+    }, authHeaders);
+    assert.strictEqual(iEdit.status, 200);
+    assert.strictEqual(iEdit.json.item.unitPrice, 1200);
+
+    // 3. Invoice Create -> Update -> Delete + Reference Guards
+    const invCreate = await apiCall(server, 'POST', '/api/mobile/invoices', {
+      type: 'Tax Invoice',
+      partyId: pId,
+      date: '2026-12-15',
+      paymentMode: 'Credit',
+      amountReceived: 0,
+      items: [{ itemId: iId, name: 'CRUD Mould v2', itemType: 'goods', hsnCode: '84807900', qty: 2, rate: 1200, gstRate: 18 }],
+    }, authHeaders);
+    assert.strictEqual(invCreate.status, 201);
+    const invId = invCreate.json.invoice.id;
+    assert.strictEqual((await mobileStore.getItem(BIZ_A, iId))?.stockQty, 18);
+
+    // Referenced party & item cannot be deleted while active invoice exists
+    const pBlocked = await apiCall(server, 'DELETE', `/api/mobile/parties/${pId}`, undefined, authHeaders);
+    assert.strictEqual(pBlocked.status, 409);
+    const iBlocked = await apiCall(server, 'DELETE', `/api/mobile/items/${iId}`, undefined, authHeaders);
+    assert.strictEqual(iBlocked.status, 409);
+
+    // Update invoice qty 2 -> 5 and check stock updates cleanly (20 - 5 = 15)
+    const invEdit = await apiCall(server, 'PUT', `/api/mobile/invoices/${invId}`, {
+      type: 'Tax Invoice',
+      partyId: pId,
+      date: '2026-12-15',
+      paymentMode: 'Credit',
+      amountReceived: 0,
+      version: invCreate.json.invoice.version,
+      items: [{ itemId: iId, name: 'CRUD Mould v2', itemType: 'goods', hsnCode: '84807900', qty: 5, rate: 1200, gstRate: 18 }],
+    }, authHeaders);
+    assert.strictEqual(invEdit.status, 200);
+    assert.strictEqual((await mobileStore.getItem(BIZ_A, iId))?.stockQty, 15);
+
+    // 4. Payment Create + Delete (reverses invoice balance cleanly)
+    const payCreate = await apiCall(server, 'POST', '/api/mobile/payments', {
+      partyId: pId,
+      type: 'payment_in',
+      amount: 1000,
+      paymentMode: 'UPI',
+      invoiceId: invId,
+    }, authHeaders);
+    assert.strictEqual(payCreate.status, 201);
+    assert.strictEqual((await mobileStore.getInvoice(BIZ_A, invId))?.amountReceived, 1000);
+
+    const payDel = await apiCall(server, 'DELETE', `/api/mobile/payments/${payCreate.json.voucher.id}`, undefined, authHeaders);
+    assert.strictEqual(payDel.status, 200);
+    assert.strictEqual((await mobileStore.getInvoice(BIZ_A, invId))?.amountReceived, 0);
+
+    // Delete invoice reverses stock back to 20 and unblocks party & item delete
+    const invDel = await apiCall(server, 'DELETE', `/api/mobile/invoices/${invId}`, undefined, authHeaders);
+    assert.strictEqual(invDel.status, 200);
+    assert.strictEqual((await mobileStore.getItem(BIZ_A, iId))?.stockQty, 20);
+
+    const iDel = await apiCall(server, 'DELETE', `/api/mobile/items/${iId}`, undefined, authHeaders);
+    assert.strictEqual(iDel.status, 200);
+    const pDel = await apiCall(server, 'DELETE', `/api/mobile/parties/${pId}`, undefined, authHeaders);
+    assert.strictEqual(pDel.status, 200);
+
+    // 5. Expense CRUD
+    const expCreate = await apiCall(server, 'POST', '/api/mobile/expenses', {
+      category: 'Others',
+      vendorName: 'Courier',
+      description: 'Parcel dispatch',
+      amount: 350,
+      paymentMode: 'Cash',
+    }, authHeaders);
+    assert.strictEqual(expCreate.status, 201);
+    const expEdit = await apiCall(server, 'PUT', `/api/mobile/expenses/${expCreate.json.expense.id}`, {
+      category: 'Others',
+      vendorName: 'Courier Express',
+      description: 'Parcel dispatch v2',
+      amount: 450,
+      paymentMode: 'UPI',
+    }, authHeaders);
+    assert.strictEqual(expEdit.status, 200);
+    assert.strictEqual(expEdit.json.expense.amount, 450);
+    const expDel = await apiCall(server, 'DELETE', `/api/mobile/expenses/${expCreate.json.expense.id}`, undefined, authHeaders);
+    assert.strictEqual(expDel.status, 200);
   });
 });

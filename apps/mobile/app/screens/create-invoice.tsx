@@ -44,6 +44,7 @@ export default function CreateInvoiceScreen() {
     type?: string;
     draftId?: string;
     scannedItemId?: string;
+    editInvoiceId?: string;
   }>();
 
   const { activeBusinessId, isOnline } = useAuthBusiness();
@@ -81,6 +82,36 @@ export default function CreateInvoiceScreen() {
 
   const [draftId] = useState(() => params.draftId || `draft_${Date.now()}`);
   const [idempotencyKey, setIdempotencyKey] = useState(() => generateIdempotencyKey('doc'));
+
+  const editingInvoice = useMemo(
+    () => (params.editInvoiceId ? (data?.invoices || []).find((i) => i.id === params.editInvoiceId) : undefined),
+    [params.editInvoiceId, data?.invoices]
+  );
+
+  // Restore existing server document when launched in Edit mode
+  useEffect(() => {
+    if (!editingInvoice) return;
+    setDocType(editingInvoice.type);
+    setPartyId(editingInvoice.partyId);
+    setDate(editingInvoice.date);
+    setPaymentMode((editingInvoice.paymentMode as any) || 'Cash');
+    setAmountReceived(String(editingInvoice.amountReceived ?? 0));
+    setNotes(editingInvoice.notes || '');
+    setLines(
+      (editingInvoice.items || []).map((l) => ({
+        itemId: String(l.itemId || ''),
+        name: l.name,
+        itemType: l.itemType === 'service' ? 'service' : 'goods',
+        hsnCode: l.hsnCode || '',
+        sacCode: l.sacCode,
+        qty: l.qty,
+        unit: l.unit || 'PCS',
+        rate: Number((l as { rate?: number }).rate ?? l.unitPrice ?? 0),
+        gstRate: l.gstRate,
+        batchNumber: (l as any).batchNumber,
+      }))
+    );
+  }, [editingInvoice?.id]);
 
   // Restore unconfirmed local draft if opened from Drafts card
   useEffect(() => {
@@ -329,29 +360,31 @@ export default function CreateInvoiceScreen() {
           ? 0
           : totals.grand;
 
-      const res = await mobileApi.createDocument(
-        {
-          type: docType,
-          partyId,
-          date,
-          paymentMode,
-          amountReceived: received,
-          notes: notes.trim() || undefined,
-          items: lines.map((l) => ({
-            itemId: l.itemId,
-            name: l.name,
-            itemType: l.itemType,
-            hsnCode: l.hsnCode,
-            sacCode: l.sacCode,
-            qty: l.qty,
-            unit: l.unit,
-            rate: l.rate,
-            gstRate: l.gstRate,
-            ...(l.batchNumber ? { batchNumber: l.batchNumber } : {}),
-          })),
-        },
-        idempotencyKey
-      );
+      const payloadBody = {
+        type: docType,
+        partyId,
+        date,
+        paymentMode,
+        amountReceived: received,
+        notes: notes.trim() || undefined,
+        version: editingInvoice ? (editingInvoice as any).version : undefined,
+        items: lines.map((l) => ({
+          itemId: l.itemId,
+          name: l.name,
+          itemType: l.itemType,
+          hsnCode: l.hsnCode,
+          sacCode: l.sacCode,
+          qty: l.qty,
+          unit: l.unit,
+          rate: l.rate,
+          gstRate: l.gstRate,
+          ...(l.batchNumber ? { batchNumber: l.batchNumber } : {}),
+        })),
+      };
+
+      const res = editingInvoice
+        ? await mobileApi.updateDocument(editingInvoice.id, payloadBody)
+        : await mobileApi.createDocument(payloadBody, idempotencyKey);
 
       if (activeBusinessId) {
         await removeUnconfirmedDraft(activeBusinessId, draftId);
@@ -375,7 +408,10 @@ export default function CreateInvoiceScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} keyboardShouldPersistTaps="handled">
-        <SectionHeader title={`Create ${docType}`} subtitle="Server-numbered & HSN/SAC validated" />
+        <SectionHeader
+          title={editingInvoice ? `Edit #${editingInvoice.invoiceNumber}` : `Create ${docType}`}
+          subtitle="Server-numbered & HSN/SAC validated"
+        />
 
         {/* Document Type Selector */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
@@ -613,7 +649,7 @@ export default function CreateInvoiceScreen() {
           </View>
           <View style={{ flex: 1.4 }}>
             <PrimaryButton
-              title="Issue & Save"
+              title={editingInvoice ? 'Update & Save' : 'Issue & Save'}
               loading={submitting}
               onPress={handleSubmitConfirmed}
             />

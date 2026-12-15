@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
+import { Pencil, Trash2 } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
 import { generateIdempotencyKey } from '@api-client';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
@@ -45,6 +46,7 @@ export default function PaymentsExpensesScreen() {
   const [expDesc, setExpDesc] = useState('');
   const [expAmount, setExpAmount] = useState('');
   const [receiptPath, setReceiptPath] = useState<string | null>(null);
+  const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -95,6 +97,7 @@ export default function PaymentsExpensesScreen() {
     setBusy(true);
     try {
       await mobileApi.saveExpense({
+        ...(editingExpenseId ? { id: editingExpenseId } : {}),
         category: expCategory,
         vendorName: vendorName.trim() || 'Vendor',
         description: expDesc.trim(),
@@ -102,12 +105,14 @@ export default function PaymentsExpensesScreen() {
         paymentMode: mode as any,
         receiptUrl: receiptPath || undefined,
       });
+      const wasEditing = Boolean(editingExpenseId);
+      setEditingExpenseId(null);
       setExpDesc('');
       setVendorName('');
       setExpAmount('');
       setReceiptPath(null);
       await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
-      Alert.alert('Expense Saved', 'Operating expense recorded cleanly.');
+      Alert.alert(wasEditing ? 'Expense Updated' : 'Expense Saved', 'Operating expense recorded cleanly.');
     } catch (err: any) {
       Alert.alert('Expense Error', err?.message || 'Unable to save expense.');
     } finally {
@@ -254,7 +259,25 @@ export default function PaymentsExpensesScreen() {
           ) : null}
 
           {can('create', 'expenses') ? (
-            <PrimaryButton title="Save Expense" loading={busy} onPress={handleSaveExpense} />
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              {editingExpenseId ? (
+                <View style={{ flex: 1 }}>
+                  <OutlineButton
+                    title="Cancel Edit"
+                    onPress={() => {
+                      setEditingExpenseId(null);
+                      setExpDesc('');
+                      setVendorName('');
+                      setExpAmount('');
+                      setReceiptPath(null);
+                    }}
+                  />
+                </View>
+              ) : null}
+              <View style={{ flex: 1.5 }}>
+                <PrimaryButton title={editingExpenseId ? 'Update Expense' : 'Save Expense'} loading={busy} onPress={handleSaveExpense} />
+              </View>
+            </View>
           ) : null}
         </BgCard>
       ) : (
@@ -300,9 +323,60 @@ export default function PaymentsExpensesScreen() {
                 </Text>
                 <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>{row.date} • {row.paymentMode}</Text>
               </View>
-              <Text style={{ fontSize: 13, fontWeight: '800', color: BG_COLORS.navy }}>
-                {formatINRCurrency(section === 'payment' ? row.amount : row.amount + (row.gstAmount || 0))}
-              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: BG_COLORS.navy }}>
+                  {formatINRCurrency(section === 'payment' ? row.amount : row.amount + (row.gstAmount || 0))}
+                </Text>
+                {section === 'expense' && can('edit', 'expenses') ? (
+                  <TouchableOpacity
+                    onPress={() => {
+                      setEditingExpenseId(row.id);
+                      setExpCategory(row.category || 'Others');
+                      setVendorName(row.vendorName || '');
+                      setExpDesc(row.description || '');
+                      setExpAmount(String(row.amount || 0));
+                      setReceiptPath(row.receiptUrl || null);
+                    }}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <Pencil size={14} color={BG_COLORS.blue} />
+                  </TouchableOpacity>
+                ) : null}
+                {(section === 'payment' ? can('delete_draft', 'banking') : can('delete_draft', 'expenses')) ? (
+                  <TouchableOpacity
+                    onPress={() =>
+                      Alert.alert(
+                        section === 'payment' ? 'Delete Voucher?' : 'Delete Expense?',
+                        section === 'payment'
+                          ? `Delete ${row.voucherNumber} and reverse invoice payment allocations?`
+                          : `Delete "${row.description}"?`,
+                        [
+                          { text: 'Cancel', style: 'cancel' },
+                          {
+                            text: 'Delete',
+                            style: 'destructive',
+                            onPress: async () => {
+                              try {
+                                if (section === 'payment') {
+                                  await mobileApi.deletePayment(row.id);
+                                } else {
+                                  await mobileApi.deleteExpense(row.id);
+                                }
+                                await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+                              } catch (err: any) {
+                                Alert.alert('Delete Failed', err?.message || 'Unable to delete record.');
+                              }
+                            },
+                          },
+                        ]
+                      )
+                    }
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <Trash2 size={14} color={BG_COLORS.red} />
+                  </TouchableOpacity>
+                ) : null}
+              </View>
             </View>
           ))}
         </BgCard>

@@ -719,7 +719,8 @@ export class SupabaseParityStore implements ParityStore {
       amount: Number(e.amount || 0),
       paymentMode: e.payment_mode || 'Cash',
       vendorName: e.vendor_name || '',
-      description: e.notes || '',
+      description: String(e.description || e.notes || ''),
+      receiptUrl: e.receipt_url || e.attachment_url || undefined,
       gstAmount: Number(e.gst_amount || 0),
       vendorGstin: e.vendor_gstin || undefined,
       createdAt: String(e.created_at || new Date().toISOString()),
@@ -826,8 +827,7 @@ export class SupabaseParityStore implements ParityStore {
   }
 
   public async upsertBankAccount(businessId: string, acc: BankAccount): Promise<BankAccount> {
-    const admin = getSupabaseAdmin();
-    const { error } = await admin.from('bank_accounts').upsert({
+    const base = {
       id: acc.id,
       business_id: businessId,
       account_name: acc.accountName,
@@ -840,13 +840,16 @@ export class SupabaseParityStore implements ParityStore {
       opening_balance: Number(acc.openingBalance || 0),
       current_balance: Number(acc.currentBalance || 0),
       overdraft_limit: Number(acc.overdraftLimit || 0),
-      linked_account_id: acc.linkedAccountId || null,
       upi_id: acc.upiId || null,
       is_default: Boolean(acc.isDefault),
       is_active: acc.isActive !== false,
       updated_at: new Date().toISOString(),
-    });
-    if (error) throw new ParityError(error.message, 'DB_ERROR', 500);
+    };
+    const ext = {
+      ...base,
+      linked_account_id: acc.linkedAccountId || null,
+    };
+    await this.upsertWithFallback('bank_accounts', ext, base);
     return acc;
   }
 
@@ -1333,11 +1336,22 @@ export class SupabaseParityStore implements ParityStore {
     await this.upsertWithFallback('journal_entries', extEntry, baseEntry);
     await admin.from('journal_lines').delete().eq('entry_id', entry.id);
     if (entry.lines.length > 0) {
+      const bizAccounts = await this.listAccounts(businessId);
+      const resolveAccountId = (rawId: string, rawCode?: string) => {
+        const direct = bizAccounts.find((a) => a.id === rawId);
+        if (direct) return direct.id;
+        const byCode = bizAccounts.find((a) => a.code === rawId || (rawCode && a.code === rawCode));
+        if (byCode) return byCode.id;
+        const bySuffix = bizAccounts.find(
+          (a) => a.id.endsWith(`_${rawId}`) || a.id.endsWith(`_acc_${rawId}`)
+        );
+        return bySuffix ? bySuffix.id : rawId;
+      };
       const baseLines = entry.lines.map((l) => ({
         id: l.id,
         entry_id: entry.id,
         business_id: businessId,
-        account_id: l.accountId,
+        account_id: resolveAccountId(l.accountId, l.accountCode),
         party_id: l.partyId || null,
         description: l.description || null,
         debit: Number(l.debit || 0),

@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ChevronRight, Plus, X } from 'lucide-react-native';
+import { ChevronRight, Pencil, Plus, Trash2, X } from 'lucide-react-native';
 import { useQueryClient } from '@tanstack/react-query';
 import { formatINRCurrency } from '@business-rules';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
@@ -38,10 +38,20 @@ export default function PartiesTab() {
   const [tab, setTab] = useState<'customer' | 'supplier'>('customer');
   const [query, setQuery] = useState('');
   const [addOpen, setAddOpen] = useState(false);
+  const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
+  const [editingVersion, setEditingVersion] = useState<number | undefined>(undefined);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (params.add === '1') {
+      setEditingPartyId(null);
+      setEditingVersion(undefined);
+      setName('');
+      setPhone('');
+      setEmail('');
+      setGstin('');
+      setAddress('');
+      setOpeningBalance('');
       setAddOpen(true);
     }
   }, [params.add, params.ts]);
@@ -84,6 +94,7 @@ export default function PartiesTab() {
     try {
       const opening = Number(openingBalance || 0);
       const res = await mobileApi.saveParty({
+        ...(editingPartyId ? { id: editingPartyId, version: editingVersion } : {}),
         name: name.trim(),
         type: tab,
         phone: phone.trim(),
@@ -101,6 +112,8 @@ export default function PartiesTab() {
           return { ...prev, parties: [res.party, ...rest] };
         });
       }
+      setEditingPartyId(null);
+      setEditingVersion(undefined);
       setName('');
       setPhone('');
       setEmail('');
@@ -137,15 +150,6 @@ export default function PartiesTab() {
         <SectionHeader
           title="Customers & Suppliers"
           subtitle="Tap any party for branches, multi-GST & ledger"
-          right={
-            can('create', 'parties') ? (
-              <PrimaryButton
-                title="Add Party"
-                icon={<Plus size={14} color="#FFFFFF" />}
-                onPress={() => setAddOpen(true)}
-              />
-            ) : null
-          }
         />
 
         <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -212,7 +216,54 @@ export default function PartiesTab() {
                   </Text>
                   <Badge label={(p as { parentPartyId?: string | null }).parentPartyId ? 'Child Entity' : 'Account'} tone="blue" />
                 </View>
-                <ChevronRight size={16} color={BG_COLORS.muted} />
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginLeft: 4 }}>
+                  {can('edit', 'parties') ? (
+                    <TouchableOpacity
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        setEditingPartyId(p.id);
+                        setEditingVersion((p as any).version);
+                        setName(p.name || '');
+                        setPhone(p.phone || '');
+                        setEmail(p.email || '');
+                        setGstin(p.gstin || '');
+                        setAddress(p.billingAddress || '');
+                        setStateName(p.state || 'Maharashtra');
+                        setOpeningBalance(String(p.openingBalance || 0));
+                        setAddOpen(true);
+                      }}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    >
+                      <Pencil size={15} color={BG_COLORS.blue} />
+                    </TouchableOpacity>
+                  ) : null}
+                  {can('delete_draft', 'parties') ? (
+                    <TouchableOpacity
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        Alert.alert('Delete Party?', `Remove ${p.name}?`, [
+                          { text: 'Cancel', style: 'cancel' },
+                          {
+                            text: 'Delete',
+                            style: 'destructive',
+                            onPress: async () => {
+                              try {
+                                await mobileApi.deleteParty(p.id);
+                                await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+                              } catch (err: any) {
+                                Alert.alert('Delete Failed', err?.message || 'Unable to delete party.');
+                              }
+                            },
+                          },
+                        ]);
+                      }}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    >
+                      <Trash2 size={15} color={BG_COLORS.red} />
+                    </TouchableOpacity>
+                  ) : null}
+                  <ChevronRight size={16} color={BG_COLORS.muted} />
+                </View>
               </BgCard>
             </TouchableOpacity>
           ))
@@ -224,7 +275,7 @@ export default function PartiesTab() {
           <ScrollView contentContainerStyle={styles.sheet} keyboardShouldPersistTaps="handled">
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
               <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>
-                Add {tab === 'customer' ? 'Customer' : 'Supplier'}
+                {editingPartyId ? 'Edit' : 'Add'} {tab === 'customer' ? 'Customer' : 'Supplier'}
               </Text>
               <TouchableOpacity onPress={() => setAddOpen(false)}>
                 <X size={20} color={BG_COLORS.muted} />

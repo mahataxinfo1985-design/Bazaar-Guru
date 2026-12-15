@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Plus, ScanBarcode, X } from 'lucide-react-native';
+import { Pencil, Plus, ScanBarcode, Trash2, X } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
@@ -43,9 +43,19 @@ export default function InventoryTab() {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannerMode, setScannerMode] = useState<'lookup' | 'form'>('lookup');
   const [addOpen, setAddOpen] = useState(false);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editingVersion, setEditingVersion] = useState<number | undefined>(undefined);
 
   useEffect(() => {
     if (params.add === '1') {
+      setEditingItemId(null);
+      setEditingVersion(undefined);
+      setName('');
+      setHsnOrSac('');
+      setUnitPrice('0');
+      setGstRate('18');
+      setStockQty('0');
+      setBarcode('');
       setAddOpen(true);
     }
     if (params.scan === '1') {
@@ -107,6 +117,7 @@ export default function InventoryTab() {
     setSaving(true);
     try {
       await mobileApi.saveItem({
+        ...(editingItemId ? { id: editingItemId, version: editingVersion } : {}),
         name: name.trim(),
         itemType,
         hsnCode: itemType === 'goods' ? hsnOrSac.trim() : '',
@@ -116,6 +127,8 @@ export default function InventoryTab() {
         stockQty: itemType === 'service' ? 0 : Number(stockQty || 0),
         barcode: barcode.trim() || undefined,
       });
+      setEditingItemId(null);
+      setEditingVersion(undefined);
       setName('');
       setHsnOrSac('');
       setBarcode('');
@@ -187,20 +200,11 @@ export default function InventoryTab() {
           title="Products & Inventory"
           subtitle="HSN/SAC validated catalog & real-time stock"
           right={
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              <OutlineButton
-                title="Scan"
-                icon={<ScanBarcode size={14} color={BG_COLORS.navy} />}
-                onPress={() => setScannerOpen(true)}
-              />
-              {can('create', 'inventory') ? (
-                <PrimaryButton
-                  title="Add"
-                  icon={<Plus size={14} color="#FFFFFF" />}
-                  onPress={() => setAddOpen(true)}
-                />
-              ) : null}
-            </View>
+            <OutlineButton
+              title="Scan"
+              icon={<ScanBarcode size={14} color={BG_COLORS.navy} />}
+              onPress={() => setScannerOpen(true)}
+            />
           }
         />
 
@@ -313,16 +317,61 @@ export default function InventoryTab() {
                 </View>
               </View>
 
-              {item.itemType !== 'service' && can('edit', 'inventory') ? (
-                <TouchableOpacity
-                  onPress={() => setAdjustItem(item)}
-                  style={{ alignSelf: 'flex-end', paddingTop: 4 }}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>
-                    Adjust Stock
-                  </Text>
-                </TouchableOpacity>
-              ) : null}
+              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 14, paddingTop: 4 }}>
+                {item.itemType !== 'service' && can('edit', 'inventory') ? (
+                  <TouchableOpacity onPress={() => setAdjustItem(item)}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>
+                      Adjust Stock
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+                {can('edit', 'inventory') ? (
+                  <TouchableOpacity
+                    onPress={() => {
+                      setEditingItemId(item.id);
+                      setEditingVersion((item as any).version);
+                      setItemType(item.itemType === 'service' ? 'service' : 'goods');
+                      setName(item.name || '');
+                      setHsnOrSac(item.itemType === 'service' ? item.sacCode || item.hsnCode || '' : item.hsnCode || '');
+                      setUnitPrice(String(item.unitPrice || 0));
+                      setGstRate(String(item.gstRate ?? 18));
+                      setStockQty(String(item.stockQty || 0));
+                      setBarcode(item.barcode || '');
+                      setHsnSuggestions([]);
+                      setAddOpen(true);
+                    }}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                  >
+                    <Pencil size={13} color={BG_COLORS.navy} />
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>Edit</Text>
+                  </TouchableOpacity>
+                ) : null}
+                {can('delete_draft', 'inventory') ? (
+                  <TouchableOpacity
+                    onPress={() =>
+                      Alert.alert('Delete Item?', `Remove ${item.name} from catalog?`, [
+                        { text: 'Cancel', style: 'cancel' },
+                        {
+                          text: 'Delete',
+                          style: 'destructive',
+                          onPress: async () => {
+                            try {
+                              await mobileApi.deleteItem(item.id);
+                              await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+                            } catch (err: any) {
+                              Alert.alert('Delete Failed', err?.message || 'Unable to delete item.');
+                            }
+                          },
+                        },
+                      ])
+                    }
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                  >
+                    <Trash2 size={13} color={BG_COLORS.red} />
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.red }}>Delete</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
             </BgCard>
           );
         })
@@ -335,12 +384,14 @@ export default function InventoryTab() {
         onClose={() => setScannerOpen(false)}
       />
 
-      {/* Add Item Modal */}
+      {/* Add / Edit Item Modal */}
       <Modal visible={addOpen} transparent animationType="slide" onRequestClose={() => setAddOpen(false)}>
         <View style={styles.backdrop}>
           <ScrollView contentContainerStyle={styles.sheet} keyboardShouldPersistTaps="handled">
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>Add Product / Service</Text>
+              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>
+                {editingItemId ? 'Edit Product / Service' : 'Add Product / Service'}
+              </Text>
               <TouchableOpacity onPress={() => setAddOpen(false)}>
                 <X size={20} color={BG_COLORS.muted} />
               </TouchableOpacity>

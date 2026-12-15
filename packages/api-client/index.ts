@@ -230,6 +230,9 @@ export function createBazaarApiClient(config: ApiClientConfig) {
           )
         : request<{ success: boolean; item: Item }>('POST', '/api/mobile/items', { body: item }),
 
+    deleteItem: (itemId: string) =>
+      request<{ success: boolean }>('DELETE', `/api/mobile/items/${encodeURIComponent(itemId)}`),
+
     adjustStock: (payload: {
       itemId: string;
       type: 'adjustment_in' | 'adjustment_out';
@@ -262,6 +265,9 @@ export function createBazaarApiClient(config: ApiClientConfig) {
             { body: party }
           )
         : request<{ success: boolean; party: Party }>('POST', '/api/mobile/parties', { body: party }),
+
+    deleteParty: (partyId: string) =>
+      request<{ success: boolean }>('DELETE', `/api/mobile/parties/${encodeURIComponent(partyId)}`),
 
     getCustomerDetail: (partyId: string) =>
       request<{
@@ -304,6 +310,22 @@ export function createBazaarApiClient(config: ApiClientConfig) {
         { body: { reason, version } }
       ),
 
+    updateDocument: (
+      invoiceId: string,
+      payload: Omit<Partial<Invoice>, 'items'> & {
+        partyId: string;
+        items: (Partial<InvoiceItem> & { rate?: number })[];
+      }
+    ) =>
+      request<{ success: boolean; invoice: Invoice }>(
+        'PUT',
+        `/api/mobile/invoices/${encodeURIComponent(invoiceId)}`,
+        { body: payload }
+      ),
+
+    deleteDocument: (invoiceId: string) =>
+      request<{ success: boolean }>('DELETE', `/api/mobile/invoices/${encodeURIComponent(invoiceId)}`),
+
     // Payments & Expenses
     recordPayment: (
       payload: {
@@ -325,9 +347,21 @@ export function createBazaarApiClient(config: ApiClientConfig) {
       ),
 
     saveExpense: (payload: Partial<Expense>) =>
-      request<{ success: boolean; expense: Expense }>('POST', '/api/mobile/expenses', {
-        body: payload,
-      }),
+      payload.id
+        ? request<{ success: boolean; expense: Expense }>(
+            'PUT',
+            `/api/mobile/expenses/${encodeURIComponent(payload.id)}`,
+            { body: payload }
+          )
+        : request<{ success: boolean; expense: Expense }>('POST', '/api/mobile/expenses', {
+            body: payload,
+          }),
+
+    deletePayment: (voucherId: string) =>
+      request<{ success: boolean }>('DELETE', `/api/mobile/payments/${encodeURIComponent(voucherId)}`),
+
+    deleteExpense: (expenseId: string) =>
+      request<{ success: boolean }>('DELETE', `/api/mobile/expenses/${encodeURIComponent(expenseId)}`),
 
     // Hierarchical Accounting & Ageing Reports
     getAccountingOverview: () =>
