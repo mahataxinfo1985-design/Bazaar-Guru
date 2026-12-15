@@ -3,6 +3,7 @@ import { Alert, ScrollView, Switch, Text, TouchableOpacity, View } from 'react-n
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { useQueryClient } from '@tanstack/react-query';
+import { useRouter } from 'expo-router';
 import { Building2, Download, LogOut, Shield } from 'lucide-react-native';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
@@ -24,6 +25,7 @@ import {
 type SettingsSection = 'profile' | 'bank' | 'backup' | 'security';
 
 export default function SettingsScreen() {
+  const router = useRouter();
   const queryClient = useQueryClient();
   const {
     user,
@@ -236,6 +238,10 @@ export default function SettingsScreen() {
             color={BG_COLORS.blue}
             icon={<Download size={15} color={BG_COLORS.blue} />}
             onPress={handleExportJsonBackup}
+          />
+          <PrimaryButton
+            title="Open Complete Backup & Restore (.invbak / .vyb)"
+            onPress={() => router.push('/screens/backup-manager')}
           />
           <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
             Unconfirmed local drafts on this device: {draftCount}

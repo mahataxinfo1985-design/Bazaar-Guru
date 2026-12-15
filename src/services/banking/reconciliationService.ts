@@ -101,13 +101,15 @@ export function autoMatchBankTransactions(
       if (bItem.isMatched || matchedBookIds.has(bItem.id)) continue;
 
       // Amount match check
-      const amountMatches = (sLine.credit > 0 && Math.abs(sLine.credit - bItem.debit) <= 0.01) ||
-                            (sLine.debit > 0 && Math.abs(sLine.debit - bItem.credit) <= 0.01);
+      const sCredit = Number(sLine.credit || 0);
+      const sDebit = Number(sLine.debit || 0);
+      const amountMatches = (sCredit > 0 && Math.abs(sCredit - bItem.debit) <= 0.01) ||
+                            (sDebit > 0 && Math.abs(sDebit - bItem.credit) <= 0.01);
 
       if (!amountMatches) continue;
 
       // Date window check (+/- 3 days)
-      const sDate = new Date(sLine.date).getTime();
+      const sDate = new Date(sLine.date || 0).getTime();
       const bDate = new Date(bItem.date).getTime();
       const daysDiff = Math.abs((sDate - bDate) / (1000 * 60 * 60 * 24));
 

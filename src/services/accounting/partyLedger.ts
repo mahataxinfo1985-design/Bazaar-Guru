@@ -168,7 +168,7 @@ export function buildPartyLedger(
             date: j.date,
             type: 'Journal',
             ref: j.entryNumber,
-            narration: line.description || j.narration,
+            narration: line.description || j.narration || '',
             debit: line.debit,
             credit: line.credit
           });

@@ -507,7 +507,7 @@ export function generateDaybook(
       voucherNumber: e.entryNumber,
       voucherType: e.sourceType.toUpperCase().replace('_', ' '),
       partyName: e.lines.find(l => l.partyName)?.partyName,
-      narration: e.narration,
+      narration: e.narration || '',
       accountNames: accNames,
       debit: round2(totalDr),
       credit: round2(totalCr)
@@ -558,7 +558,7 @@ export function generateGeneralLedger(
       date: e.date,
       voucherNumber: e.entryNumber,
       sourceType: e.sourceType,
-      particulars: e.narration,
+      particulars: e.narration || '',
       debit: round2(dr),
       credit: round2(cr),
       runningBalance: round2(running)

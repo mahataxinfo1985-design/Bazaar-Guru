@@ -189,6 +189,8 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
       queryClient.invalidateQueries({ queryKey: ['team', activeBusinessId] });
       queryClient.invalidateQueries({ queryKey: ['portal-staff', activeBusinessId] });
       queryClient.invalidateQueries({ queryKey: ['accounting-hierarchy', activeBusinessId] });
+      queryClient.invalidateQueries({ queryKey: ['operations', activeBusinessId] });
+      queryClient.invalidateQueries({ queryKey: ['backup-history', activeBusinessId] });
     };
 
     const channel = supabase
@@ -197,7 +199,16 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
       .on('postgres_changes', { event: '*', schema: 'public', table: 'parties', filter }, invalidateAll)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'items', filter }, invalidateAll)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_movements', filter }, invalidateAll)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'warehouses', filter }, invalidateAll)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'product_batches', filter }, invalidateAll)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_transfers', filter }, invalidateAll)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_vouchers', filter }, invalidateAll)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cheque_records', filter }, invalidateAll)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'fund_transfers', filter }, invalidateAll)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'bank_reconciliations', filter }, invalidateAll)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'accounting_periods', filter }, invalidateAll)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'journal_entries', filter }, invalidateAll)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'backup_history', filter }, invalidateAll)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses', filter }, invalidateAll)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'business_members', filter }, () => {
         refreshBusinesses();

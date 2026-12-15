@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { formatINRCurrency } from '@business-rules';
 import { generateIdempotencyKey } from '@api-client';
@@ -8,7 +8,7 @@ import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { mobileApi } from '../../lib/api';
 import { BG_COLORS } from '../../theme/tokens';
-import { BgCard, BgInput, PrimaryButton, ScreenShell, SectionHeader } from '../../components/ui';
+import { BgCard, BgInput, OutlineButton, PrimaryButton, ScreenShell, SectionHeader } from '../../components/ui';
 import { DocumentCaptureButton } from '../../components/DocumentCaptureButton';
 import type { ExpenseCategory } from '@shared-types';
 
@@ -27,6 +27,7 @@ const EXPENSE_CATEGORIES: ExpenseCategory[] = [
 
 export default function PaymentsExpensesScreen() {
   const params = useLocalSearchParams<{ section?: string }>();
+  const router = useRouter();
   const queryClient = useQueryClient();
   const { activeBusinessId, isOnline, can } = useAuthBusiness();
   const { data } = useWorkspaceData();
@@ -218,6 +219,10 @@ export default function PaymentsExpensesScreen() {
           {can('create', 'banking') ? (
             <PrimaryButton title="Record Payment Voucher" loading={busy} onPress={handleRecordPayment} />
           ) : null}
+          <OutlineButton
+            title="Open Advanced Banking Hub (Cheques, Transfers & Recon)"
+            onPress={() => router.push('/screens/banking-hub')}
+          />
         </BgCard>
       ) : section === 'expense' ? (
         <BgCard style={{ gap: 10 }}>

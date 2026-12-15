@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
+import { useRouter } from 'expo-router';
 import { Plus, ScanBarcode, X } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
@@ -30,6 +31,7 @@ import { BarcodeScannerModal } from '../../components/BarcodeScannerModal';
 import type { Item } from '@shared-types';
 
 export default function InventoryTab() {
+  const router = useRouter();
   const queryClient = useQueryClient();
   const { activeBusinessId, isOnline, can } = useAuthBusiness();
   const lastSyncedAt = useAppStore((s) => s.lastSyncedAt);
@@ -219,6 +221,15 @@ export default function InventoryTab() {
               </Text>
             </TouchableOpacity>
           ))}
+        </View>
+
+        <View style={{ flexDirection: 'row', gap: 6 }}>
+          <View style={{ flex: 1 }}>
+            <OutlineButton title="Godowns & Transfers" onPress={() => router.push({ pathname: '/screens/inventory-ops', params: { tab: 'godowns' } })} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <OutlineButton title="Batches & Expiry" onPress={() => router.push({ pathname: '/screens/inventory-ops', params: { tab: 'batches' } })} />
+          </View>
         </View>
 
         {invTab === 'movements' ? (

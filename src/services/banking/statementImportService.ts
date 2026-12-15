@@ -211,7 +211,9 @@ export function buildStatementImport(
 
       if (existing.bankAccountId !== bankAccountId) return false;
       if (existingDate !== row.date) return false;
-      if (Math.abs(existingDr - row.debit) > 0.01 || Math.abs(existingCr - row.credit) > 0.01) return false;
+      const rowDr = Number(row.debit || 0);
+      const rowCr = Number(row.credit || 0);
+      if (Math.abs(existingDr - rowDr) > 0.01 || Math.abs(existingCr - rowCr) > 0.01) return false;
       if (row.referenceNumber && existing.referenceNumber && row.referenceNumber.toLowerCase() === existing.referenceNumber.toLowerCase()) {
         return true;
       }

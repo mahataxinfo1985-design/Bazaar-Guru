@@ -23,7 +23,10 @@ import {
 import { ClientPortalStore, PortalStorageAdapter } from './server/services/clientPortalService';
 import { createSequenceRouter } from './server/routes/sequenceRoutes';
 import { createMobileSyncRouter } from './server/routes/mobileSyncRoutes';
+import { createParityRouter } from './server/routes/parityRoutes';
 import { MobileSyncService, MobileSyncStore } from './server/services/mobileSyncService';
+import { ParityOperationsService, ParityStore } from './server/services/parityOperationsService';
+import { BackupPersistenceAdapter, BackupRestoreServerService } from './server/services/backupRestoreServerService';
 import { ConcurrencyStore } from './server/services/concurrencyService';
 import { TeamStore } from './server/services/teamService';
 import { EmailProvider } from './server/services/emailProvider';
@@ -47,6 +50,10 @@ export function createApp(options?: {
   concurrencyStore?: ConcurrencyStore;
   mobileStore?: MobileSyncStore;
   mobileService?: MobileSyncService;
+  parityStore?: ParityStore;
+  parityService?: ParityOperationsService;
+  backupAdapter?: BackupPersistenceAdapter;
+  backupService?: BackupRestoreServerService;
   emailProvider?: EmailProvider;
   smsProvider?: SmsProvider;
 }) {
@@ -119,6 +126,9 @@ export function createApp(options?: {
 
   // Shared Mobile & Cross-Device Relational Sync, Barcode Lookup, Push Tokens & Signed Storage
   app.use('/api/mobile', createMobileSyncRouter(options));
+
+  // Complete Feature Parity Operations: Godowns, Transfers, Batches, Banking/Cheques/Recon, Journals/Periods, Reports/XLSX
+  app.use('/api/operations', createParityRouter(options));
 
   // Customer Hierarchy, Groups, Branches, Multi-GST Registrations & Contacts
   app.use('/api/customers', createCustomerRouter(options));

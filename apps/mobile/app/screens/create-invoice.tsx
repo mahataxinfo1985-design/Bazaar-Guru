@@ -56,8 +56,13 @@ export default function CreateInvoiceScreen() {
   const [paymentMode, setPaymentMode] = useState<'Cash' | 'Bank Transfer' | 'UPI' | 'Cheque' | 'Credit'>('Cash');
   const [amountReceived, setAmountReceived] = useState('');
   const [notes, setNotes] = useState('');
-  const [lines, setLines] = useState<DraftLine[]>([]);
+  const [lines, setLines] = useState<Array<DraftLine & { batchNumber?: string }>>([]);
+  const [batches, setBatches] = useState<any[]>([]);
   const [scannerOpen, setScannerOpen] = useState(false);
+
+  useEffect(() => {
+    mobileApi.getBatches().then((res) => setBatches(res.batches || [])).catch(() => {});
+  }, [activeBusinessId]);
   const [submitting, setSubmitting] = useState(false);
 
   const [draftId] = useState(() => params.draftId || `draft_${Date.now()}`);
@@ -232,6 +237,7 @@ export default function CreateInvoiceScreen() {
             unit: l.unit,
             rate: l.rate,
             gstRate: l.gstRate,
+            ...(l.batchNumber ? { batchNumber: l.batchNumber } : {}),
           })),
         },
         idempotencyKey
@@ -382,6 +388,40 @@ export default function CreateInvoiceScreen() {
                   />
                 </View>
               </View>
+              {batches.some((b) => b.productId === line.itemId) ? (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, marginTop: 4 }}>
+                  {batches
+                    .filter((b) => b.productId === line.itemId)
+                    .map((b) => {
+                      const blocked = !isSupplierDoc && (b.expiryStatus === 'expired' || Number(b.remainingQuantity) <= 0);
+                      const chosen = line.batchNumber === b.batchNumber;
+                      return (
+                        <TouchableOpacity
+                          key={b.id}
+                          disabled={blocked}
+                          onPress={() =>
+                            setLines((prev) =>
+                              prev.map((l, i) => (i === idx ? { ...l, batchNumber: chosen ? undefined : b.batchNumber } : l))
+                            )
+                          }
+                          style={{
+                            paddingHorizontal: 8,
+                            paddingVertical: 4,
+                            borderRadius: 6,
+                            borderWidth: 1,
+                            opacity: blocked ? 0.45 : 1,
+                            borderColor: blocked ? BG_COLORS.red : chosen ? BG_COLORS.blue : BG_COLORS.border,
+                            backgroundColor: chosen ? BG_COLORS.blueSoft : BG_COLORS.white,
+                          }}
+                        >
+                          <Text style={{ fontSize: 10.5, fontWeight: '700', color: blocked ? BG_COLORS.red : BG_COLORS.navy }}>
+                            #{b.batchNumber} ({b.expiryStatus === 'expired' ? 'EXPIRED' : `Exp ${b.expiryDate}`})
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                </ScrollView>
+              ) : null}
             </View>
           ))}
         </BgCard>

@@ -518,5 +518,320 @@ export function createBazaarApiClient(config: ApiClientConfig) {
       request<{ signedUrl: string }>('POST', '/api/mobile/documents/sign-download', {
         body: { storagePath },
       }),
+
+    // =========================================================================
+    // FULL DESKTOP-PARITY OPERATIONS (INVENTORY, BANKING, ACCOUNTING, REPORTS)
+    // =========================================================================
+
+    // 1. Advanced Inventory: Godowns, Transfers, Batches & Expiry
+    getGodowns: () =>
+      request<{ warehouses: any[] }>('GET', '/api/operations/godowns'),
+
+    saveGodown: (payload: {
+      id?: string;
+      name: string;
+      code: string;
+      address?: string;
+      contactNumber?: string;
+      isDefault?: boolean;
+      isActive?: boolean;
+    }) => request<{ success: boolean; warehouse: any }>('POST', '/api/operations/godowns', { body: payload }),
+
+    getGodownHistory: (warehouseId: string) =>
+      request<{ movements: any[] }>('GET', `/api/operations/godowns/${encodeURIComponent(warehouseId)}/history`),
+
+    getStockTransfers: () =>
+      request<{ transfers: any[] }>('GET', '/api/operations/transfers'),
+
+    createStockTransfer: (
+      payload: {
+        sourceWarehouseId: string;
+        destinationWarehouseId: string;
+        date?: string;
+        notes?: string;
+        lines: Array<{ productId: string; quantity: number; batchNumber?: string }>;
+      },
+      idempotencyKey?: string
+    ) =>
+      request<{ transfer: any; replayed: boolean }>('POST', '/api/operations/transfers', {
+        body: payload,
+        idempotencyKey,
+      }),
+
+    cancelStockTransfer: (transferId: string, reason: string) =>
+      request<{ success: boolean; transfer: any }>(
+        'POST',
+        `/api/operations/transfers/${encodeURIComponent(transferId)}/cancel`,
+        { body: { reason } }
+      ),
+
+    getBatches: (params?: { warningDays?: number; productId?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.warningDays !== undefined) qs.set('warningDays', String(params.warningDays));
+      if (params?.productId) qs.set('productId', params.productId);
+      const q = qs.toString();
+      return request<{ warningDays: number; batches: any[]; summary: any }>(
+        'GET',
+        `/api/operations/batches${q ? `?${q}` : ''}`
+      );
+    },
+
+    saveBatch: (payload: {
+      id?: string;
+      productId: string;
+      productName?: string;
+      warehouseId?: string;
+      batchNumber: string;
+      manufacturingDate?: string;
+      expiryDate: string;
+      purchaseReference?: string;
+      quantityReceived?: number;
+      remainingQuantity?: number;
+      unitCost?: number;
+      mrp?: number;
+    }) => request<{ success: boolean; batch: any }>('POST', '/api/operations/batches', { body: payload }),
+
+    getBatchHistory: (batchId: string) =>
+      request<{ batch: any; movements: any[] }>('GET', `/api/operations/batches/${encodeURIComponent(batchId)}/history`),
+
+    // 2. Advanced Banking: Accounts, Cheques, Bounce, Fund Transfers, Statements & Recon
+    getBankingOverview: () =>
+      request<{
+        bankAccounts: any[];
+        cashAccounts: any[];
+        cheques: any[];
+        fundTransfers: any[];
+        statements: any[];
+        reconciliations: any[];
+      }>('GET', '/api/operations/banking/overview'),
+
+    saveBankAccount: (payload: any) =>
+      request<{ success: boolean; bankAccount: any }>('POST', '/api/operations/banking/bank-accounts', { body: payload }),
+
+    saveCashAccount: (payload: any) =>
+      request<{ success: boolean; cashAccount: any }>('POST', '/api/operations/banking/cash-accounts', { body: payload }),
+
+    createCheque: (payload: {
+      chequeNumber: string;
+      chequeDate: string;
+      amount: number;
+      partyId?: string;
+      partyName: string;
+      type: 'received' | 'issued';
+      bankName: string;
+      bankAccountId?: string;
+      voucherId?: string;
+      notes?: string;
+    }) => request<{ success: boolean; cheque: any }>('POST', '/api/operations/banking/cheques', { body: payload }),
+
+    transitionCheque: (chequeId: string, status: string, details?: any) =>
+      request<{ success: boolean; cheque: any }>(
+        'POST',
+        `/api/operations/banking/cheques/${encodeURIComponent(chequeId)}/transition`,
+        { body: { status, ...details } }
+      ),
+
+    bounceCheque: (
+      chequeId: string,
+      payload: { reason: string; bankCharges?: number; bounceDate?: string },
+      idempotencyKey?: string
+    ) =>
+      request<{ success: boolean; cheque: any; bounceJournal: any }>(
+        'POST',
+        `/api/operations/banking/cheques/${encodeURIComponent(chequeId)}/bounce`,
+        { body: payload, idempotencyKey }
+      ),
+
+    createFundTransfer: (
+      payload: {
+        sourceAccountId: string;
+        sourceAccountType: 'bank' | 'cash';
+        destinationAccountId: string;
+        destinationAccountType: 'bank' | 'cash';
+        amount: number;
+        date?: string;
+        transferMode?: string;
+        referenceNumber?: string;
+        narration?: string;
+      },
+      idempotencyKey?: string
+    ) =>
+      request<{ success: boolean; transfer: any; journal: any; replayed: boolean }>(
+        'POST',
+        '/api/operations/banking/fund-transfers',
+        { body: payload, idempotencyKey }
+      ),
+
+    importBankStatement: (payload: { bankAccountId: string; fileName: string; csvContent: string }) =>
+      request<{ success: boolean; statement: any; importedLines: any[]; duplicateRowsSkipped: number }>(
+        'POST',
+        '/api/operations/banking/statements/import',
+        { body: payload }
+      ),
+
+    getReconciliationWorkspace: (bankAccountId: string) =>
+      request<{
+        bankAccount: any;
+        statementLines: any[];
+        bookTransactions: any[];
+        suggestedMatches: any[];
+        reconciliations: any[];
+      }>('GET', `/api/operations/banking/reconciliation/${encodeURIComponent(bankAccountId)}`),
+
+    matchStatementLine: (
+      lineId: string,
+      payload: { action: 'match' | 'unmatch' | 'ignore'; bookTransactionId?: string; matchedType?: string }
+    ) =>
+      request<{ success: boolean; line: any }>(
+        'POST',
+        `/api/operations/banking/reconciliation/lines/${encodeURIComponent(lineId)}/match`,
+        { body: payload }
+      ),
+
+    completeReconciliation: (payload: {
+      bankAccountId: string;
+      reconciliationDate?: string;
+      statementClosingBalance: number;
+      notes?: string;
+    }) =>
+      request<{ success: boolean; reconciliation: any }>(
+        'POST',
+        '/api/operations/banking/reconciliation/complete',
+        { body: payload }
+      ),
+
+    // 3. Advanced Accounting: Manual Journal Vouchers & Financial Periods
+    getAccounts: () => request<{ accounts: any[] }>('GET', '/api/operations/accounting/accounts'),
+
+    getJournalEntries: () => request<{ journals: any[] }>('GET', '/api/operations/accounting/journals'),
+
+    createManualJournal: (
+      payload: {
+        date: string;
+        narration: string;
+        status?: 'draft' | 'posted';
+        lines: Array<{ accountId: string; debit: number; credit: number; partyId?: string; description?: string }>;
+      },
+      idempotencyKey?: string
+    ) =>
+      request<{ success: boolean; journal: any; replayed: boolean }>('POST', '/api/operations/accounting/journals', {
+        body: payload,
+        idempotencyKey,
+      }),
+
+    updateDraftJournal: (journalId: string, payload: any) =>
+      request<{ success: boolean; journal: any }>(
+        'PUT',
+        `/api/operations/accounting/journals/${encodeURIComponent(journalId)}`,
+        { body: payload }
+      ),
+
+    postDraftJournal: (journalId: string) =>
+      request<{ success: boolean; journal: any }>(
+        'POST',
+        `/api/operations/accounting/journals/${encodeURIComponent(journalId)}/post`
+      ),
+
+    reverseJournal: (journalId: string, reason: string) =>
+      request<{ success: boolean; original: any; reversal: any }>(
+        'POST',
+        `/api/operations/accounting/journals/${encodeURIComponent(journalId)}/reverse`,
+        { body: { reason } }
+      ),
+
+    getFinancialPeriods: () => request<{ periods: any[] }>('GET', '/api/operations/accounting/periods'),
+
+    lockFinancialPeriod: (periodId: string, reason?: string) =>
+      request<{ success: boolean; period: any }>(
+        'POST',
+        `/api/operations/accounting/periods/${encodeURIComponent(periodId)}/lock`,
+        { body: { reason } }
+      ),
+
+    unlockFinancialPeriod: (periodId: string, reason: string) =>
+      request<{ success: boolean; period: any }>(
+        'POST',
+        `/api/operations/accounting/periods/${encodeURIComponent(periodId)}/unlock`,
+        { body: { reason } }
+      ),
+
+    // 4. Complete 10-Category Reports & Real Exports (.xlsx & .csv)
+    getFinancialReport: (
+      category: string,
+      filters?: {
+        dateFrom?: string;
+        dateTo?: string;
+        preset?: string;
+        accountId?: string;
+        partyId?: string;
+        branchId?: string;
+        groupBy?: string;
+        registerType?: string;
+      }
+    ) => {
+      const qs = new URLSearchParams();
+      if (filters) {
+        for (const [k, v] of Object.entries(filters)) {
+          if (v) qs.set(k, String(v));
+        }
+      }
+      const q = qs.toString();
+      return request<{ category: string; dateRange: any; data: any; accounts?: any[] }>(
+        'GET',
+        `/api/operations/reports/${encodeURIComponent(category)}${q ? `?${q}` : ''}`
+      );
+    },
+
+    exportFinancialReport: (category: string, format: 'csv' | 'xlsx', filters?: any) =>
+      request<{ filename: string; mimeType: string; format: 'csv' | 'xlsx'; contentBase64: string; rowCount: number }>(
+        'POST',
+        `/api/operations/reports/${encodeURIComponent(category)}/export`,
+        { body: { format, filters } }
+      ),
+
+    // 5. Complete Server Backup & Restore (.invbak, .json, .vyb)
+    exportFullBackup: (format: 'invbak' | 'json' | 'vyb') =>
+      request<{ id: string; filename: string; mimeType: string; format: string; metadata: any; contentBase64: string }>(
+        'POST',
+        '/api/backup/full/export',
+        { body: { format }, timeoutMs: 45000 }
+      ),
+
+    previewFullRestore: (payload: { format?: 'invbak' | 'json' | 'vyb'; contentBase64?: string; backupJson?: any }) =>
+      request<{
+        valid: boolean;
+        detectedFormat: string;
+        checksumMatch: boolean;
+        schemaCompatible: boolean;
+        validationErrors: string[];
+        warnings: string[];
+        metadata: any;
+        existingCounts: Record<string, number>;
+        incomingCounts: Record<string, number>;
+        conflicts: Record<string, number>;
+        totalConflicts: number;
+      }>('POST', '/api/backup/full/preview', { body: payload, timeoutMs: 45000 }),
+
+    executeFullRestore: (payload: {
+      format?: 'invbak' | 'json' | 'vyb';
+      contentBase64?: string;
+      backupJson?: any;
+      mode: 'skip_duplicates' | 'overwrite_existing' | 'replace_all';
+      confirmed: boolean;
+      fileName?: string;
+    }) =>
+      request<{
+        success: boolean;
+        restoreId: string;
+        preRestoreSnapshotId: string;
+        format: string;
+        mode: string;
+        appliedCounts: Record<string, number>;
+        skippedCounts: Record<string, number>;
+        warnings: string[];
+      }>('POST', '/api/backup/full/restore', { body: payload, timeoutMs: 60000 }),
+
+    getBackupHistory: () =>
+      request<{ history: any[] }>('GET', '/api/backup/history'),
   };
 }

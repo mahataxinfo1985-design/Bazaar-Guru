@@ -11,6 +11,7 @@ import {
 import { validateGstinFormat } from './customerHierarchyService';
 import { round2, safeAdd, safeSub } from '../../src/utils/decimal';
 import { numberToIndianWords } from '../../src/utils/gstEngine';
+import { canPostToDate } from '../../src/services/accounting/periodService';
 import type {
   BusinessProfile,
   Expense,
@@ -22,8 +23,9 @@ import type {
   Party,
   StockMovement,
 } from '../../src/types';
-import type { Account, JournalEntry, PaymentVoucher } from '../../src/types/accounting';
+import type { Account, AccountingPeriod, JournalEntry, PaymentVoucher } from '../../src/types/accounting';
 import type { BankAccount } from '../../src/types/banking';
+import type { ProductBatch } from '../../src/types/inventory';
 
 export class MobileSyncError extends Error {
   public readonly statusCode: number;
@@ -114,6 +116,8 @@ export interface MobileSyncStore {
   listStockMovements(businessId: string): Promise<StockMovement[]>;
   saveStockMovement(businessId: string, movement: StockMovement): Promise<StockMovement>;
   listBankAccounts(businessId: string): Promise<BankAccount[]>;
+  listAccountingPeriods?(businessId: string): Promise<AccountingPeriod[]>;
+  listBatches?(businessId: string): Promise<ProductBatch[]>;
 
   downloadLegacySnapshot?(businessId: string): Promise<any | null>;
 
@@ -774,6 +778,44 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
     }));
   }
 
+  public async listAccountingPeriods(businessId: string): Promise<AccountingPeriod[]> {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin
+      .from('accounting_periods')
+      .select('*')
+      .eq('business_id', businessId);
+    if (error) return [];
+    return (data || []).map((p: any) => ({
+      id: String(p.id),
+      businessId: String(p.business_id),
+      name: String(p.name),
+      startDate: String(p.start_date),
+      endDate: String(p.end_date),
+      status: (p.status || 'open') as AccountingPeriod['status'],
+    }));
+  }
+
+  public async listBatches(businessId: string): Promise<ProductBatch[]> {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin
+      .from('product_batches')
+      .select('*')
+      .eq('business_id', businessId);
+    if (error) return [];
+    return (data || []).map((b: any) => ({
+      id: String(b.id),
+      businessId: String(b.business_id),
+      productId: String(b.product_id),
+      warehouseId: String(b.warehouse_id || 'wh_default'),
+      batchNumber: String(b.batch_number),
+      expiryDate: String(b.expiry_date || '2099-12-31'),
+      quantityReceived: Number(b.quantity_received ?? b.qty ?? 0),
+      remainingQuantity: Number(b.remaining_quantity ?? b.qty ?? 0),
+      unitCost: Number(b.unit_cost || 0),
+      createdAt: String(b.created_at || new Date().toISOString()),
+    }));
+  }
+
   public async downloadLegacySnapshot(businessId: string): Promise<any | null> {
     try {
       const admin = getSupabaseAdmin();
@@ -1032,6 +1074,17 @@ export class MobileSyncService {
           throw new MobileSyncError('At least one line item is required.', 'EMPTY_ITEMS', 400);
         }
 
+        const docDateCheck = params.payload.date || new Date().toISOString().slice(0, 10);
+        if (this.store.listAccountingPeriods) {
+          const periods = await this.store.listAccountingPeriods(params.businessId);
+          if (periods.length > 0) {
+            const lockCheck = canPostToDate(periods, docDateCheck);
+            if (!lockCheck.allowed) {
+              throw new MobileSyncError(lockCheck.reason || `Period locked for ${docDateCheck}.`, 'PERIOD_LOCKED', 423);
+            }
+          }
+        }
+
         const bizInfo = await this.store.getBusinessProfile(params.businessId);
         const businessState = bizInfo?.profile.state || 'Maharashtra';
         const allowNegative = bizInfo?.profile.inventoryConfig?.allowNegativeStock !== false;
@@ -1083,6 +1136,20 @@ export class MobileSyncService {
               throw new MobileSyncError(
                 `Insufficient stock for "${catalogItem.name}": available ${catalogItem.stockQty}, requested ${qty}.`,
                 'INSUFFICIENT_STOCK',
+                409
+              );
+            }
+          }
+
+          if (isSalesOut && itemType === 'goods' && (line as any).batchNumber && this.store.listBatches) {
+            const batches = await this.store.listBatches(params.businessId);
+            const matchedBatch = batches.find(
+              (b) => b.productId === line.itemId && b.batchNumber === String((line as any).batchNumber)
+            );
+            if (matchedBatch && matchedBatch.expiryDate < (params.payload.date || new Date().toISOString().slice(0, 10))) {
+              throw new MobileSyncError(
+                `Batch "${matchedBatch.batchNumber}" for "${line.name}" expired on ${matchedBatch.expiryDate}. Sales from expired batches are blocked.`,
+                'BATCH_EXPIRED',
                 409
               );
             }
@@ -1333,6 +1400,15 @@ export class MobileSyncService {
         }
 
         const date = params.payload.date || new Date().toISOString().slice(0, 10);
+        if (this.store.listAccountingPeriods) {
+          const periods = await this.store.listAccountingPeriods(params.businessId);
+          if (periods.length > 0) {
+            const lockCheck = canPostToDate(periods, date);
+            if (!lockCheck.allowed) {
+              throw new MobileSyncError(lockCheck.reason || `Period locked for ${date}.`, 'PERIOD_LOCKED', 423);
+            }
+          }
+        }
         const allocations: PaymentVoucher['allocations'] = [];
         let remaining = amt;
 

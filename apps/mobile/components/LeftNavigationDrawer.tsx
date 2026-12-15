@@ -20,6 +20,7 @@ import {
   Boxes,
   Building2,
   ChevronRight,
+  DatabaseBackup,
   FolderKanban,
   Landmark,
   LayoutDashboard,
@@ -30,6 +31,7 @@ import {
   UserPlus,
   Users,
   Wallet,
+  Warehouse,
   X,
 } from 'lucide-react-native';
 import { useAuthBusiness } from '../providers/AuthBusinessProvider';
@@ -125,11 +127,25 @@ export function LeftNavigationDrawer() {
       visible: can('view', 'inventory'),
     },
     {
+      key: 'inventory_ops',
+      label: 'Godowns, Transfers & Batches',
+      icon: Warehouse,
+      route: '/screens/inventory-ops',
+      visible: can('view', 'inventory'),
+    },
+    {
       key: 'banking',
       label: 'Payments & Banking',
       icon: Landmark,
       route: '/screens/payments-expenses',
       params: { section: 'payment' },
+      visible: can('view', 'banking'),
+    },
+    {
+      key: 'banking_hub',
+      label: 'Cheques, Transfers & Recon',
+      icon: Landmark,
+      route: '/screens/banking-hub',
       visible: can('view', 'banking'),
     },
     {
@@ -145,7 +161,14 @@ export function LeftNavigationDrawer() {
       label: 'Accounting & Ledgers',
       icon: BookOpen,
       route: '/screens/accounting-reports',
-      params: { tab: 'journals' },
+      params: { tab: 'pnl' },
+      visible: can('view', 'accounting'),
+    },
+    {
+      key: 'accounting_ops',
+      label: 'Manual JVs & Financial Periods',
+      icon: BookOpen,
+      route: '/screens/accounting-ops',
       visible: can('view', 'accounting'),
     },
     {
@@ -155,6 +178,13 @@ export function LeftNavigationDrawer() {
       route: '/screens/accounting-reports',
       params: { tab: 'tax' },
       visible: can('view', 'reports'),
+    },
+    {
+      key: 'backup',
+      label: 'Backup & Restore (.invbak / .vyb)',
+      icon: DatabaseBackup,
+      route: '/screens/backup-manager',
+      visible: can('view', 'settings'),
     },
     {
       key: 'team',

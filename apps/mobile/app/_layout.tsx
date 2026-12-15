@@ -112,10 +112,14 @@ function RootNavigationGate() {
         <Stack.Screen name="screens/invoice-detail" options={{ title: 'Invoice Details & PDF' }} />
         <Stack.Screen name="screens/party-detail" options={{ title: 'Customer Hierarchy & Ledger' }} />
         <Stack.Screen name="screens/payments-expenses" options={{ title: 'Payments & Expenses' }} />
+        <Stack.Screen name="screens/banking-hub" options={{ title: 'Advanced Banking Hub' }} />
+        <Stack.Screen name="screens/inventory-ops" options={{ title: 'Godowns, Transfers & Batches' }} />
         <Stack.Screen name="screens/accounting-reports" options={{ title: 'Accounting & Reports' }} />
+        <Stack.Screen name="screens/accounting-ops" options={{ title: 'Journals & Financial Periods' }} />
         <Stack.Screen name="screens/team-members" options={{ title: 'Team Members' }} />
         <Stack.Screen name="screens/client-collaboration" options={{ title: 'Client Collaboration' }} />
         <Stack.Screen name="screens/settings" options={{ title: 'Business Settings' }} />
+        <Stack.Screen name="screens/backup-manager" options={{ title: 'Backup & Restore Centre' }} />
       </Stack>
 
       <LeftNavigationDrawer />
