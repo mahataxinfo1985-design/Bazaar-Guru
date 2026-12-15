@@ -18,6 +18,9 @@
     "paths": {
       "@/*": [
         "./*"
+      ],
+      "@backup-crypto": [
+        "./packages/backup-crypto/index.ts"
       ]
     },
     "allowImportingTsExtensions": true,

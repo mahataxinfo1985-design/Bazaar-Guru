@@ -17,6 +17,9 @@
       ],
       "@api-client": [
         "./../../packages/api-client/index.ts"
+      ],
+      "@backup-crypto": [
+        "./../../packages/backup-crypto/index.ts"
       ]
     }
   },

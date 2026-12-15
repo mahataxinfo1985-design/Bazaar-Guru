@@ -5,12 +5,13 @@ import { BackupFormat, UnifiedRestorePreview } from './BackupTypes';
 export class BackupValidator {
   public detectFormat(file: File | { name: string }, firstBytes?: Uint8Array): BackupFormat {
     const lower = (file.name || '').toLowerCase();
+    // Route by .invbak extension first so encrypted bytes beginning with 0x50 0x4B are never mistaken for .vyb ZIP
+    if (lower.endsWith('.invbak')) return 'invbak';
     // Magic byte detection for ZIP container (PK\x03\x04)
     if (firstBytes && firstBytes.length >= 2 && firstBytes[0] === 0x50 && firstBytes[1] === 0x4b) {
       return 'vyb';
     }
     if (lower.endsWith('.vyb') || lower.endsWith('.zip')) return 'vyb';
-    if (lower.endsWith('.invbak')) return 'invbak';
     if (lower.endsWith('.csv')) return 'csv';
     return 'json';
   }

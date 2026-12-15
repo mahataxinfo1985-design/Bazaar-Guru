@@ -31,6 +31,7 @@ export interface BackupHistoryEntry {
   checksum: string;
   recordCount: number;
   snapshotType: 'manual' | 'pre_restore' | 'automated';
+  snapshotData?: any;
 }
 
 export interface InvoiceProDBSchema extends DBSchema {
@@ -525,6 +526,65 @@ export function getMemoryStore(storeName: string): Map<string, any> {
 
 export function clearMemoryStores(): void {
   inMemoryStores.clear();
+}
+
+export async function runAtomicMultiStoreTransaction(
+  storeNames: string[],
+  executor: (ctx: {
+    clearStore: (name: string) => Promise<void>;
+    putRecord: (name: string, val: any) => Promise<void>;
+    getAllKeys: (name: string) => Promise<string[]>;
+  }) => Promise<void>
+): Promise<void> {
+  if (typeof indexedDB === 'undefined') {
+    const backup = new Map<string, Map<string, any>>();
+    for (const s of storeNames) {
+      backup.set(s, new Map(JSON.parse(JSON.stringify(Array.from(getMemoryStore(s).entries())))));
+    }
+    try {
+      await executor({
+        clearStore: async (name) => {
+          getMemoryStore(name).clear();
+        },
+        putRecord: async (name, val) => {
+          const key = val?.id || val?.key || String(Date.now());
+          getMemoryStore(name).set(key, val);
+        },
+        getAllKeys: async (name) => Array.from(getMemoryStore(name).keys()),
+      });
+    } catch (err) {
+      for (const [s, clonedMap] of backup.entries()) {
+        inMemoryStores.set(s, clonedMap);
+      }
+      throw err;
+    }
+    return;
+  }
+
+  const db = await getIDB();
+  const tx = (db as any).transaction(storeNames, 'readwrite');
+  try {
+    await executor({
+      clearStore: async (name) => {
+        await tx.objectStore(name).clear();
+      },
+      putRecord: async (name, val) => {
+        await tx.objectStore(name).put(val);
+      },
+      getAllKeys: async (name) => {
+        const keys = await tx.objectStore(name).getAllKeys();
+        return keys.map((k: any) => String(k));
+      },
+    });
+    await tx.done;
+  } catch (err) {
+    try {
+      tx.abort();
+    } catch {
+      // ignore if already aborted
+    }
+    throw err;
+  }
 }
 
 /**

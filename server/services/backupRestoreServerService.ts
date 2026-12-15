@@ -50,6 +50,7 @@ export interface BackupPersistenceAdapter {
 export class InMemoryBackupAdapter implements BackupPersistenceAdapter {
   public history = new Map<string, BackupHistoryEntry[]>();
   public extraProfiles = new Map<string, BusinessProfile>();
+  public injectFailureAtCollection: string | null = null;
 
   constructor(private readonly parityStore: ParityStore) {}
 
@@ -167,47 +168,82 @@ export class InMemoryBackupAdapter implements BackupPersistenceAdapter {
       ['adjustments', incoming.stockAdjustments || []],
     ];
 
+    // Capture full pre-restore snapshot for atomic rollback on any mid-restore failure
+    const prevExtraProfile = this.extraProfiles.get(businessId);
+    const prevStoreProfile = store.profiles?.get(businessId);
+    const prevCollections = new Map<string, any[]>();
+    for (const [mapProp] of keys) {
+      const targetMap: Map<string, any[]> | undefined = store[mapProp];
+      if (targetMap) {
+        prevCollections.set(mapProp, JSON.parse(JSON.stringify(targetMap.get(businessId) || [])));
+      }
+    }
+
     const appliedCounts: Record<string, number> = {};
     const skippedCounts: Record<string, number> = {};
 
-    if (incoming.profile?.name) {
-      this.extraProfiles.set(businessId, { ...incoming.profile, id: businessId });
-      if (store.profiles) {
-        store.profiles.set(businessId, {
-          name: incoming.profile.name,
-          state: incoming.profile.state || 'Maharashtra',
-          gstin: incoming.profile.gstin || '',
-          inventoryConfig: incoming.profile.inventoryConfig,
-        });
-      }
-    }
-
-    for (const [mapProp, list] of keys) {
-      const targetMap: Map<string, any[]> | undefined = store[mapProp];
-      if (!targetMap) continue;
-      if (mode === 'replace_all') {
-        targetMap.set(businessId, []);
-      }
-      const cur = [...(targetMap.get(businessId) || [])];
-      const byId = new Map(cur.map((r: any) => [r.id, r]));
-      let applied = 0;
-      let skipped = 0;
-      for (const rec of list) {
-        if (!rec?.id) continue;
-        const scoped = { ...rec, businessId };
-        if (byId.has(rec.id) && mode === 'skip_duplicates') {
-          skipped++;
-          continue;
+    try {
+      if (incoming.profile?.name) {
+        this.extraProfiles.set(businessId, { ...incoming.profile, id: businessId });
+        if (store.profiles) {
+          store.profiles.set(businessId, {
+            name: incoming.profile.name,
+            state: incoming.profile.state || 'Maharashtra',
+            gstin: incoming.profile.gstin || '',
+            inventoryConfig: incoming.profile.inventoryConfig,
+          });
         }
-        byId.set(rec.id, scoped);
-        applied++;
       }
-      targetMap.set(businessId, Array.from(byId.values()));
-      appliedCounts[mapProp] = applied;
-      skippedCounts[mapProp] = skipped;
-    }
 
-    return { appliedCounts, skippedCounts };
+      for (const [mapProp, list] of keys) {
+        if (this.injectFailureAtCollection === mapProp) {
+          throw new ParityError(
+            `Simulated failure mid-restore at ${mapProp}`,
+            'ATOMIC_RESTORE_FAILED',
+            500
+          );
+        }
+        const targetMap: Map<string, any[]> | undefined = store[mapProp];
+        if (!targetMap) continue;
+        if (mode === 'replace_all') {
+          targetMap.set(businessId, []);
+        }
+        const cur = [...(targetMap.get(businessId) || [])];
+        const byId = new Map(cur.map((r: any) => [r.id, r]));
+        let applied = 0;
+        let skipped = 0;
+        for (const rec of list) {
+          if (!rec?.id) continue;
+          const scoped = { ...rec, businessId };
+          if (byId.has(rec.id) && mode === 'skip_duplicates') {
+            skipped++;
+            continue;
+          }
+          byId.set(rec.id, scoped);
+          applied++;
+        }
+        targetMap.set(businessId, Array.from(byId.values()));
+        appliedCounts[mapProp] = applied;
+        skippedCounts[mapProp] = skipped;
+      }
+
+      return { appliedCounts, skippedCounts };
+    } catch (err) {
+      // Atomic rollback of all collections + profiles
+      if (prevExtraProfile !== undefined) this.extraProfiles.set(businessId, prevExtraProfile);
+      else this.extraProfiles.delete(businessId);
+      if (store.profiles) {
+        if (prevStoreProfile !== undefined) store.profiles.set(businessId, prevStoreProfile);
+        else store.profiles.delete(businessId);
+      }
+      for (const [mapProp, prevArr] of prevCollections.entries()) {
+        const targetMap: Map<string, any[]> | undefined = store[mapProp];
+        if (targetMap) {
+          targetMap.set(businessId, prevArr);
+        }
+      }
+      throw err;
+    }
   }
 
   async insertHistory(entry: BackupHistoryEntry): Promise<void> {
@@ -311,308 +347,26 @@ export class SupabaseBackupAdapter implements BackupPersistenceAdapter {
     mode: RestoreMode
   ): Promise<{ appliedCounts: Record<string, number>; skippedCounts: Record<string, number> }> {
     const admin = getSupabaseAdmin();
-    const appliedCounts: Record<string, number> = {};
-    const skippedCounts: Record<string, number> = {};
+    const { data, error } = await admin.rpc('restore_business_backup_atomic', {
+      p_business_id: businessId,
+      p_mode: mode,
+      p_payload: incoming as any,
+    });
 
-    if (mode === 'replace_all') {
-      // Clear only scoped business records in child-before-parent order (never touches business/members/users!)
-      const tables = [
-        'bank_reconciliations',
-        'bank_statement_lines',
-        'bank_statements',
-        'cheque_records',
-        'fund_transfers',
-        'stock_transfers',
-        'stock_adjustments',
-        'stock_movements',
-        'product_batches',
-        'payment_vouchers',
-        'journal_entries',
-        'invoices',
-        'expenses',
-        'items',
-        'parties',
-        'accounting_periods',
-        'bank_accounts',
-        'cash_accounts',
-        'warehouses',
-      ];
-      for (const tbl of tables) {
-        await admin.from(tbl).delete().eq('business_id', businessId);
-      }
+    if (error) {
+      throw new ParityError(
+        `Atomic restore transaction failed and rolled back: ${error.message}`,
+        error.code === '42883' || error.code === 'PGRST202'
+          ? 'ATOMIC_RESTORE_RPC_MISSING'
+          : 'ATOMIC_RESTORE_FAILED',
+        500
+      );
     }
 
-    // Update profile fields safely when provided
-    if (incoming.profile?.name) {
-      await admin
-        .from('businesses')
-        .update({
-          trade_name: incoming.profile.name,
-          gstin: incoming.profile.gstin || null,
-          address: incoming.profile.address || null,
-          state: incoming.profile.state || null,
-          phone: incoming.profile.phone || null,
-          email: incoming.profile.email || null,
-          bank_name: incoming.profile.bankName || null,
-          bank_account: incoming.profile.bankAccount || null,
-          bank_ifsc: incoming.profile.bankIFSC || null,
-          bank_branch: incoming.profile.bankBranch || null,
-          upi_id: incoming.profile.upiId || null,
-          terms_template: incoming.profile.termsTemplate || null,
-        })
-        .eq('id', businessId);
-    }
-
-    const filterSkip = async <T extends { id: string }>(table: string, rows: T[]) => {
-      if (mode !== 'skip_duplicates' || rows.length === 0) {
-        return { toApply: rows, skipped: 0 };
-      }
-      const { data: existing } = await admin.from(table).select('id').eq('business_id', businessId);
-      const existingIds = new Set((existing || []).map((r: any) => String(r.id)));
-      const toApply = rows.filter((r) => !existingIds.has(r.id));
-      return { toApply, skipped: rows.length - toApply.length };
+    return {
+      appliedCounts: (data as any)?.appliedCounts || {},
+      skippedCounts: (data as any)?.skippedCounts || {},
     };
-
-    // Restore Warehouses
-    {
-      const { toApply, skipped } = await filterSkip('warehouses', incoming.warehouses || []);
-      for (const w of toApply) await this.parityStore.upsertWarehouse(businessId, w);
-      appliedCounts.warehouses = toApply.length;
-      skippedCounts.warehouses = skipped;
-    }
-
-    // Restore Parties
-    {
-      const { toApply, skipped } = await filterSkip('parties', incoming.parties || []);
-      if (toApply.length > 0) {
-        await admin.from('parties').upsert(
-          toApply.map((p) => ({
-            id: p.id,
-            business_id: businessId,
-            name: p.name,
-            phone: p.phone || null,
-            email: p.email || null,
-            gstin: p.gstin || null,
-            billing_address: p.billingAddress || null,
-            shipping_address: p.shippingAddress || null,
-            state: p.state || 'Maharashtra',
-            type: p.type === 'supplier' ? 'supplier' : 'customer',
-            opening_balance: Number(p.openingBalance || 0),
-            opening_balance_type: p.openingBalanceType === 'credit' ? 'credit' : 'debit',
-          }))
-        );
-      }
-      appliedCounts.parties = toApply.length;
-      skippedCounts.parties = skipped;
-    }
-
-    // Restore Items
-    {
-      const { toApply, skipped } = await filterSkip('items', incoming.items || []);
-      if (toApply.length > 0) {
-        await admin.from('items').upsert(
-          toApply.map((i) => ({
-            id: i.id,
-            business_id: businessId,
-            name: i.name,
-            item_type: i.itemType === 'service' ? 'service' : 'goods',
-            hsn_code: i.itemType === 'service' ? null : i.hsnCode || null,
-            sac_code: i.itemType === 'service' ? i.sacCode || null : null,
-            unit: i.unit || 'PCS',
-            unit_price: Number(i.unitPrice || 0),
-            purchase_price: Number(i.purchasePrice || 0),
-            cost_price: Number(i.costPrice ?? i.purchasePrice ?? 0),
-            mrp: Number(i.mrp || 0),
-            gst_rate: Number(i.gstRate || 0),
-            stock_qty: Number(i.stockQty || 0),
-            sku: i.sku || null,
-            barcode: i.barcode || null,
-          }))
-        );
-      }
-      appliedCounts.items = toApply.length;
-      skippedCounts.items = skipped;
-    }
-
-    // Restore Bank & Cash Accounts
-    {
-      const { toApply, skipped } = await filterSkip('bank_accounts', incoming.bankAccounts || []);
-      for (const b of toApply) await this.parityStore.upsertBankAccount(businessId, b);
-      appliedCounts.bankAccounts = toApply.length;
-      skippedCounts.bankAccounts = skipped;
-    }
-    {
-      const { toApply, skipped } = await filterSkip('cash_accounts', incoming.cashAccounts || []);
-      for (const c of toApply) await this.parityStore.upsertCashAccount(businessId, c);
-      appliedCounts.cashAccounts = toApply.length;
-      skippedCounts.cashAccounts = skipped;
-    }
-
-    // Restore Invoices + Line Items
-    {
-      const { toApply, skipped } = await filterSkip('invoices', incoming.invoices || []);
-      for (const inv of toApply) {
-        await admin.from('invoices').upsert({
-          id: inv.id,
-          business_id: businessId,
-          invoice_number: inv.invoiceNumber,
-          type: inv.type,
-          date: inv.date,
-          due_date: inv.dueDate || inv.date,
-          party_id: inv.partyId || null,
-          party_type: inv.partyType || 'customer',
-          subtotal: Number(inv.subtotal || 0),
-          discount: Number(inv.discount || 0),
-          taxable_amount: Number(inv.taxableAmount || 0),
-          cgst: Number(inv.cgst || 0),
-          sgst: Number(inv.sgst || 0),
-          igst: Number(inv.igst || 0),
-          cess: Number(inv.cess || 0),
-          round_off: Number(inv.roundOff || 0),
-          grand_total: Number(inv.grandTotal || 0),
-          amount_in_words: inv.amountInWords || '',
-          payment_mode: inv.paymentMode || 'Cash',
-          amount_received: Number(inv.amountReceived || 0),
-          balance_due: Number(inv.balanceDue || 0),
-          payment_status: inv.paymentStatus || 'Unpaid',
-          status: inv.status || 'Active',
-        });
-        await admin.from('invoice_items').delete().eq('invoice_id', inv.id);
-        if (inv.items?.length) {
-          await admin.from('invoice_items').insert(
-            inv.items.map((l) => ({
-              id: l.id || `li_${crypto.randomUUID().slice(0, 10)}`,
-              invoice_id: inv.id,
-              item_id: l.itemId || null,
-              name: l.name,
-              hsn_code: l.hsnCode || l.sacCode || '',
-              qty: Number(l.qty || 0),
-              unit: l.unit || 'PCS',
-              unit_price: Number(l.unitPrice || 0),
-              discount: Number(l.discount || 0),
-              taxable_value: Number(l.taxableValue || 0),
-              gst_rate: Number(l.gstRate || 0),
-              cgst: Number(l.cgst || 0),
-              sgst: Number(l.sgst || 0),
-              igst: Number(l.igst || 0),
-              total: Number(l.total || 0),
-            }))
-          );
-        }
-      }
-      appliedCounts.invoices = toApply.length;
-      skippedCounts.invoices = skipped;
-    }
-
-    // Restore Expenses, Batches, Transfers, Movements, Periods, Journals, Vouchers, Cheques, Fund Transfers
-    {
-      const { toApply, skipped } = await filterSkip('expenses', incoming.expenses || []);
-      if (toApply.length > 0) {
-        await admin.from('expenses').upsert(
-          toApply.map((e) => ({
-            id: e.id,
-            business_id: businessId,
-            date: e.date,
-            category: e.category,
-            vendor_name: e.vendorName || 'Vendor',
-            vendor_gstin: e.vendorGstin || null,
-            amount: Number(e.amount || 0),
-            gst_amount: Number(e.gstAmount || 0),
-            payment_mode: e.paymentMode || 'Cash',
-            description: e.description || null,
-            receipt_url: e.receiptUrl || null,
-          }))
-        );
-      }
-      appliedCounts.expenses = toApply.length;
-      skippedCounts.expenses = skipped;
-    }
-
-    {
-      const { toApply, skipped } = await filterSkip('product_batches', incoming.productBatches || []);
-      for (const b of toApply) await this.parityStore.upsertBatch(businessId, b);
-      appliedCounts.productBatches = toApply.length;
-      skippedCounts.productBatches = skipped;
-    }
-
-    {
-      const { toApply, skipped } = await filterSkip('stock_transfers', incoming.stockTransfers || []);
-      for (const t of toApply) await this.parityStore.upsertStockTransfer(businessId, t);
-      appliedCounts.stockTransfers = toApply.length;
-      skippedCounts.stockTransfers = skipped;
-    }
-
-    {
-      const { toApply, skipped } = await filterSkip('stock_movements', incoming.stockMovements || []);
-      for (const m of toApply) await this.parityStore.saveStockMovement(businessId, m);
-      appliedCounts.stockMovements = toApply.length;
-      skippedCounts.stockMovements = skipped;
-    }
-
-    {
-      const { toApply, skipped } = await filterSkip('accounting_periods', incoming.accountingPeriods || []);
-      for (const p of toApply) await this.parityStore.upsertAccountingPeriod(businessId, p);
-      appliedCounts.accountingPeriods = toApply.length;
-      skippedCounts.accountingPeriods = skipped;
-    }
-
-    {
-      const { toApply, skipped } = await filterSkip('accounts', incoming.accounts || []);
-      for (const a of toApply) await this.parityStore.upsertAccount(businessId, a);
-      appliedCounts.accounts = toApply.length;
-      skippedCounts.accounts = skipped;
-    }
-
-    {
-      const { toApply, skipped } = await filterSkip('journal_entries', incoming.journalEntries || []);
-      for (const j of toApply) await this.parityStore.saveJournalEntry(businessId, j);
-      appliedCounts.journalEntries = toApply.length;
-      skippedCounts.journalEntries = skipped;
-    }
-
-    {
-      const { toApply, skipped } = await filterSkip('payment_vouchers', incoming.paymentVouchers || []);
-      for (const v of toApply) await this.parityStore.savePaymentVoucher(businessId, v);
-      appliedCounts.paymentVouchers = toApply.length;
-      skippedCounts.paymentVouchers = skipped;
-    }
-
-    {
-      const { toApply, skipped } = await filterSkip('cheque_records', incoming.chequeRecords || []);
-      for (const c of toApply) await this.parityStore.upsertCheque(businessId, c);
-      appliedCounts.chequeRecords = toApply.length;
-      skippedCounts.chequeRecords = skipped;
-    }
-
-    {
-      const { toApply, skipped } = await filterSkip('fund_transfers', incoming.fundTransfers || []);
-      for (const ft of toApply) await this.parityStore.upsertFundTransfer(businessId, ft);
-      appliedCounts.fundTransfers = toApply.length;
-      skippedCounts.fundTransfers = skipped;
-    }
-
-    {
-      const { toApply, skipped } = await filterSkip('bank_statements', incoming.bankStatements || []);
-      for (const s of toApply) await this.parityStore.saveStatement(businessId, s);
-      appliedCounts.bankStatements = toApply.length;
-      skippedCounts.bankStatements = skipped;
-    }
-
-    {
-      const { toApply, skipped } = await filterSkip('bank_statement_lines', incoming.bankStatementLines || []);
-      if (toApply.length > 0) await this.parityStore.saveStatementLines(businessId, toApply);
-      appliedCounts.bankStatementLines = toApply.length;
-      skippedCounts.bankStatementLines = skipped;
-    }
-
-    {
-      const { toApply, skipped } = await filterSkip('bank_reconciliations', incoming.bankReconciliations || []);
-      for (const r of toApply) await this.parityStore.saveReconciliation(businessId, r);
-      appliedCounts.bankReconciliations = toApply.length;
-      skippedCounts.bankReconciliations = skipped;
-    }
-
-    return { appliedCounts, skippedCounts };
   }
 
   public async insertHistory(entry: BackupHistoryEntry): Promise<void> {
@@ -710,6 +464,13 @@ export class BackupRestoreServerService {
   }
 
   public async exportBackup(businessId: string, userId: string, format: BackupFormat) {
+    if (format === 'invbak' && String(process.env.LEGACY_PLAIN_INVBAK_EXPORT || 'false').toLowerCase() !== 'true') {
+      throw new ParityError(
+        'Plain-JSON .invbak export is disabled (LEGACY_PLAIN_INVBAK_EXPORT=false). Fetch format="json" and encrypt on-device.',
+        'PLAIN_INVBAK_DISABLED',
+        400
+      );
+    }
     const data = await this.adapter.collectData(businessId);
     const counts = this.computeCounts(data);
     const checksum = this.sha256(JSON.stringify(data));
@@ -784,11 +545,12 @@ export class BackupRestoreServerService {
     metadata: BackupMetadata;
     data: BusinessBackupV3['data'] | null;
   }> {
-    // 1. Check for binary .vyb ZIP signature or format === 'vyb'
+    // 1. Check for binary .vyb ZIP signature ONLY when format is NOT explicitly .invbak
+    //    (random encrypted .invbak files can start with 0x50 0x4B "PK" bytes 1 in 65536 times).
     const rawBuffer = input.contentBase64 ? Buffer.from(input.contentBase64, 'base64') : null;
     const looksLikeZip = Boolean(rawBuffer && rawBuffer.length >= 4 && rawBuffer[0] === 0x50 && rawBuffer[1] === 0x4b);
 
-    if (input.format === 'vyb' || looksLikeZip) {
+    if (input.format === 'vyb' || (input.format !== 'invbak' && input.format !== 'csv' && input.format !== 'json' && looksLikeZip)) {
       if (!rawBuffer) {
         throw new ParityError('Missing binary archive content for .vyb restore.', 'MISSING_BACKUP_FILE', 400);
       }
@@ -873,7 +635,13 @@ export class BackupRestoreServerService {
       try {
         parsed = JSON.parse(rawBuffer.toString('utf8'));
       } catch {
-        throw new ParityError('Backup file is not valid JSON or .invbak format.', 'INVALID_BACKUP_FORMAT', 400);
+        throw new ParityError(
+          input.format === 'invbak'
+            ? 'Encrypted .invbak files must be decrypted on your device before restoring.'
+            : 'Backup file is not valid JSON or .invbak format.',
+          'INVALID_BACKUP_FORMAT',
+          400
+        );
       }
     }
     if (!parsed || typeof parsed !== 'object') {
@@ -885,18 +653,74 @@ export class BackupRestoreServerService {
     let data: BusinessBackupV3['data'];
     let metadata: BackupMetadata;
     let checksumMatch = true;
+    let schemaCompatible = true;
 
-    if (parsed.metadata && parsed.data) {
+    // Support legacy v2.0 plain JSON backups (checksum optional on v2.0 only)
+    if (parsed.version === '2.0' && !parsed.metadata) {
+      warnings.push('Legacy v2.0 backup detected. Normalized to v3.0 schema.');
+      data = {
+        profile: parsed.business || ({} as any),
+        parties: parsed.parties || [],
+        items: parsed.items || [],
+        warehouses: [],
+        invoices: parsed.invoices || [],
+        expenses: parsed.expenses || [],
+        accounts: parsed.accounts || [],
+        journalEntries: parsed.journalEntries || [],
+        paymentVouchers: parsed.paymentVouchers || [],
+        accountingPeriods: [],
+        bankAccounts: [],
+        cashAccounts: [],
+        fundTransfers: [],
+        chequeRecords: [],
+        bankStatements: [],
+        bankStatementLines: [],
+        bankReconciliations: [],
+        stockMovements: [],
+        inventoryLayers: [],
+        productBatches: [],
+        stockTransfers: [],
+        stockAdjustments: [],
+      };
+      if (parsed.checksum) {
+        const actual = this.sha256(JSON.stringify(data));
+        if (actual !== parsed.checksum) {
+          warnings.push('Legacy v2.0 checksum mismatch; verify records carefully.');
+        }
+      } else {
+        warnings.push('No checksum present in legacy v2.0 backup (allowed for v2.0).');
+      }
+      metadata = {
+        version: '3.0',
+        generator: 'BazaarGuru_Backup_Engine',
+        businessId,
+        businessName: data.profile?.name || 'Legacy Backup',
+        gstin: data.profile?.gstin || '',
+        exportedAt: parsed.timestamp || new Date().toISOString(),
+        schemaVersion: 2,
+        environment: 'offline_local',
+        checksum: parsed.checksum || '',
+        counts: this.computeCounts(data),
+      };
+    } else if (parsed.metadata && parsed.data) {
       metadata = parsed.metadata;
       data = parsed.data;
-      if (metadata.checksum) {
+      const numericSchema = Number(metadata.schemaVersion ?? 5);
+      if (!Number.isFinite(numericSchema) || numericSchema > 5) {
+        schemaCompatible = false;
+        validationErrors.push(
+          `Unsupported future backup schemaVersion (${metadata.schemaVersion}). Please upgrade the app.`
+        );
+      }
+      if (!metadata.checksum || typeof metadata.checksum !== 'string') {
+        checksumMatch = false;
+        validationErrors.push('Backup integrity check failed: missing required SHA-256 checksum in v3.0 metadata.');
+      } else {
         const actual = this.sha256(JSON.stringify(data));
         if (actual !== metadata.checksum) {
           checksumMatch = false;
           validationErrors.push('Backup integrity check failed: SHA-256 checksum mismatch (file was altered or corrupted).');
         }
-      } else {
-        warnings.push('No checksum present in backup header.');
       }
       if (metadata.version !== '3.0') {
         warnings.push(`Older backup schema (${metadata.version}); defaults will be mapped safely.`);
@@ -946,7 +770,7 @@ export class BackupRestoreServerService {
       detectedFormat: input.format === 'json' ? 'json' : 'invbak',
       valid: validationErrors.length === 0,
       checksumMatch,
-      schemaCompatible: true,
+      schemaCompatible,
       validationErrors,
       warnings,
       metadata,

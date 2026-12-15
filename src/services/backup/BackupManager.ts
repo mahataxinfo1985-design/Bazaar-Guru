@@ -5,6 +5,7 @@ import { BackupValidator } from './BackupValidator';
 import { BackupRestorer } from './BackupRestorer';
 import { BackupMigrationService } from './BackupMigrationService';
 import { parseCsvToBackupData, serializeBackupToCsv } from './csvBackupCodec';
+import { verifySha256Sidecar } from '../../../packages/backup-crypto/index';
 import {
   BackupFormat,
   UnifiedRestoreMode,
@@ -22,8 +23,21 @@ export class BackupManager {
 
   public async exportBackup(
     format: 'invbak' | 'json' | 'csv',
-    businessName?: string
-  ): Promise<{ filename: string; format: 'invbak' | 'json' | 'csv'; checksum?: string; notice?: string }> {
+    businessName?: string,
+    options?: {
+      passphrase?: string;
+      keyfileBytes?: Uint8Array | null;
+      onProgress?: (progress: number) => void;
+      forceLegacyPlain?: boolean;
+    }
+  ): Promise<{
+    filename: string;
+    sidecarFilename?: string;
+    format: 'invbak' | 'json' | 'csv';
+    encrypted?: boolean;
+    checksum?: string;
+    notice?: string;
+  }> {
     if (format === 'json') {
       const res = await this.jsonAdapter.exportBackup(businessName);
       return {
@@ -58,21 +72,79 @@ export class BackupManager {
       };
     }
 
-    const res = await this.invBak.exportBackup(businessName);
+    const res = await this.invBak.exportBackup(businessName, options);
     return {
       filename: res.filename,
+      sidecarFilename: res.sidecarFilename,
       format: 'invbak',
+      encrypted: res.encrypted,
       checksum: res.checksum,
     };
   }
 
-  public async previewBackupFile(file: File): Promise<UnifiedRestorePreview> {
+  public async previewBackupFile(
+    file: File,
+    options?: {
+      sidecarFile?: File | null;
+      sidecarText?: string;
+      passphrase?: string;
+      keyfileBytes?: Uint8Array | null;
+      onProgress?: (progress: number) => void;
+    }
+  ): Promise<UnifiedRestorePreview> {
     const buffer = await file.arrayBuffer();
-    const headerBytes = new Uint8Array(buffer.slice(0, 8));
+    const bytes = new Uint8Array(buffer);
+    const headerBytes = bytes.subarray(0, 8);
     const detected = this.validator.detectFormat(file, headerBytes);
 
     let preview: UnifiedRestorePreview;
-    if (detected === 'vyb') {
+    if (detected === 'invbak') {
+      const sidecarText =
+        options?.sidecarText ?? (options?.sidecarFile ? await options.sidecarFile.text() : undefined);
+      if (sidecarText) {
+        // Check sidecar SHA-256 BEFORE prompting for passphrase
+        verifySha256Sidecar(bytes, sidecarText);
+      }
+
+      if (this.invBak.needsDecryptionPrompt(bytes) && !options?.passphrase) {
+        return {
+          valid: false,
+          requiresPassphrase: true,
+          format: 'invbak',
+          schemaVersionLabel: 'Encrypted .invbak Backup',
+          checksumMatch: false,
+          schemaCompatible: false,
+          metadata: {
+            version: '3.0',
+            generator: 'BazaarGuru_Backup_Engine',
+            businessId: '',
+            businessName: file.name,
+            gstin: '',
+            exportedAt: '',
+            schemaVersion: 5,
+            environment: 'production',
+            checksum: '',
+            counts: {} as any,
+          },
+          summary: {
+            businessName: file.name,
+            gstin: '',
+            exportDate: '',
+            totalRecords: 0,
+            details: {},
+          },
+          warnings: [],
+          validationErrors: [],
+        };
+      }
+
+      preview = await this.invBak.previewBytes(bytes, {
+        sidecarText,
+        passphrase: options?.passphrase,
+        keyfileBytes: options?.keyfileBytes,
+        onProgress: options?.onProgress,
+      });
+    } else if (detected === 'vyb') {
       preview = await this.vybImport.previewAndParse(buffer, file.name);
     } else if (detected === 'csv') {
       const text = new TextDecoder('utf-8').decode(buffer);
@@ -164,10 +236,7 @@ export class BackupManager {
       }
     } else {
       const text = new TextDecoder('utf-8').decode(buffer);
-      preview =
-        detected === 'invbak'
-          ? await this.invBak.preview(text)
-          : await this.jsonAdapter.preview(text);
+      preview = await this.jsonAdapter.preview(text);
     }
 
     if (preview.valid && preview.parsedBackup) {

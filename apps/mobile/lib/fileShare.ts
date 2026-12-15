@@ -42,18 +42,62 @@ export function sanitizeExportFilename(rawName: string): string {
   return clean || `export_${Date.now()}`;
 }
 
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const triple = (b0 << 16) | (b1 << 8) | b2;
+    out += BASE64_ALPHABET[(triple >> 18) & 0x3f];
+    out += BASE64_ALPHABET[(triple >> 12) & 0x3f];
+    out += i + 1 < bytes.length ? BASE64_ALPHABET[(triple >> 6) & 0x3f] : '=';
+    out += i + 2 < bytes.length ? BASE64_ALPHABET[triple & 0x3f] : '=';
+  }
+  return out;
+}
+
+export async function readPickerFileBytes(uri: string): Promise<Uint8Array> {
+  try {
+    const f = new File(uri);
+    const ab = await f.arrayBuffer();
+    return new Uint8Array(ab);
+  } catch {
+    const b64 = await LegacyFileSystem.readAsStringAsync(uri, {
+      encoding: LegacyFileSystem.EncodingType.Base64,
+    });
+    return base64ToUint8Array(b64);
+  }
+}
+
+export async function readPickerFileText(uri: string): Promise<string> {
+  try {
+    const bytes = await readPickerFileBytes(uri);
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  } catch {
+    return LegacyFileSystem.readAsStringAsync(uri, {
+      encoding: LegacyFileSystem.EncodingType.UTF8,
+    });
+  }
+}
+
 /**
- * Writes text or binary base64 content reliably into Expo's scoped cache/document directory,
+ * Writes text, raw Uint8Array bytes, or binary base64 content reliably into Expo's scoped cache/document directory,
  * guaranteeing parent folder creation so Android Expo Go never throws FileNotFoundException (ENOENT).
  */
 export async function writeExportFile(params: {
   filename: string;
   base64?: string;
+  bytes?: Uint8Array;
   text?: string;
 }): Promise<string> {
   const safeName = sanitizeExportFilename(params.filename);
   const payload =
-    params.base64 !== undefined ? base64ToUint8Array(params.base64) : String(params.text ?? '');
+    params.bytes !== undefined
+      ? params.bytes
+      : params.base64 !== undefined
+      ? base64ToUint8Array(params.base64)
+      : String(params.text ?? '');
 
   // Strategy 1: Expo SDK 54+ / 58 native File & Directory API with explicit subdirectory creation
   for (const root of [Paths.cache, Paths.document]) {
@@ -86,8 +130,9 @@ export async function writeExportFile(params: {
         await LegacyFileSystem.makeDirectoryAsync(exportFolder, { intermediates: true });
       }
       const fileUri = `${exportFolder}${safeName}`;
-      if (params.base64 !== undefined) {
-        await LegacyFileSystem.writeAsStringAsync(fileUri, params.base64, {
+      if (params.bytes !== undefined || params.base64 !== undefined) {
+        const b64 = params.base64 ?? uint8ArrayToBase64(params.bytes!);
+        await LegacyFileSystem.writeAsStringAsync(fileUri, b64, {
           encoding: LegacyFileSystem.EncodingType.Base64,
         });
       } else {

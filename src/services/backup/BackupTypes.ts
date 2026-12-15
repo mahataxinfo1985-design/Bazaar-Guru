@@ -7,6 +7,8 @@ export type UnifiedRestoreMode = 'empty_business' | 'safe_merge' | 'new_business
 export interface UnifiedRestorePreview extends RestorePreviewResult {
   format: BackupFormat;
   schemaVersionLabel: string;
+  requiresPassphrase?: boolean;
+  isLegacyPlainJson?: boolean;
   compatibilityNotice?: string;
   unmappedTables?: Array<{ table: string; rowCount: number; reason: string }>;
   unmappedFields?: Array<{ sourceTable: string; fields: string[]; reason: string }>;

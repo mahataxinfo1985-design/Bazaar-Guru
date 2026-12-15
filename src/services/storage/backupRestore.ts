@@ -5,7 +5,7 @@
  * and duplicate-prevention across all 18 business datasets.
  */
 
-import { getIDB, idbGetAll, idbPut, idbPutBatch, idbClear } from './idb';
+import { getIDB, idbGetAll, idbPut, runAtomicMultiStoreTransaction } from './idb';
 import { calculateSha256 } from '../sync/cryptoUtils';
 import { 
   BusinessBackupV3, 
@@ -294,6 +294,10 @@ export async function validateBackupFile(jsonString: string): Promise<{
     errors.push('Unsupported backup version or missing metadata block.');
   }
 
+  if (parsed.metadata && typeof parsed.metadata.schemaVersion === 'number' && parsed.metadata.schemaVersion > 5) {
+    errors.push(`Unsupported backup schema version (${parsed.metadata.schemaVersion}). Please upgrade the app.`);
+  }
+
   if (!parsed.data || typeof parsed.data !== 'object') {
     errors.push('Missing data payload object.');
   }
@@ -307,9 +311,18 @@ export async function validateBackupFile(jsonString: string): Promise<{
     };
   }
 
-  // Verify SHA-256 Checksum
-  const computedHash = await calculateSha256(JSON.stringify(parsed.data));
+  // Verify SHA-256 Checksum (mandatory on v3.0 backups)
   const expectedHash = parsed.metadata.checksum;
+  if (!expectedHash || typeof expectedHash !== 'string') {
+    return {
+      valid: false,
+      checksumMatch: false,
+      metadata: parsed.metadata,
+      errors: ['Missing integrity checksum in v3.0 backup metadata.'],
+      warnings
+    };
+  }
+  const computedHash = await calculateSha256(JSON.stringify(parsed.data));
   const checksumMatch = computedHash === expectedHash;
 
   if (!checksumMatch) {
@@ -436,13 +449,14 @@ export async function restoreBusinessBackup(
 }
 
 /**
- * Fast batched IDB writer that commits parsed backup datasets in parallel store writes
- * without re-serializing JSON or awaiting every row sequentially.
+ * Single multi-store IndexedDB transaction writer: any failure aborts cleanly,
+ * leaving existing records untouched across all 22 stores.
  */
 export async function applyParsedBackupToIDB(
   incoming: BusinessBackupV3['data'],
   mode: 'empty_business' | 'safe_merge' = 'empty_business',
-  snapshotId?: string
+  snapshotId?: string,
+  options?: { __injectFailureAtStore?: string }
 ): Promise<RestoreExecutionResult> {
   let restoredCount = 0;
 
@@ -470,38 +484,46 @@ export async function applyParsedBackupToIDB(
     stockAdjustments: 'stock_adjustments'
   };
 
-  if (mode === 'empty_business') {
-    if (incoming.profile) {
-      await idbPut('profile', { ...incoming.profile, id: 'primary_profile' });
-      restoredCount++;
-    }
+  const allTxStores = ['profile', ...Object.values(storeNamesMap)];
 
-    await Promise.all(
-      Object.entries(storeNamesMap).map(async ([key, storeName]) => {
+  await runAtomicMultiStoreTransaction(allTxStores, async (tx) => {
+    if (mode === 'empty_business') {
+      if (incoming.profile) {
+        await tx.clearStore('profile');
+        await tx.putRecord('profile', { ...incoming.profile, id: 'primary_profile' });
+        restoredCount++;
+      }
+
+      for (const [key, storeName] of Object.entries(storeNamesMap)) {
+        if (options?.__injectFailureAtStore === storeName) {
+          throw new Error(`Simulated failure during IDB restore of ${storeName}`);
+        }
         const records = (incoming as any)[key] || [];
-        await idbPutBatch(storeName as any, records, true);
-        restoredCount += records.length;
-      })
-    );
-  } else {
-    for (const [key, storeName] of Object.entries(storeNamesMap)) {
-      const records = (incoming as any)[key] || [];
-      if (records.length === 0) continue;
-      const existingAll = await idbGetAll(storeName as any);
-      const existingIds = new Set(existingAll.map((r: any) => r.id));
+        await tx.clearStore(storeName);
+        for (const rec of records) {
+          await tx.putRecord(storeName, rec);
+          restoredCount++;
+        }
+      }
+    } else {
+      for (const [key, storeName] of Object.entries(storeNamesMap)) {
+        if (options?.__injectFailureAtStore === storeName) {
+          throw new Error(`Simulated failure during IDB restore of ${storeName}`);
+        }
+        const records = (incoming as any)[key] || [];
+        if (records.length === 0) continue;
+        const existingKeys = await tx.getAllKeys(storeName);
+        const existingIds = new Set(existingKeys);
 
-      const toInsert = records.filter((item: any) => {
-        if (existingIds.has(item.id)) return false;
-        existingIds.add(item.id);
-        return true;
-      });
-
-      if (toInsert.length > 0) {
-        await idbPutBatch(storeName as any, toInsert, false);
-        restoredCount += toInsert.length;
+        for (const item of records) {
+          if (existingIds.has(String(item.id))) continue;
+          existingIds.add(String(item.id));
+          await tx.putRecord(storeName, item);
+          restoredCount++;
+        }
       }
     }
-  }
+  });
 
   return {
     success: true,

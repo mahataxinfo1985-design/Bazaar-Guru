@@ -8,6 +8,7 @@ import * as XLSX from 'xlsx';
 import { createApp } from '../server';
 import { InMemoryParityStore, ParityOperationsService } from '../server/services/parityOperationsService';
 import { InMemoryBackupAdapter, BackupRestoreServerService } from '../server/services/backupRestoreServerService';
+import { decryptInvBakAuto, encryptInvBak } from '../packages/backup-crypto/index';
 import { ConcurrencyService, ConcurrencyStore, computeIndianFY } from '../server/services/concurrencyService';
 import { MobileSyncService, MobileSyncStore } from '../server/services/mobileSyncService';
 import { HsnRepository } from '../server/hsn/hsnRepository';
@@ -259,7 +260,7 @@ async function reqJson(
 }
 
 test('Mobile-Desktop Complete 5-Area Parity Suite', async (t) => {
-  const { app, parityStore } = buildTestHarness();
+  const { app, parityStore, backupAdapter } = buildTestHarness();
   const server = app.listen(0);
 
   t.after(() => server.close());
@@ -796,17 +797,43 @@ test('Mobile-Desktop Complete 5-Area Parity Suite', async (t) => {
     assert.ok(csvText.startsWith('\uFEFF'), 'CSV should begin with UTF-8 BOM for Excel India compatibility');
   });
 
-  await t.test('5. Complete Backup & Restore: .invbak SHA-256, .vyb SQLite ZIP, Tamper Rejection, Safety Snapshot & Security', async () => {
-    // Export .invbak
-    const expInv = await reqJson(server, 'POST', '/api/backup/full/export', 'token-owner', { format: 'invbak' });
-    assert.equal(expInv.status, 200);
-    exportedInvbakBase64 = expInv.body.contentBase64;
+  await t.test('5. Complete Backup & Restore: Encrypted .invbak (device-side), Server Schema/Checksum Guards, .vyb & Atomic Rollback', async () => {
+    // Plain .invbak server export blocked when LEGACY_PLAIN_INVBAK_EXPORT=false (default)
+    const blockedPlain = await reqJson(server, 'POST', '/api/backup/full/export', 'token-owner', { format: 'invbak' });
+    assert.equal(blockedPlain.status, 400);
+    assert.equal(blockedPlain.body.code, 'PLAIN_INVBAK_DISABLED');
+
+    // Mobile/client fetches plaintext JSON backup, encrypts on-device with AES-256-GCM + scrypt, then decrypts on-device before restore
+    const expJson = await reqJson(server, 'POST', '/api/backup/full/export', 'token-owner', { format: 'json' });
+    assert.equal(expJson.status, 200);
+    exportedInvbakBase64 = expJson.body.contentBase64;
     const invJsonText = Buffer.from(exportedInvbakBase64, 'base64').toString('utf8');
     const parsedInv = JSON.parse(invJsonText);
     assert.equal(parsedInv.metadata.version, '3.0');
     assert.ok(parsedInv.metadata.checksum);
     // Security: no secrets leaked into backup export!
     assert.ok(!invJsonText.includes('SUPABASE_SECRET_KEY') && !invJsonText.includes('BREVO_API_KEY'));
+
+    // Encrypt on-device & decrypt on-device with random salt/IV starting with PK bytes (0x50 0x4B) to verify zero ZIP misrouting
+    const { encryptedBytes } = await encryptInvBak(parsedInv, 'mobile-device-passphrase', {
+      getRandomBytes: (len) => {
+        const b = crypto.randomBytes(len);
+        if (len === 16) {
+          b[0] = 0x50;
+          b[1] = 0x4b;
+        }
+        return new Uint8Array(b);
+      },
+    });
+    // Raw binary encrypted .invbak with PK header sent directly is rejected as encrypted .invbak (never misrouted to .vyb)
+    const rawEncPreview = await reqJson(server, 'POST', '/api/backup/full/preview', 'token-owner', {
+      format: 'invbak',
+      contentBase64: Buffer.from(encryptedBytes).toString('base64'),
+    });
+    assert.equal(rawEncPreview.status, 400);
+
+    const decOnDevice = await decryptInvBakAuto(encryptedBytes, { passphrase: 'mobile-device-passphrase' });
+    assert.deepEqual(decOnDevice.payload.metadata.checksum, parsedInv.metadata.checksum);
 
     // Export genuine SQLite .vyb ZIP
     const expVyb = await reqJson(server, 'POST', '/api/backup/full/export', 'token-owner', { format: 'vyb' });
@@ -815,6 +842,27 @@ test('Mobile-Desktop Complete 5-Area Parity Suite', async (t) => {
     const vybBuf = Buffer.from(exportedVybBase64, 'base64');
     assert.equal(vybBuf[0], 0x50);
     assert.equal(vybBuf[1], 0x4b);
+
+    // Server gap checks: future schemaVersion > 5 and missing v3.0 checksum must fail validation
+    const futureSchema = JSON.parse(invJsonText);
+    futureSchema.metadata.schemaVersion = 99;
+    const futurePreview = await reqJson(server, 'POST', '/api/backup/full/preview', 'token-owner', {
+      format: 'json',
+      backupJson: futureSchema,
+    });
+    assert.equal(futurePreview.status, 200);
+    assert.equal(futurePreview.body.schemaCompatible, false);
+    assert.equal(futurePreview.body.valid, false);
+
+    const missingChecksum = JSON.parse(invJsonText);
+    delete missingChecksum.metadata.checksum;
+    const missingCsPreview = await reqJson(server, 'POST', '/api/backup/full/preview', 'token-owner', {
+      format: 'json',
+      backupJson: missingChecksum,
+    });
+    assert.equal(missingCsPreview.status, 200);
+    assert.equal(missingCsPreview.body.checksumMatch, false);
+    assert.equal(missingCsPreview.body.valid, false);
 
     // Preview tampered .invbak -> must flag CHECKSUM mismatch & invalid!
     const tampered = JSON.parse(invJsonText);
@@ -839,10 +887,10 @@ test('Mobile-Desktop Complete 5-Area Parity Suite', async (t) => {
     assert.equal(badRestore.status, 422);
     assert.equal(badRestore.body.code, 'CHECKSUM_MISMATCH');
 
-    // Valid preview shows existing conflict count
+    // Valid preview (decrypted payload / legacy plain .invbak) shows existing conflict count
     const okPreview = await reqJson(server, 'POST', '/api/backup/full/preview', 'token-owner', {
       format: 'invbak',
-      contentBase64: exportedInvbakBase64,
+      backupJson: decOnDevice.payload,
     });
     assert.equal(okPreview.status, 200);
     assert.equal(okPreview.body.checksumMatch, true);
@@ -851,16 +899,30 @@ test('Mobile-Desktop Complete 5-Area Parity Suite', async (t) => {
     // Restore without explicit confirmation blocked (400)
     const noConfirm = await reqJson(server, 'POST', '/api/backup/full/restore', 'token-owner', {
       format: 'invbak',
-      contentBase64: exportedInvbakBase64,
+      backupJson: decOnDevice.payload,
       mode: 'skip_duplicates',
       confirmed: false,
     });
     assert.equal(noConfirm.status, 400);
 
+    // Failure-injection test on server restore: mid-restore crash at 'items' rolls back wiped 'parties' cleanly!
+    const preParties = JSON.parse(JSON.stringify(parityStore.parties.get(TEST_BIZ_ID) || []));
+    backupAdapter.injectFailureAtCollection = 'items';
+    const failRestore = await reqJson(server, 'POST', '/api/backup/full/restore', 'token-owner', {
+      format: 'invbak',
+      backupJson: decOnDevice.payload,
+      mode: 'replace_all',
+      confirmed: true,
+      fileName: 'mid_fail.invbak',
+    });
+    backupAdapter.injectFailureAtCollection = null;
+    assert.equal(failRestore.status, 500);
+    assert.deepEqual(parityStore.parties.get(TEST_BIZ_ID), preParties);
+
     // Confirmed restore succeeds and creates pre-restore safety snapshot
     const okRestore = await reqJson(server, 'POST', '/api/backup/full/restore', 'token-owner', {
       format: 'invbak',
-      contentBase64: exportedInvbakBase64,
+      backupJson: decOnDevice.payload,
       mode: 'replace_all',
       confirmed: true,
       fileName: 'valid_v3.invbak',

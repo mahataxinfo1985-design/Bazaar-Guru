@@ -9,6 +9,7 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
+        '@backup-crypto': path.resolve(__dirname, 'packages/backup-crypto/index.ts'),
       },
     },
     server: {

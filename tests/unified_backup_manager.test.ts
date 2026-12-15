@@ -8,14 +8,21 @@ import { JsonBackupAdapter } from '../src/services/backup/JsonBackupAdapter';
 import { BackupManager } from '../src/services/backup/BackupManager';
 import { clearMemoryStores, idbGetAll, idbPut } from '../src/services/storage/idb';
 import { calculateSha256 } from '../src/services/sync/cryptoUtils';
+import { BackupDamagedError, BackupDecryptError } from '../packages/backup-crypto/index';
 
 describe('Phase 7: Unified Multi-Format Backup Manager Regression Suite', () => {
-  it('1. Detects .invbak, .json, and ZIP magic bytes for .vyb accurately', () => {
+  it('1. Detects .invbak first (even on PK magic bytes), .json, .csv and ZIP magic bytes for .vyb accurately', () => {
     const validator = new BackupValidator();
     assert.strictEqual(validator.detectFormat({ name: 'test.invbak' }), 'invbak');
     assert.strictEqual(validator.detectFormat({ name: 'test.json' }), 'json');
+    assert.strictEqual(validator.detectFormat({ name: 'test.csv' }), 'csv');
     assert.strictEqual(validator.detectFormat({ name: 'test.vyb' }), 'vyb');
-    // Magic byte PK\x03\x04 overrides misleading extension
+    // Encrypted .invbak whose first 2 random salt bytes equal 0x50 0x4B must STILL route to 'invbak'
+    assert.strictEqual(
+      validator.detectFormat({ name: 'encrypted.invbak' }, new Uint8Array([0x50, 0x4b, 0x03, 0x04])),
+      'invbak'
+    );
+    // Non-.invbak ZIP magic bytes still route to .vyb
     assert.strictEqual(
       validator.detectFormat({ name: 'misnamed.json' }, new Uint8Array([0x50, 0x4b, 0x03, 0x04])),
       'vyb'
@@ -127,7 +134,7 @@ describe('Phase 7: Unified Multi-Format Backup Manager Regression Suite', () => 
     assert.strictEqual(hdr[1], 0x4b);
   });
 
-  it('5. Exports and restores .invbak and .json archives end-to-end with duplicate prevention', async () => {
+  it('5. Encrypts .invbak + .sha256 by default, supports keyfile & legacy plain-JSON import, and verifies atomic single-tx rollback', async () => {
     clearMemoryStores();
     await idbPut('profile', {
       id: 'primary_profile',
@@ -144,29 +151,91 @@ describe('Phase 7: Unified Multi-Format Backup Manager Regression Suite', () => 
     });
     await idbPut('parties', { id: 'p_1', name: 'Customer One', phone: '9888888888', billingAddress: 'Mumbai', state: 'Maharashtra', outstandingBalance: 500, type: 'customer' });
     await idbPut('items', { id: 'it_1', name: 'Rubber Sheet', hsnCode: '4016', unit: 'PCS', unitPrice: 100, gstRate: 18, stockQty: 25 });
+    await idbPut('warehouses', { id: 'wh_1', name: 'Main Godown', code: 'MAIN', address: 'Vasai', isDefault: true, isActive: true } as any);
+    await idbPut('accounts', { id: 'acc_1', code: '1010', name: 'Cash In Hand', type: 'asset', subtype: 'cash', openingBalance: 1000, currentBalance: 1000, isSystem: true, isActive: true } as any);
+    await idbPut('product_batches', { id: 'bat_1', productId: 'it_1', batchNumber: 'B-001', expiryDate: '2028-01-01', quantityReceived: 10, remainingQuantity: 10, unitCost: 80, isActive: true } as any);
 
     const mgr = new BackupManager();
-    const invbak = await mgr.invBak.exportBackup('Test Rubber Enterprise');
-    const jsonbak = await mgr.jsonAdapter.exportBackup('Test Rubber Enterprise');
-    assert.ok(invbak.filename.endsWith('.invbak'));
-    assert.ok(jsonbak.filename.endsWith('.json'));
-    assert.strictEqual(invbak.checksum, jsonbak.checksum);
+    const keyfileBytes = new Uint8Array([9, 8, 7, 6, 5, 4, 3, 2, 1]);
+    const encInvbak = await mgr.invBak.exportBackup('Test Rubber Enterprise', {
+      passphrase: 'web-backup-passphrase',
+      keyfileBytes,
+    });
+    assert.ok(encInvbak.filename.endsWith('.invbak'));
+    assert.strictEqual(encInvbak.encrypted, true);
+    assert.ok(encInvbak.sidecarFilename?.endsWith('.invbak.sha256'));
+    assert.ok(encInvbak.content instanceof Uint8Array);
 
-    const preview = await mgr.invBak.preview(invbak.content);
+    // Also export legacy plain JSON via flag/override -> .json and legacy .invbak remain restorable
+    const legacyInv = await mgr.invBak.exportBackup('Test Rubber Enterprise', { forceLegacyPlain: true });
+    const jsonbak = await mgr.jsonAdapter.exportBackup('Test Rubber Enterprise');
+    assert.ok(jsonbak.filename.endsWith('.json'));
+    assert.strictEqual(legacyInv.checksum, jsonbak.checksum);
+
+    // Sidecar damage detected BEFORE asking for passphrase
+    const damagedBytes = new Uint8Array(encInvbak.content as Uint8Array);
+    damagedBytes[2] ^= 0xff;
+    await assert.rejects(
+      () => mgr.invBak.previewBytes(damagedBytes, { sidecarText: encInvbak.sidecarContent }),
+      (err: any) => err instanceof BackupDamagedError && err.message === 'File is damaged or incomplete'
+    );
+
+    // Wrong passphrase rejected
+    await assert.rejects(
+      () => mgr.invBak.previewBytes(encInvbak.content as Uint8Array, {
+        sidecarText: encInvbak.sidecarContent,
+        passphrase: 'wrong-password',
+        keyfileBytes,
+      }),
+      (err: any) => err instanceof BackupDecryptError
+    );
+
+    // Valid decrypt & preview
+    const preview = await mgr.invBak.previewBytes(encInvbak.content as Uint8Array, {
+      sidecarText: encInvbak.sidecarContent,
+      passphrase: 'web-backup-passphrase',
+      keyfileBytes,
+    });
     assert.strictEqual(preview.valid, true);
     assert.strictEqual(preview.checksumMatch, true);
     assert.strictEqual(preview.summary.businessName, 'Test Rubber Enterprise');
 
-    // Wipe stores & restore cleanly
+    // Legacy plain .invbak import still works regardless of encryption default flag
+    const legacyPreview = await mgr.invBak.previewBytes(
+      new TextEncoder().encode(legacyInv.content as string)
+    );
+    assert.strictEqual(legacyPreview.valid, true);
+    assert.strictEqual(legacyPreview.isLegacyPlainJson, true);
+
+    // Atomic Failure-Injection Test 1: Pre-restore snapshot failure MUST abort without changing existing stores
+    const abortedSnap = await mgr.restorer.executeRestore(preview, 'empty_business', {
+      __injectSnapshotFailure: true,
+    });
+    assert.strictEqual(abortedSnap.success, false);
+    assert.ok(abortedSnap.message.includes('aborted'));
+    assert.strictEqual((await idbGetAll('parties')).length, 1);
+
+    // Atomic Failure-Injection Test 2: Simulate failure mid-restore at 'invoices' store -> existing stores stay untouched!
+    await idbPut('parties', { id: 'p_pre_existing', name: 'Pre-Existing Before Failed Restore', phone: '9000000000', billingAddress: 'Pune', state: 'Maharashtra', outstandingBalance: 750, type: 'customer' });
+    const midFail = await mgr.restorer.executeRestore(preview, 'empty_business', {
+      __injectIdbFailureAtStore: 'invoices',
+    });
+    assert.strictEqual(midFail.success, false);
+    const partiesAfterMidFail = await idbGetAll('parties');
+    assert.ok(partiesAfterMidFail.some((p: any) => p.id === 'p_pre_existing'), 'Failed mid-restore must roll back pre-existing data cleanly');
+    assert.strictEqual((await idbGetAll('warehouses')).length, 1);
+    assert.strictEqual((await idbGetAll('accounts')).length, 1);
+    assert.strictEqual((await idbGetAll('product_batches')).length, 1);
+
+    // Clean full wipe + encrypted restore restores all records including warehouses, accounts, batches
     clearMemoryStores();
     const report = await mgr.restore(preview, 'empty_business');
     assert.strictEqual(report.success, true);
-    assert.ok(report.recordsRestored >= 3);
-    const restoredParties = await idbGetAll('parties');
-    const restoredItems = await idbGetAll('items');
-    assert.strictEqual(restoredParties.length, 1);
-    assert.strictEqual(restoredParties[0].name, 'Customer One');
-    assert.strictEqual(restoredItems.length, 1);
-    assert.strictEqual(restoredItems[0].hsnCode, '4016');
+    assert.ok(report.recordsRestored >= 6);
+    assert.strictEqual((await idbGetAll('parties'))[0].name, 'Customer One');
+    assert.strictEqual((await idbGetAll('items'))[0].hsnCode, '4016');
+    assert.strictEqual((await idbGetAll('warehouses')).length, 1);
+    assert.strictEqual((await idbGetAll('accounts')).length, 1);
+    assert.strictEqual((await idbGetAll('product_batches')).length, 1);
   });
 });

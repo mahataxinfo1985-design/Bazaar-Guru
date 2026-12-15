@@ -54,6 +54,8 @@ import {
   restoreBusinessBackup
 } from '../../services/storage/backupRestore';
 import { backupManager } from '../../services/backup/BackupManager';
+import { isLegacyPlainInvBakExportEnabled } from '../../services/backup/InvBakAdapter';
+import { generateRandomKeyfileBytes } from '../../../packages/backup-crypto/index';
 import {
   BackupFormat,
   UnifiedRestoreMode,
@@ -180,11 +182,27 @@ export default function SettingsView({
   const [newPassword, setNewPassword] = useState('');
   const [passwordChangeStatus, setPasswordChangeStatus] = useState<string | null>(null);
 
-  // Backup & Restore states (Export: .invbak / .json / .csv | Restore: .json / .vyb / .invbak / .csv)
+  // Backup & Restore states (Export: .invbak (encrypted + sidecar .sha256 by default) / .json / .csv | Restore: .json / .vyb / .invbak / .csv)
+  const legacyPlainInvbak = isLegacyPlainInvBakExportEnabled();
   const [exportFormat, setExportFormat] = useState<'invbak' | 'json' | 'csv'>('invbak');
+  const [exportPassphrase, setExportPassphrase] = useState('');
+  const [exportConfirmPassphrase, setExportConfirmPassphrase] = useState('');
+  const [exportKeyfileBytes, setExportKeyfileBytes] = useState<Uint8Array | null>(null);
+  const [exportKeyfileName, setExportKeyfileName] = useState<string>('');
+  const [exportProgressPct, setExportProgressPct] = useState<number>(0);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
+
   const [restoreMessage, setRestoreMessage] = useState<string | null>(null);
+  const [restoreErrorNotice, setRestoreErrorNotice] = useState<string | null>(null);
+  const [restorePendingFile, setRestorePendingFile] = useState<File | null>(null);
+  const [restoreSidecarFile, setRestoreSidecarFile] = useState<File | null>(null);
+  const [restorePassphrase, setRestorePassphrase] = useState('');
+  const [restoreKeyfileUsed, setRestoreKeyfileUsed] = useState(false);
+  const [restoreKeyfileBytes, setRestoreKeyfileBytes] = useState<Uint8Array | null>(null);
+  const [restoreKeyfileName, setRestoreKeyfileName] = useState('');
+  const [restoreDecryptProgressPct, setRestoreDecryptProgressPct] = useState<number>(0);
+  const [isDecryptingRestore, setIsDecryptingRestore] = useState(false);
   const [restorePreviewData, setRestorePreviewData] = useState<UnifiedRestorePreview | null>(null);
   const [restoreMode, setRestoreMode] = useState<UnifiedRestoreMode>('empty_business');
   const [restoreReport, setRestoreReport] = useState<UnifiedRestoreReport | null>(null);
@@ -415,35 +433,150 @@ export default function SettingsView({
     }));
   };
 
-  // Unified Export Handler (.invbak | .json)
+  const handleGenerateKeyfile = () => {
+    const keyBytes = generateRandomKeyfileBytes();
+    const copyBuf = new Uint8Array(keyBytes.length);
+    copyBuf.set(keyBytes);
+    const blob = new Blob([copyBuf], { type: 'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'backup.key';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setExportKeyfileBytes(keyBytes);
+    setExportKeyfileName('backup.key (newly generated)');
+  };
+
+  // Unified Export Handler (.invbak [encrypted + .sha256] | .json | .csv)
   const handleExportSelectedFormat = async () => {
     try {
+      if (exportFormat === 'invbak' && !legacyPlainInvbak) {
+        if (!exportPassphrase) {
+          alert('Enter a passphrase to encrypt your .invbak backup.');
+          return;
+        }
+        if (exportPassphrase !== exportConfirmPassphrase) {
+          alert('Passphrase and confirm passphrase do not match.');
+          return;
+        }
+      }
       setIsExporting(true);
+      setExportProgressPct(0);
       setExportNotice(null);
       const res = await backupManager.exportBackup(
         exportFormat,
-        settings.identity.tradeName || settings.identity.legalName || businessProfile.name
+        settings.identity.tradeName || settings.identity.legalName || businessProfile.name,
+        exportFormat === 'invbak' && !legacyPlainInvbak
+          ? {
+              passphrase: exportPassphrase,
+              keyfileBytes: exportKeyfileBytes,
+              onProgress: (p) => setExportProgressPct(Math.round(p * 100)),
+            }
+          : undefined
       );
-      setExportNotice(`Successfully generated & downloaded ${res.filename}.`);
+      setExportPassphrase('');
+      setExportConfirmPassphrase('');
+      setExportKeyfileBytes(null);
+      setExportKeyfileName('');
+      setExportNotice(
+        res.sidecarFilename
+          ? `Successfully secured & downloaded ${res.filename} and integrity sidecar ${res.sidecarFilename}.`
+          : `Successfully generated & downloaded ${res.filename}.`
+      );
     } catch (err: any) {
       alert(`Backup export failed: ${err?.message || 'Unknown error'}`);
     } finally {
       setIsExporting(false);
+      setExportProgressPct(0);
     }
   };
 
-  // Restore file selection with unified format auto-detection (.invbak, .json, .vyb)
+  // Restore file selection with auto-detection (.json, .vyb, .invbak, .csv + optional .sha256 sidecar)
   const handleRestoreFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files || []) as File[];
+    if (files.length === 0) return;
+
+    const sidecarCandidate = files.find((f) => f.name.toLowerCase().endsWith('.sha256')) || null;
+    const primaryFile = files.find((f) => !f.name.toLowerCase().endsWith('.sha256')) || files[0];
+
+    setRestoreMessage(null);
+    setRestoreErrorNotice(null);
+    setRestoreReport(null);
+    setRestorePreviewData(null);
+    setRestorePassphrase('');
+    setRestoreKeyfileUsed(false);
+    setRestoreKeyfileBytes(null);
+    setRestoreKeyfileName('');
+
+    if (primaryFile.name.toLowerCase().endsWith('.sha256')) {
+      setRestoreSidecarFile(primaryFile);
+      return;
+    }
+
+    setRestorePendingFile(primaryFile);
+    if (sidecarCandidate) {
+      setRestoreSidecarFile(sidecarCandidate);
+    }
+    const activeSidecar = sidecarCandidate || restoreSidecarFile;
 
     try {
-      setRestoreMessage(null);
-      setRestoreReport(null);
-      const previewRes = await backupManager.previewBackupFile(file);
+      const previewRes = await backupManager.previewBackupFile(primaryFile, {
+        sidecarFile: activeSidecar,
+      });
       setRestorePreviewData(previewRes);
     } catch (err: any) {
-      alert(`Failed to inspect backup file: ${err?.message || 'Invalid archive'}`);
+      setRestoreErrorNotice(err?.message || 'Failed to inspect backup file.');
+    }
+  };
+
+  const handleAttachSidecarAndRecheck = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const sidecar = e.target.files?.[0] || null;
+    setRestoreSidecarFile(sidecar);
+    setRestoreErrorNotice(null);
+    if (!restorePendingFile || !sidecar) return;
+    try {
+      const previewRes = await backupManager.previewBackupFile(restorePendingFile, {
+        sidecarFile: sidecar,
+      });
+      setRestorePreviewData(previewRes);
+    } catch (err: any) {
+      setRestorePreviewData(null);
+      setRestoreErrorNotice(err?.message || 'File is damaged or incomplete');
+    }
+  };
+
+  const handleDecryptAndPreview = async () => {
+    if (!restorePendingFile) return;
+    if (!restorePassphrase) {
+      setRestoreErrorNotice('Enter your backup passphrase to decrypt.');
+      return;
+    }
+    if (restoreKeyfileUsed && !restoreKeyfileBytes) {
+      setRestoreErrorNotice('Select the keyfile used when this backup was created.');
+      return;
+    }
+    setIsDecryptingRestore(true);
+    setRestoreDecryptProgressPct(0);
+    setRestoreErrorNotice(null);
+    try {
+      const previewRes = await backupManager.previewBackupFile(restorePendingFile, {
+        sidecarFile: restoreSidecarFile,
+        passphrase: restorePassphrase,
+        keyfileBytes: restoreKeyfileUsed ? restoreKeyfileBytes : null,
+        onProgress: (p) => setRestoreDecryptProgressPct(Math.round(p * 100)),
+      });
+      setRestorePassphrase('');
+      setRestoreKeyfileBytes(null);
+      setRestoreKeyfileName('');
+      setRestorePreviewData(previewRes);
+    } catch (err: any) {
+      setRestoreErrorNotice(err?.message || 'Could not decrypt. Wrong passphrase, wrong keyfile, or damaged file.');
+    } finally {
+      setIsDecryptingRestore(false);
+      setRestoreDecryptProgressPct(0);
     }
   };
 
@@ -2648,13 +2781,98 @@ export default function SettingsView({
                 Generate a complete snapshot of your business profile, parties, products, invoices, bills, inventory movements, banking, and accounting ledgers.
               </p>
 
+              {exportFormat === 'invbak' && !legacyPlainInvbak && (
+                <div className="mt-3 p-3.5 rounded-xl border border-[#E8DFCF] bg-[#FFFBF3] space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">
+                        Encryption Passphrase *
+                      </label>
+                      <input
+                        type="password"
+                        value={exportPassphrase}
+                        onChange={(e) => setExportPassphrase(e.target.value)}
+                        placeholder="Enter strong backup passphrase"
+                        className="w-full h-9 rounded-lg border border-[#E8DFCF] bg-white px-3 text-xs text-[#12263A]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">
+                        Confirm Passphrase *
+                      </label>
+                      <input
+                        type="password"
+                        value={exportConfirmPassphrase}
+                        onChange={(e) => setExportConfirmPassphrase(e.target.value)}
+                        placeholder="Re-enter passphrase"
+                        className="w-full h-9 rounded-lg border border-[#E8DFCF] bg-white px-3 text-xs text-[#12263A]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#E8DFCF]/70">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="text-[11px] font-semibold text-[#3E5368]">
+                        Optional Keyfile:
+                      </label>
+                      <input
+                        type="file"
+                        onChange={async (ev) => {
+                          const kf = ev.target.files?.[0];
+                          if (!kf) return;
+                          setExportKeyfileBytes(new Uint8Array(await kf.arrayBuffer()));
+                          setExportKeyfileName(kf.name);
+                        }}
+                        className="text-[11px] text-[#3E5368] file:mr-2 file:py-1 file:px-2.5 file:rounded-md file:border file:border-[#E8DFCF] file:bg-white file:text-[11px] file:font-semibold file:text-[#12263A] cursor-pointer"
+                      />
+                      {exportKeyfileName && (
+                        <span className="text-[11px] font-semibold text-[#1E8E5A]">
+                          Using: {exportKeyfileName}
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleGenerateKeyfile}
+                      className="px-2.5 py-1.5 rounded-lg border border-[#3BA0E6]/40 bg-[#EAF5FD] text-[11px] font-semibold text-[#14689F] hover:bg-[#D4EBFA] cursor-pointer"
+                    >
+                      Generate keyfile (backup.key)
+                    </button>
+                  </div>
+
+                  {exportKeyfileBytes && (
+                    <p className="text-[11px] font-semibold text-[#B7791F] bg-[#FFF3DC] px-2.5 py-1.5 rounded-lg border border-[#B7791F]/30">
+                      Lose this and the backup cannot be opened. Store backup.key separately from your .invbak file.
+                    </p>
+                  )}
+
+                  {isExporting && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-[#14689F]">
+                        <span>Securing backup (AES-256-GCM + scrypt)...</span>
+                        <span>{exportProgressPct}%</span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-[#E8DFCF] overflow-hidden">
+                        <div
+                          className="h-full bg-[#E0771A] transition-all duration-150"
+                          style={{ width: `${exportProgressPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="mt-3 flex flex-wrap items-center gap-3">
                 <select
                   value={exportFormat}
                   onChange={(e) => setExportFormat(e.target.value as 'invbak' | 'json' | 'csv')}
                   className="h-9 rounded-lg border border-[#E8DFCF] bg-[#FFFBF3] px-3 text-xs font-semibold text-[#12263A]"
                 >
-                  <option value="invbak">Bazaar-Guru Backup Archive (.invbak)</option>
+                  <option value="invbak">
+                    Bazaar-Guru Encrypted Backup (.invbak{legacyPlainInvbak ? ' Legacy Plain' : ' AES-256-GCM'})
+                  </option>
                   <option value="json">Structured JSON Backup (.json)</option>
                   <option value="csv">Spreadsheet CSV Backup (.csv)</option>
                 </select>
@@ -2666,7 +2884,13 @@ export default function SettingsView({
                   className="flex items-center gap-2 px-4 py-2 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] text-xs font-semibold text-white transition cursor-pointer shadow-2xs disabled:opacity-50"
                 >
                   <Download size={14} />
-                  <span>{isExporting ? 'Generating Archive...' : `Download Backup (.${exportFormat})`}</span>
+                  <span>
+                    {isExporting
+                      ? exportFormat === 'invbak' && !legacyPlainInvbak
+                        ? `Securing backup... ${exportProgressPct}%`
+                        : 'Generating Archive...'
+                      : `Download Backup (.${exportFormat})`}
+                  </span>
                 </button>
               </div>
 
@@ -2686,17 +2910,109 @@ export default function SettingsView({
                 Upload a Bazaar-Guru (<code>.invbak</code> / <code>.json</code> / <code>.csv</code>) or Vyapar (<code>.vyb</code>) backup file. Format, schema version, record counts, conflicts, and historical HSN codes are inspected before restoration.
               </p>
 
-              <div className="mt-3">
+              <div className="mt-3 space-y-2.5">
                 <input
                   type="file"
-                  accept=".json,.vyb,.invbak,.csv"
+                  multiple
+                  accept=".json,.vyb,.invbak,.csv,.sha256"
                   onChange={handleRestoreFileSelected}
                   className="w-full sm:w-auto text-xs text-[#3E5368] file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#EAF5FD] file:text-[#1F86CC] hover:file:bg-[#D4EBFA] cursor-pointer"
                 />
+
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#3E5368]">
+                  <span className="font-semibold">Optional integrity sidecar (.invbak.sha256):</span>
+                  <input
+                    type="file"
+                    accept=".sha256"
+                    onChange={handleAttachSidecarAndRecheck}
+                    className="text-[11px] text-[#3E5368] file:mr-2 file:py-1 file:px-2.5 file:rounded-md file:border file:border-[#E8DFCF] file:bg-[#FFFBF3] file:text-[11px] file:font-semibold cursor-pointer"
+                  />
+                  {restoreSidecarFile && (
+                    <span className="font-semibold text-[#1E8E5A]">Attached: {restoreSidecarFile.name}</span>
+                  )}
+                </div>
+
+                {restoreErrorNotice && (
+                  <div className="p-2.5 rounded-lg bg-[#FDECEC] border border-[#C23B3B]/30 text-xs font-semibold text-[#C23B3B]">
+                    {restoreErrorNotice}
+                  </div>
+                )}
+
+                {restorePreviewData?.requiresPassphrase && restorePendingFile && (
+                  <div className="p-4 rounded-xl border border-[#3BA0E6]/30 bg-[#FFFBF3] space-y-3">
+                    <div className="text-xs font-bold text-[#12263A]">
+                      Decrypt Encrypted Backup: <span className="text-[#1F86CC]">{restorePendingFile.name}</span>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">
+                        Backup Passphrase *
+                      </label>
+                      <input
+                        type="password"
+                        value={restorePassphrase}
+                        onChange={(e) => setRestorePassphrase(e.target.value)}
+                        placeholder="Enter passphrase used when creating this backup"
+                        className="w-full sm:w-80 h-9 rounded-lg border border-[#E8DFCF] bg-white px-3 text-xs text-[#12263A]"
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#12263A] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={restoreKeyfileUsed}
+                          onChange={(e) => {
+                            setRestoreKeyfileUsed(e.target.checked);
+                            if (!e.target.checked) {
+                              setRestoreKeyfileBytes(null);
+                              setRestoreKeyfileName('');
+                            }
+                          }}
+                          className="rounded border-[#E8DFCF]"
+                        />
+                        <span>Was a keyfile used?</span>
+                      </label>
+
+                      {restoreKeyfileUsed && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="file"
+                            onChange={async (ev) => {
+                              const kf = ev.target.files?.[0];
+                              if (!kf) return;
+                              setRestoreKeyfileBytes(new Uint8Array(await kf.arrayBuffer()));
+                              setRestoreKeyfileName(kf.name);
+                            }}
+                            className="text-[11px] text-[#3E5368] file:mr-2 file:py-1 file:px-2.5 file:rounded-md file:border file:border-[#E8DFCF] file:bg-white file:text-[11px] file:font-semibold cursor-pointer"
+                          />
+                          {restoreKeyfileName && (
+                            <span className="text-[11px] font-semibold text-[#1E8E5A]">
+                              Selected: {restoreKeyfileName}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        disabled={isDecryptingRestore}
+                        onClick={handleDecryptAndPreview}
+                        className="px-4 py-2 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                      >
+                        {isDecryptingRestore
+                          ? `Decrypting... ${restoreDecryptProgressPct}%`
+                          : 'Decrypt & Verify Backup'}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Restore Manifest Preview Card */}
-              {restorePreviewData && (
+              {restorePreviewData && !restorePreviewData.requiresPassphrase && (
                 <div className="mt-4 p-4 rounded-xl border border-[#3BA0E6]/30 bg-[#EAF5FD]/40 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-bold text-[#12263A] text-xs flex items-center gap-1.5">
