@@ -14,7 +14,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { BG_COLORS } from '../../theme/tokens';
-import { BgCard, BgInput, OutlineButton, PrimaryButton } from '../../components/ui';
+import { BgCard, BgInput, PrimaryButton } from '../../components/ui';
+import { GoogleAuthButton } from '../../components/GoogleLogo';
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -104,7 +105,7 @@ export default function LoginScreen() {
             </TouchableOpacity>
 
             <PrimaryButton title="Sign In" loading={busy} onPress={handleLogin} />
-            <OutlineButton title="Continue with Google" disabled={busy} onPress={handleGoogle} />
+            <GoogleAuthButton label="Continue with Google" disabled={busy} onPress={handleGoogle} />
           </BgCard>
 
           <View style={styles.footerRow}>

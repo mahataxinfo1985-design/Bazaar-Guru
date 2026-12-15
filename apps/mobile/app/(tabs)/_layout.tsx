@@ -59,14 +59,7 @@ export default function TabsLayout() {
         ),
         tabBarActiveTintColor: BG_COLORS.blue,
         tabBarInactiveTintColor: BG_COLORS.muted,
-        tabBarStyle: {
-          backgroundColor: BG_COLORS.white,
-          borderTopColor: BG_COLORS.border,
-          height: 62,
-          paddingBottom: 8,
-          paddingTop: 6,
-        },
-        tabBarLabelStyle: { fontSize: 11, fontWeight: '700' },
+        tabBarStyle: { display: 'none' },
       }}
     >
       <Tabs.Screen

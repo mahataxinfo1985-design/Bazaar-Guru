@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Alert,
+  Image,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -14,6 +15,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { BG_COLORS } from '../../theme/tokens';
 import { BgCard, BgInput, PrimaryButton } from '../../components/ui';
+import { GoogleAuthButton } from '../../components/GoogleLogo';
 
 function getPasswordStrength(pw: string): { score: number; label: string; color: string } {
   let score = 0;
@@ -30,7 +32,7 @@ function getPasswordStrength(pw: string): { score: number; label: string; color:
 export default function RegisterScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ inviteToken?: string }>();
-  const { signUpWithEmail } = useAuthBusiness();
+  const { signUpWithEmail, signInWithGoogle } = useAuthBusiness();
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -71,6 +73,17 @@ export default function RegisterScreen() {
     }
   };
 
+  const handleGoogleSignUp = async () => {
+    setBusy(true);
+    try {
+      await signInWithGoogle();
+    } catch (err: any) {
+      Alert.alert('Google Sign-Up Error', err?.message || 'Unable to continue with Google.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <SafeAreaView style={styles.safe}>
       <KeyboardAvoidingView
@@ -84,6 +97,13 @@ export default function RegisterScreen() {
           >
             <Text style={styles.link}>← Back to Bazaar-Guru Home</Text>
           </TouchableOpacity>
+
+          <View style={{ alignItems: 'center', gap: 4 }}>
+            <Image
+              source={require('../../assets/logo.png')}
+              style={{ width: 170, height: 56, resizeMode: 'contain' }}
+            />
+          </View>
 
           <BgCard style={{ gap: 12 }}>
             <Text style={styles.title}>Create Bazaar-Guru Account</Text>
@@ -135,6 +155,7 @@ export default function RegisterScreen() {
             />
 
             <PrimaryButton title="Create Account" loading={busy} onPress={handleRegister} />
+            <GoogleAuthButton label="Sign Up with Google" disabled={busy} onPress={handleGoogleSignUp} />
           </BgCard>
 
           <TouchableOpacity onPress={() => router.replace('/(auth)/login')} style={{ alignItems: 'center' }}>

@@ -2,9 +2,11 @@ import React, { useEffect } from 'react';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import * as Linking from 'expo-linking';
 import * as Notifications from 'expo-notifications';
+import * as WebBrowser from 'expo-web-browser';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { supabase } from '../lib/supabase';
 import {
   AuthBusinessProvider,
   mobileQueryClient,
@@ -14,14 +16,16 @@ import { LeftNavigationDrawer } from '../components/LeftNavigationDrawer';
 import { BiometricLockOverlay } from '../components/ui';
 import { BG_COLORS } from '../theme/tokens';
 
+WebBrowser.maybeCompleteAuthSession();
+
 function RootNavigationGate() {
   const { session, authLoading, isLocked, unlockWithBiometrics, signOut } = useAuthBusiness();
   const segments = useSegments();
   const router = useRouter();
 
-  // Deep links (`bazaarguru://invite?token=...` or `https://.../invite?invite=...`)
+  // Deep links (`bazaarguru://invite?token=...`, `bazaarguru://auth/callback`, `exp://.../--/auth/callback`)
   useEffect(() => {
-    const handleUrl = (url: string | null) => {
+    const handleUrl = async (url: string | null) => {
       if (!url) return;
       try {
         const parsed = new URL(url);
@@ -29,14 +33,31 @@ function RootNavigationGate() {
           parsed.searchParams.get('invite') || parsed.searchParams.get('token');
         if (token) {
           router.push({ pathname: '/invite', params: { token } });
+          return;
+        }
+        if (url.includes('auth/callback') || parsed.searchParams.get('code') || parsed.hash.includes('access_token')) {
+          const code = parsed.searchParams.get('code');
+          if (code) {
+            await supabase.auth.exchangeCodeForSession(code).catch(() => {});
+            return;
+          }
+          const hash = parsed.hash ? parsed.hash.replace(/^#/, '') : '';
+          if (hash) {
+            const hp = new URLSearchParams(hash);
+            const access_token = hp.get('access_token');
+            const refresh_token = hp.get('refresh_token');
+            if (access_token && refresh_token) {
+              await supabase.auth.setSession({ access_token, refresh_token }).catch(() => {});
+            }
+          }
         }
       } catch {
         // ignore invalid deep links safely
       }
     };
 
-    Linking.getInitialURL().then(handleUrl);
-    const sub = Linking.addEventListener('url', (ev) => handleUrl(ev.url));
+    Linking.getInitialURL().then((u) => { void handleUrl(u); });
+    const sub = Linking.addEventListener('url', (ev) => { void handleUrl(ev.url); });
     return () => sub.remove();
   }, [router]);
 

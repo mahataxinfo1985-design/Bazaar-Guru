@@ -31,15 +31,10 @@ Both apps share the **exact same Express backend (`server/`) and Supabase Postgr
 
 1. **Public Entry (Signed Out):**
    - **Landing Screen (`/(auth)/landing`)** — Hero, features, 3-step guide, FAQ, **Sign In** button, **Get Started** button
-   - **Sign In (`/(auth)/login`)**, **Register (`/(auth)/register`)** with password strength meter, **Forgot Password (`/(auth)/forgot-password`)**, **Accept Invite (`/invite`)**
-2. **Bottom Tab Bar (5 Quick Tabs):**
-   - **Dashboard** (`LayoutDashboard`) — Active Business Switcher, Quick Actions, 6 Live KPIs, Recent Bills & Payments
-   - **Sales** (`BadgeIndianRupee`) — All Sales Invoices, Quotations, Delivery Challans, Purchases, Credit/Debit Notes + Unconfirmed Local Drafts
-   - **Parties** (`Users`) — Customers & Suppliers toggle, Search, Balances, Quick Add Party, Tap into Hierarchy/Branches/Ledger
-   - **Inventory** (`Boxes`) — Product Catalog, Low Stock Alerts, Stock Movement Ledger, Barcode Camera Scan, Add Product (HSN/SAC Search), Adjust Stock
-   - **Menu** (`Landmark`) — Opens the **Left Slide-Out Navigation Drawer**
-3. **Top-Left Hamburger Menu (`Menu`) -> Left Slide-Out Navigation Drawer (`LeftNavigationDrawer.tsx`):**
-   Available on every tab screen and slides in from the left with the Bazaar-Guru logo, Business Switcher banner, quick `+ New Sales Invoice` CTA, RBAC-gated modules, and Sign Out:
+   - **Sign In (`/(auth)/login`)** & **Register (`/(auth)/register`)** — Both feature Email/Password + **Google OAuth** (with Google "G" emblem) + Password strength progress bar, plus **Forgot Password (`/(auth)/forgot-password`)**, **Accept Invite (`/invite`)**
+2. **Unified Top-Left Menu -> Left Slide-Out Navigation Drawer (`LeftNavigationDrawer.tsx`):**
+   (Bottom navigation bar removed — single left navigation panel matching desktop!)
+   Available on every main screen via the top-left Menu button; slides in from the left with the Bazaar-Guru logo, Business Switcher banner, quick `+ New Sales Invoice` CTA, RBAC-gated modules, and Sign Out:
    - **Dashboard** → `/(tabs)/dashboard`
    - **Sales & Invoices** (`BadgeIndianRupee`) → `/(tabs)/invoices?filter=SALES`
    - **Purchase Invoices & Orders** (`ShoppingCart`) → `/(tabs)/invoices?filter=PURCHASE`
@@ -62,7 +57,7 @@ Both apps share the **exact same Express backend (`server/`) and Supabase Postgr
 |---|---|---|---|
 | **Public Landing Page & FAQ** | Yes (`LandingPage.tsx`) | Yes (`app/(auth)/landing.tsx`) | Desktop includes interactive WebGL Ribbons banner; Mobile uses native cards & accordion |
 | **Email/Password Auth & Register** | Yes (`AuthScreen.tsx`) | Yes (`login.tsx`, `register.tsx`, `forgot-password.tsx`) | Shared Supabase Auth; mobile stores tokens encrypted via `expo-secure-store` |
-| **Google OAuth Sign-In** | Yes | Yes | Requires `bazaarguru://auth/callback` in Supabase Auth Redirect URLs for native mobile |
+| **Google OAuth Sign-In & Sign-Up** | Yes | Yes (`login.tsx` & `register.tsx` with Google "G" logo) | Requires `exp://**`, `bazaarguru://auth/callback`, `bazaarguru://**` in Supabase Auth Redirect URLs for native mobile |
 | **Biometric App Lock (Face ID / Fingerprint)** | No | **Mobile Only** (`biometrics.ts`) | Protects reopened mobile app sessions natively |
 | **Business Switcher & Multi-Business RBAC** | Yes | Yes | Both query `/api/businesses` and enforce server RBAC on every call |
 | **Dashboard KPIs & Quick Actions** | Yes | Yes | Server-computed Today Sales, Total Sales, Receivables, Payables, Cash & Bank, Low Stock |
@@ -70,7 +65,7 @@ Both apps share the **exact same Express backend (`server/`) and Supabase Postgr
 | **Idempotency & Concurrency Protection** | Yes | Yes | `Idempotency-Key` prevents double submission / stock deduction on flaky mobile networks |
 | **PDF Generation & 6 Print Themes** | Yes (`pdfGenerator.ts` + Print Preview) | Yes (`invoicePdf.ts` via `expo-print`) | Both render 6 themes, hide empty bank sections cleanly, and embed invoice-specific **UPI QR codes** |
 | **Native Share Sheet (WhatsApp / Mail / PDF)** | Browser download/print | **Native on Mobile** (`expo-sharing`) | Direct one-tap PDF / JSON backup sharing to WhatsApp, Gmail, or Files |
-| **Barcode Camera Scanner** | No (keyboard/search) | **Mobile Only** (`BarcodeScannerModal.tsx`) | Native rear camera barcode/QR lookup (`GET /api/mobile/items/barcode/:code`) without deducting stock |
+| **Barcode Camera Scanner** | No (keyboard/search) | **Mobile Only** (`BarcodeScannerModal.tsx`) | Scan directly into new Product form (`Barcode / SKU`), look up stock in Inventory, or auto-add line items while creating invoices without deducting stock |
 | **HSN / SAC Master Validation (22,616 codes)** | Yes | Yes | Both enforce exact authoritative server HSN/SAC validation via `/api/hsn` and `/api/sac` |
 | **Multi-Godown Transfers & Batch/Expiry Tracking** | **Desktop Only** (`StockTransferModal`, `Batches` tab) | View stock qty & Stock Movement Ledger | Full batch/expiry & multi-warehouse transfer modals are currently Desktop Web only |
 | **Customers & Suppliers + Hierarchy** | Yes (`PartiesView` + Parent/Child/Groups/Branches/Multi-GST/Contacts) | Yes (`parties.tsx` + `party-detail.tsx`) | Mobile supports Customer/Supplier CRUD, Parent/Child hierarchy view, Branches & Party Ledger |

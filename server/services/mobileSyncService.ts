@@ -292,7 +292,7 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
 
   public async upsertParty(businessId: string, party: Party): Promise<Party> {
     const admin = getSupabaseAdmin();
-    const { error } = await admin.from('parties').upsert({
+    const row = {
       id: party.id,
       business_id: businessId,
       name: party.name,
@@ -306,10 +306,15 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
       opening_balance: Number(party.openingBalance || 0),
       opening_balance_type: party.openingBalanceType || 'debit',
       outstanding_balance: Number(party.outstandingBalance ?? party.openingBalance ?? 0),
-      updated_at: new Date().toISOString(),
-    });
+    };
+    const { data, error } = await admin.from('parties').upsert(row).select('*').maybeSingle();
     if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
-    return party;
+    if (!data) return party;
+    return {
+      ...party,
+      id: String(data.id),
+      version: Number(data.version || party.version || 1),
+    };
   }
 
   public async listItems(businessId: string): Promise<Item[]> {
@@ -364,7 +369,7 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
 
   public async upsertItem(businessId: string, item: Item): Promise<Item> {
     const admin = getSupabaseAdmin();
-    const { error } = await admin.from('items').upsert({
+    const baseRow = {
       id: item.id,
       business_id: businessId,
       name: item.name,
@@ -379,12 +384,21 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
       mrp: Number(item.mrp || 0),
       gst_rate: Number(item.gstRate || 0),
       stock_qty: item.itemType === 'service' ? 0 : Number(item.stockQty || 0),
+    };
+    const extendedRow = {
+      ...baseRow,
       sku: item.sku || null,
       barcode: item.barcode || null,
       category: item.category || null,
       reorder_level: Number(item.reorderLevel ?? 5),
       is_active: item.isActive !== false,
-    });
+    };
+    let { error } = await admin.from('items').upsert(extendedRow);
+    // If optional barcode/reorder_level migration columns are not deployed yet, fall back to core item columns cleanly
+    if (error && (error.code === '42703' || String(error.message || '').includes('column'))) {
+      const retry = await admin.from('items').upsert(baseRow);
+      error = retry.error;
+    }
     if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
     return item;
   }

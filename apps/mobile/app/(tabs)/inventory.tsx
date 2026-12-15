@@ -38,6 +38,7 @@ export default function InventoryTab() {
   const [invTab, setInvTab] = useState<'all' | 'low' | 'movements'>('all');
   const [query, setQuery] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerMode, setScannerMode] = useState<'lookup' | 'form'>('lookup');
   const [addOpen, setAddOpen] = useState(false);
   const [adjustItem, setAdjustItem] = useState<Item | null>(null);
   const [adjustQty, setAdjustQty] = useState('1');
@@ -116,6 +117,11 @@ export default function InventoryTab() {
 
   const handleBarcodeScan = async (code: string) => {
     setScannerOpen(false);
+    if (scannerMode === 'form') {
+      setBarcode(code);
+      setScannerMode('lookup');
+      return;
+    }
     setQuery(code);
     try {
       const res = await mobileApi.lookupItemByBarcode(code);
@@ -361,7 +367,19 @@ export default function InventoryTab() {
             {itemType === 'goods' ? (
               <>
                 <BgInput label="Opening Stock Qty" keyboardType="numeric" value={stockQty} onChangeText={setStockQty} />
-                <BgInput label="Barcode / SKU" value={barcode} onChangeText={setBarcode} placeholder="Optional barcode" />
+                <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8 }}>
+                  <View style={{ flex: 1 }}>
+                    <BgInput label="Barcode / SKU" value={barcode} onChangeText={setBarcode} placeholder="Optional barcode" />
+                  </View>
+                  <OutlineButton
+                    title="Scan"
+                    icon={<ScanBarcode size={14} color={BG_COLORS.navy} />}
+                    onPress={() => {
+                      setScannerMode('form');
+                      setScannerOpen(true);
+                    }}
+                  />
+                </View>
               </>
             ) : null}
 

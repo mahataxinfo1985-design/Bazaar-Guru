@@ -41,9 +41,11 @@ export default function PartiesTab() {
 
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
   const [gstin, setGstin] = useState('');
   const [address, setAddress] = useState('');
   const [stateName, setStateName] = useState('Maharashtra');
+  const [openingBalance, setOpeningBalance] = useState('');
 
   const parties = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -63,22 +65,45 @@ export default function PartiesTab() {
       Alert.alert('Name Required', 'Enter the customer or supplier name.');
       return;
     }
+    if (!isOnline) {
+      Alert.alert('Offline', 'Connect to the internet to save new customers/suppliers to cloud storage.');
+      return;
+    }
+    if (!activeBusinessId) {
+      Alert.alert('No Active Business', 'Wait for workspace initialization or select a business first.');
+      return;
+    }
     setSaving(true);
     try {
-      await mobileApi.saveParty({
+      const opening = Number(openingBalance || 0);
+      const res = await mobileApi.saveParty({
         name: name.trim(),
         type: tab,
         phone: phone.trim(),
-        gstin: gstin.trim() || undefined,
+        email: email.trim() || undefined,
+        gstin: gstin.trim().toUpperCase() || undefined,
         billingAddress: address.trim(),
         state: stateName.trim() || 'Maharashtra',
+        openingBalance: Number.isFinite(opening) ? opening : 0,
+        openingBalanceType: tab === 'supplier' ? 'credit' : 'debit',
       });
+      if (res?.party) {
+        queryClient.setQueryData(['bootstrap', activeBusinessId], (prev: any) => {
+          if (!prev) return prev;
+          const rest = (prev.parties || []).filter((p: any) => p.id !== res.party.id);
+          return { ...prev, parties: [res.party, ...rest] };
+        });
+      }
       setName('');
       setPhone('');
+      setEmail('');
       setGstin('');
       setAddress('');
+      setOpeningBalance('');
       setAddOpen(false);
       await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+      await refetch();
+      Alert.alert('Saved', `${res.party.name} saved to your ${tab === 'customer' ? 'Customers' : 'Suppliers'} list.`);
     } catch (err: any) {
       Alert.alert('Save Failed', err?.message || 'Unable to save party.');
     } finally {
@@ -174,7 +199,7 @@ export default function PartiesTab() {
 
       <Modal visible={addOpen} transparent animationType="slide" onRequestClose={() => setAddOpen(false)}>
         <View style={styles.backdrop}>
-          <View style={styles.sheet}>
+          <ScrollView contentContainerStyle={styles.sheet} keyboardShouldPersistTaps="handled">
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
               <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>
                 Add {tab === 'customer' ? 'Customer' : 'Supplier'}
@@ -185,11 +210,13 @@ export default function PartiesTab() {
             </View>
             <BgInput label="Party Name *" value={name} onChangeText={setName} placeholder="e.g. Acrosil Products Pvt Ltd" />
             <BgInput label="Phone" keyboardType="phone-pad" value={phone} onChangeText={setPhone} placeholder="+91 98..." />
+            <BgInput label="Email (Optional)" autoCapitalize="none" keyboardType="email-address" value={email} onChangeText={setEmail} placeholder="accounts@party.in" />
             <BgInput label="GSTIN (Optional)" autoCapitalize="characters" value={gstin} onChangeText={setGstin} placeholder="27..." />
             <BgInput label="State" value={stateName} onChangeText={setStateName} placeholder="Maharashtra" />
             <BgInput label="Billing Address" value={address} onChangeText={setAddress} placeholder="Street, City, PIN" />
+            <BgInput label="Opening Balance (₹)" keyboardType="numeric" value={openingBalance} onChangeText={setOpeningBalance} placeholder="0" />
             <PrimaryButton title={`Save ${tab === 'customer' ? 'Customer' : 'Supplier'}`} loading={saving} onPress={handleSaveParty} />
-          </View>
+          </ScrollView>
         </View>
       </Modal>
     </View>

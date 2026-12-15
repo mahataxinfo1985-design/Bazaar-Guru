@@ -272,6 +272,39 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
     return null;
   };
 
+  const applyOAuthCallbackUrl = async (rawUrl: string): Promise<boolean> => {
+    try {
+      const parsed = new URL(rawUrl);
+      const errDesc = parsed.searchParams.get('error_description') || parsed.searchParams.get('error');
+      if (errDesc) {
+        throw new Error(decodeURIComponent(errDesc.replace(/\+/g, ' ')));
+      }
+      const code = parsed.searchParams.get('code');
+      if (code) {
+        const { error: exErr } = await supabase.auth.exchangeCodeForSession(code);
+        if (exErr) throw exErr;
+        return true;
+      }
+      const hash = parsed.hash ? parsed.hash.replace(/^#/, '') : '';
+      if (hash) {
+        const hashParams = new URLSearchParams(hash);
+        const access_token = hashParams.get('access_token');
+        const refresh_token = hashParams.get('refresh_token');
+        if (access_token && refresh_token) {
+          const { error: sessErr } = await supabase.auth.setSession({
+            access_token,
+            refresh_token,
+          });
+          if (sessErr) throw sessErr;
+          return true;
+        }
+      }
+      return false;
+    } catch (err) {
+      throw err;
+    }
+  };
+
   const signInWithGoogle = async () => {
     const redirectTo = Linking.createURL('auth/callback');
     const { data, error } = await supabase.auth.signInWithOAuth({
@@ -279,6 +312,10 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
       options: {
         redirectTo,
         skipBrowserRedirect: true,
+        queryParams: {
+          access_type: 'offline',
+          prompt: 'select_account',
+        },
       },
     });
     if (error) throw error;
@@ -286,11 +323,19 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
 
     const res = await WebBrowser.openAuthSessionAsync(data.url, redirectTo);
     if (res.type === 'success' && res.url) {
-      const parsed = new URL(res.url);
-      const code = parsed.searchParams.get('code');
-      if (code) {
-        const { error: exErr } = await supabase.auth.exchangeCodeForSession(code);
-        if (exErr) throw exErr;
+      const ok = await applyOAuthCallbackUrl(res.url);
+      if (!ok) {
+        throw new Error(
+          `Google completed without an auth token. Ensure "${redirectTo}" is added in Supabase Authentication -> Redirect URLs.`
+        );
+      }
+    } else if (res.type === 'dismiss' || res.type === 'cancel') {
+      // Check if an incoming OS link already authenticated a session
+      const { data: currentSess } = await supabase.auth.getSession();
+      if (!currentSess.session) {
+        throw new Error(
+          `Google sign-in closed before returning to the app. Add "${redirectTo}" (or "exp://**") in Supabase -> Authentication -> Redirect URLs.`
+        );
       }
     }
   };
