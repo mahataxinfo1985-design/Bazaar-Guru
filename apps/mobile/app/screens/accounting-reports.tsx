@@ -9,9 +9,8 @@ import {
   View,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import * as FileSystem from 'expo-file-system/legacy';
-import * as Sharing from 'expo-sharing';
 import { BookOpen, FileSpreadsheet, FileText } from 'lucide-react-native';
+import { shareSavedFile, writeExportFile } from '../../lib/fileShare';
 import { formatINRCurrency } from '@business-rules';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { mobileApi } from '../../lib/api';
@@ -113,16 +112,15 @@ export default function AccountingReportsScreen() {
     setExporting(true);
     try {
       const res = await mobileApi.exportFinancialReport(tab, format, activeFilters);
-      const fileUri = `${FileSystem.cacheDirectory}${res.filename}`;
-      await FileSystem.writeAsStringAsync(fileUri, res.contentBase64, {
-        encoding: FileSystem.EncodingType.Base64,
+      const fileUri = await writeExportFile({
+        filename: res.filename,
+        base64: res.contentBase64,
       });
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(fileUri, {
-          mimeType: res.mimeType,
-          dialogTitle: `Share ${tab.toUpperCase()} (${format.toUpperCase()})`,
-        });
-      } else {
+      const shared = await shareSavedFile(fileUri, {
+        mimeType: res.mimeType,
+        dialogTitle: `Share ${tab.toUpperCase()} (${format.toUpperCase()})`,
+      });
+      if (!shared) {
         Alert.alert('Export Ready', `Saved ${res.rowCount} row(s) to ${res.filename}`);
       }
     } catch (err: any) {

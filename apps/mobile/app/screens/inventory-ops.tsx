@@ -325,7 +325,7 @@ export default function InventoryOpsScreen() {
           {tab === 'godowns' ? (
             <>
               {can('create', 'inventory') ? (
-                <PrimaryButton title="+ Add New Godown" onPress={() => openGodownModal()} icon={<Plus size={16} color="#FFF" />} />
+                <PrimaryButton title="Add New Godown" onPress={() => openGodownModal()} icon={<Plus size={16} color="#FFF" />} />
               ) : null}
               {godowns.map((wh) => (
                 <BgCard key={wh.id} style={{ gap: 8 }}>
@@ -375,7 +375,7 @@ export default function InventoryOpsScreen() {
           {tab === 'transfers' ? (
             <>
               {can('edit', 'inventory') ? (
-                <PrimaryButton title="+ New Stock Transfer" onPress={openTransferModal} icon={<ArrowRightLeft size={16} color="#FFF" />} />
+                <PrimaryButton title="New Stock Transfer" onPress={openTransferModal} icon={<ArrowRightLeft size={16} color="#FFF" />} />
               ) : null}
               {transfers.length === 0 ? (
                 <BgCard>
@@ -410,7 +410,7 @@ export default function InventoryOpsScreen() {
           {tab === 'batches' ? (
             <>
               {can('create', 'inventory') ? (
-                <PrimaryButton title="+ Create Product Batch" onPress={() => openBatchModal()} icon={<Plus size={16} color="#FFF" />} />
+                <PrimaryButton title="Create Product Batch" onPress={() => openBatchModal()} icon={<Plus size={16} color="#FFF" />} />
               ) : null}
               {batches.length === 0 ? (
                 <BgCard>

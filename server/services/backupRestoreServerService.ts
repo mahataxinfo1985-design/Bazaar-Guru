@@ -5,10 +5,14 @@ import { parseAndImportVybArchive } from '../vyb/adapters/adapterRegistry';
 import { exportBusinessDataToVyb } from '../vyb/vybExporter';
 import { VybSecurityError } from '../vyb/vybArchiveParser';
 import { ParityError, ParityOperationsService, ParityStore, SupabaseParityStore } from './parityOperationsService';
+import {
+  parseCsvToBackupData,
+  serializeBackupToCsv,
+} from '../../src/services/backup/csvBackupCodec';
 import type { BusinessBackupV3, BackupMetadata } from '../../src/types/sync';
 import type { BusinessProfile } from '../../src/types';
 
-export type BackupFormat = 'invbak' | 'json' | 'vyb';
+export type BackupFormat = 'invbak' | 'json' | 'csv' | 'vyb';
 export type RestoreMode = 'skip_duplicates' | 'overwrite_existing' | 'replace_all';
 
 export interface BackupHistoryEntry {
@@ -734,6 +738,11 @@ export class BackupRestoreServerService {
       contentBase64 = vybOut.buffer.toString('base64');
       filename = vybOut.filename;
       mimeType = 'application/octet-stream';
+    } else if (format === 'csv') {
+      const csvStr = serializeBackupToCsv(data);
+      contentBase64 = Buffer.from(csvStr, 'utf8').toString('base64');
+      filename = `${safeName}_Backup_${dateStr}.csv`;
+      mimeType = 'text/csv';
     } else {
       const payload: BusinessBackupV3 = { metadata, data };
       const jsonStr = JSON.stringify(payload, null, 2);
@@ -822,7 +831,43 @@ export class BackupRestoreServerService {
       }
     }
 
-    // 2. Parse .invbak / .json
+    // 2. Parse .csv when specified or text looks like CSV rather than JSON
+    if (
+      input.format === 'csv' ||
+      (rawBuffer && !rawBuffer.toString('utf8').trimStart().startsWith('{'))
+    ) {
+      const csvText = rawBuffer ? rawBuffer.toString('utf8') : '';
+      const csvData = csvText ? parseCsvToBackupData(csvText) : null;
+      if (csvData) {
+        const checksum = this.sha256(JSON.stringify(csvData));
+        return {
+          detectedFormat: 'csv',
+          valid: true,
+          checksumMatch: true,
+          schemaCompatible: true,
+          validationErrors: [],
+          warnings: [],
+          metadata: {
+            version: '3.0',
+            generator: 'BazaarGuru_Backup_Engine',
+            businessId,
+            businessName: csvData.profile?.name || 'CSV Backup Restore',
+            gstin: csvData.profile?.gstin || '',
+            exportedAt: new Date().toISOString(),
+            schemaVersion: 5,
+            environment: 'production',
+            checksum,
+            counts: this.computeCounts(csvData),
+          },
+          data: csvData,
+        };
+      }
+      if (input.format === 'csv') {
+        throw new ParityError('CSV backup file has unrecognized headers or is empty.', 'INVALID_CSV_BACKUP', 400);
+      }
+    }
+
+    // 3. Parse .invbak / .json
     let parsed: any = input.backupJson;
     if (!parsed && rawBuffer) {
       try {

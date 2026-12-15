@@ -353,10 +353,10 @@ export default function BankingHubScreen() {
       {/* Quick Account Bar */}
       <View style={{ flexDirection: 'row', gap: 8 }}>
         <View style={{ flex: 1 }}>
-          <OutlineButton title="+ Bank Account" onPress={() => setBankModal(true)} icon={<Landmark size={14} color={BG_COLORS.navy} />} />
+          <OutlineButton title="Bank Account" onPress={() => setBankModal(true)} icon={<Landmark size={14} color={BG_COLORS.navy} />} />
         </View>
         <View style={{ flex: 1 }}>
-          <OutlineButton title="+ Cash Account" onPress={() => setCashModal(true)} icon={<Plus size={14} color={BG_COLORS.navy} />} />
+          <OutlineButton title="Cash Account" onPress={() => setCashModal(true)} icon={<Plus size={14} color={BG_COLORS.navy} />} />
         </View>
       </View>
 
@@ -412,7 +412,7 @@ export default function BankingHubScreen() {
           {tab === 'cheques' ? (
             <>
               {can('create', 'banking') ? (
-                <PrimaryButton title="+ Record Cheque" onPress={() => setChequeModal(true)} icon={<Plus size={16} color="#FFF" />} />
+                <PrimaryButton title="Record Cheque" onPress={() => setChequeModal(true)} icon={<Plus size={16} color="#FFF" />} />
               ) : null}
               {overview.cheques.length === 0 ? (
                 <BgCard><Text style={{ color: BG_COLORS.muted, textAlign: 'center' }}>No cheques registered yet.</Text></BgCard>
@@ -456,7 +456,7 @@ export default function BankingHubScreen() {
 
           {tab === 'transfers' ? (
             <>
-              <PrimaryButton title="+ New Fund Transfer" onPress={openFundTransferModal} icon={<ArrowLeftRight size={16} color="#FFF" />} />
+              <PrimaryButton title="New Fund Transfer" onPress={openFundTransferModal} icon={<ArrowLeftRight size={16} color="#FFF" />} />
               {overview.fundTransfers.length === 0 ? (
                 <BgCard><Text style={{ color: BG_COLORS.muted, textAlign: 'center' }}>No contra / fund transfers yet.</Text></BgCard>
               ) : (

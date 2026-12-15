@@ -13,6 +13,11 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
   const [password, setPassword] = useState('');
   const [businessName, setBusinessName] = useState('');
   const [mode, setMode] = useState<'signin' | 'signup' | 'magiclink' | 'forgot_password'>(initialMode);
+  const [forgotStep, setForgotStep] = useState<'email' | 'otp' | 'password'>('email');
+  const [otpCode, setOtpCode] = useState('');
+  const [resetToken, setResetToken] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -75,7 +80,7 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
     };
   };
 
-  const pwdSecurity = checkPasswordStrength(password);
+  const pwdSecurity = checkPasswordStrength(mode === 'forgot_password' && forgotStep === 'password' ? newPassword : password);
 
   const handleGoogleSignIn = async () => {
     try {
@@ -87,7 +92,7 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
           redirectTo: window.location.origin,
           queryParams: {
             access_type: 'offline',
-            prompt: 'consent',
+            prompt: 'select_account',
           },
         },
       });
@@ -121,14 +126,66 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
           text: 'Magic login link sent to your email! Please check your inbox.',
         });
       } else if (mode === 'forgot_password') {
-        const { error } = await supabase.auth.resetPasswordForEmail(email, {
-          redirectTo: `${window.location.origin}/reset-password`,
-        });
-        if (error) throw error;
-        setMessage({
-          type: 'success',
-          text: 'Password recovery email sent! Check your inbox to set a new password.',
-        });
+        const cleanEmail = email.trim().toLowerCase();
+        if (forgotStep === 'email') {
+          const resp = await fetch('/api/auth/forgot-password/send-otp', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: cleanEmail }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.error || 'Failed to send verification OTP.');
+          setOtpCode('');
+          setForgotStep('otp');
+          setMessage({
+            type: 'success',
+            text: `A 6-digit verification OTP has been sent to ${cleanEmail}.`,
+          });
+        } else if (forgotStep === 'otp') {
+          const cleanOtp = otpCode.replace(/\s+/g, '').trim();
+          const resp = await fetch('/api/auth/forgot-password/verify-otp', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: cleanEmail, otp: cleanOtp }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.error || 'Invalid or expired OTP code.');
+          setResetToken(data.resetToken);
+          setForgotStep('password');
+          setMessage({
+            type: 'success',
+            text: 'OTP verified! Enter your new password below (minimum 8 characters).',
+          });
+        } else {
+          if (newPassword.length < 8) {
+            throw new Error('Password security requirement: Minimum 8 characters or digits are required.');
+          }
+          if (newPassword !== confirmNewPassword) {
+            throw new Error('New password and confirm password do not match.');
+          }
+          const resp = await fetch('/api/auth/forgot-password/reset-password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: cleanEmail,
+              resetToken,
+              newPassword,
+            }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.error || 'Failed to update password.');
+          setPassword('');
+          setNewPassword('');
+          setConfirmNewPassword('');
+          setOtpCode('');
+          setResetToken('');
+          setForgotStep('email');
+          setMode('signin');
+          setMessage({
+            type: 'success',
+            text: 'Password updated successfully! Please sign in now using your new password.',
+          });
+        }
       } else if (mode === 'signup') {
         // Enforce 8 digits / characters minimum
         if (password.length < 8) {
@@ -275,13 +332,88 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
             <input
               type="email"
               required
+              disabled={mode === 'forgot_password' && forgotStep !== 'email'}
               placeholder="name@company.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="block w-full pl-9 pr-3 h-10 bg-[#FFFBF3] border border-[#E8DFCF] rounded-lg focus:outline-hidden focus:border-[#3BA0E6] text-[#12263A] placeholder-[#3E5368]/50 text-xs font-medium"
+              className="block w-full pl-9 pr-3 h-10 bg-[#FFFBF3] border border-[#E8DFCF] rounded-lg focus:outline-hidden focus:border-[#3BA0E6] text-[#12263A] placeholder-[#3E5368]/50 text-xs font-medium disabled:opacity-70"
             />
           </div>
         </div>
+
+        {mode === 'forgot_password' && forgotStep === 'otp' && (
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-[11px] font-semibold text-[#3E5368] uppercase tracking-wider">
+                6-Digit Email OTP
+              </label>
+              <button
+                type="button"
+                onClick={() => { setForgotStep('email'); setMessage(null); }}
+                className="text-[11px] text-[#1F86CC] hover:underline font-medium cursor-pointer"
+              >
+                Change email / Resend
+              </button>
+            </div>
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
+              required
+              placeholder="Enter 6-digit OTP"
+              value={otpCode}
+              onChange={(e) => setOtpCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
+              className="block w-full px-3 h-10 bg-[#FFFBF3] border border-[#E8DFCF] rounded-lg focus:outline-hidden focus:border-[#3BA0E6] text-[#12263A] placeholder-[#3E5368]/50 text-sm tracking-widest font-mono font-bold text-center"
+            />
+          </div>
+        )}
+
+        {mode === 'forgot_password' && forgotStep === 'password' && (
+          <div className="space-y-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-[#3E5368] uppercase tracking-wider mb-1">
+                New Password <span className="text-[#E0771A] font-bold">(Min. 8 chars)</span>
+              </label>
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-[#3E5368]/60">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <input
+                  type="password"
+                  required
+                  placeholder="Min 8 characters / digits"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="block w-full pl-9 pr-3 h-10 bg-[#FFFBF3] border border-[#E8DFCF] rounded-lg focus:outline-hidden focus:border-[#3BA0E6] text-[#12263A] placeholder-[#3E5368]/50 text-xs font-medium"
+                />
+              </div>
+              {newPassword.length > 0 && (
+                <div className="mt-2 p-2.5 bg-[#FFF8EC] rounded-lg border border-[#E8DFCF]/70 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-[#3E5368]">Security Strength:</span>
+                    <span className={`font-bold ${pwdSecurity.textColor}`}>{pwdSecurity.label}</span>
+                  </div>
+                  <div className="w-full h-1.5 bg-[#E8DFCF] rounded-full overflow-hidden">
+                    <div className={`h-full transition-all duration-300 rounded-full ${pwdSecurity.barColor}`} style={{ width: `${pwdSecurity.score}%` }} />
+                  </div>
+                </div>
+              )}
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#3E5368] uppercase tracking-wider mb-1">
+                Confirm New Password
+              </label>
+              <input
+                type="password"
+                required
+                placeholder="Re-enter new password"
+                value={confirmNewPassword}
+                onChange={(e) => setConfirmNewPassword(e.target.value)}
+                className="block w-full px-3 h-10 bg-[#FFFBF3] border border-[#E8DFCF] rounded-lg focus:outline-hidden focus:border-[#3BA0E6] text-[#12263A] placeholder-[#3E5368]/50 text-xs font-medium"
+              />
+            </div>
+          </div>
+        )}
 
         {mode !== 'magiclink' && mode !== 'forgot_password' && (
           <div>
@@ -292,7 +424,15 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
               {mode === 'signin' && (
                 <button
                   type="button"
-                  onClick={() => { setMode('forgot_password'); setMessage(null); }}
+                  onClick={() => {
+                    setMode('forgot_password');
+                    setForgotStep('email');
+                    setOtpCode('');
+                    setResetToken('');
+                    setNewPassword('');
+                    setConfirmNewPassword('');
+                    setMessage(null);
+                  }}
                   className="text-[11px] text-[#1F86CC] hover:underline font-medium cursor-pointer"
                 >
                   Forgot password?
@@ -368,7 +508,11 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
           ) : mode === 'forgot_password' ? (
             <>
               <KeyRound className="w-4 h-4" />
-              Send Password Reset Link
+              {forgotStep === 'email'
+                ? 'Send 6-Digit OTP'
+                : forgotStep === 'otp'
+                ? 'Verify OTP & Continue'
+                : 'Update Password & Sign In'}
             </>
           ) : mode === 'signup' ? (
             <>
@@ -389,7 +533,11 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
         {mode === 'forgot_password' ? (
           <button
             type="button"
-            onClick={() => { setMode('signin'); setMessage(null); }}
+            onClick={() => {
+              setMode('signin');
+              setForgotStep('email');
+              setMessage(null);
+            }}
             className="flex items-center justify-center gap-1.5 text-[#1F86CC] hover:underline font-semibold cursor-pointer"
           >
             <ArrowLeft size={14} />

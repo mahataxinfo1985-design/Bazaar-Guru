@@ -823,15 +823,17 @@ export function createBazaarApiClient(config: ApiClientConfig) {
         { body: { format, filters } }
       ),
 
-    // 5. Complete Server Backup & Restore (.invbak, .json, .vyb)
-    exportFullBackup: (format: 'invbak' | 'json' | 'vyb') =>
+    // 5. Complete Server Backup & Restore
+    // Export: .invbak, .json, .csv ONLY
+    // Restore: .json, .vyb, .invbak, .csv ONLY
+    exportFullBackup: (format: 'invbak' | 'json' | 'csv') =>
       request<{ id: string; filename: string; mimeType: string; format: string; metadata: any; contentBase64: string }>(
         'POST',
         '/api/backup/full/export',
         { body: { format }, timeoutMs: 45000 }
       ),
 
-    previewFullRestore: (payload: { format?: 'invbak' | 'json' | 'vyb'; contentBase64?: string; backupJson?: any }) =>
+    previewFullRestore: (payload: { format?: 'invbak' | 'json' | 'vyb' | 'csv'; contentBase64?: string; backupJson?: any }) =>
       request<{
         valid: boolean;
         detectedFormat: string;
@@ -847,7 +849,7 @@ export function createBazaarApiClient(config: ApiClientConfig) {
       }>('POST', '/api/backup/full/preview', { body: payload, timeoutMs: 45000 }),
 
     executeFullRestore: (payload: {
-      format?: 'invbak' | 'json' | 'vyb';
+      format?: 'invbak' | 'json' | 'vyb' | 'csv';
       contentBase64?: string;
       backupJson?: any;
       mode: 'skip_duplicates' | 'overwrite_existing' | 'replace_all';
@@ -867,5 +869,27 @@ export function createBazaarApiClient(config: ApiClientConfig) {
 
     getBackupHistory: () =>
       request<{ history: any[] }>('GET', '/api/backup/history'),
+
+    // 6. In-App Email-OTP Password Reset (Brevo)
+    sendPasswordResetOtp: (email: string) =>
+      request<{ sent: boolean; email: string; expiresInSeconds: number }>(
+        'POST',
+        '/api/auth/forgot-password/send-otp',
+        { body: { email }, timeoutMs: 25000 }
+      ),
+
+    verifyPasswordResetOtp: (email: string, otp: string) =>
+      request<{ verified: boolean; email: string; resetToken: string }>(
+        'POST',
+        '/api/auth/forgot-password/verify-otp',
+        { body: { email, otp } }
+      ),
+
+    completePasswordReset: (email: string, resetToken: string, newPassword: string) =>
+      request<{ success: boolean; message: string }>(
+        'POST',
+        '/api/auth/forgot-password/reset-password',
+        { body: { email, resetToken, newPassword } }
+      ),
   };
 }

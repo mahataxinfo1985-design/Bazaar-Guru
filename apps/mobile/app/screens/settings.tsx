@@ -1,10 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, ScrollView, Switch, Text, TouchableOpacity, View } from 'react-native';
-import * as FileSystem from 'expo-file-system/legacy';
-import * as Sharing from 'expo-sharing';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { Building2, Download, LogOut, Shield } from 'lucide-react-native';
+import { shareSavedFile, writeExportFile } from '../../lib/fileShare';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { useAppStore } from '../../store/useAppStore';
@@ -132,15 +131,17 @@ export default function SettingsScreen() {
         expenses: data.expenses,
         paymentVouchers: data.paymentVouchers,
       };
-      const fileUri = `${FileSystem.cacheDirectory}bazaarguru_backup_${Date.now()}.json`;
-      await FileSystem.writeAsStringAsync(fileUri, JSON.stringify(snapshot, null, 2));
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(fileUri, {
-          mimeType: 'application/json',
-          dialogTitle: 'Export Business Backup (.json)',
-        });
-      } else {
-        Alert.alert('Exported', `Backup file written to cache: ${fileUri}`);
+      const filename = `bazaarguru_backup_${Date.now()}.json`;
+      const fileUri = await writeExportFile({
+        filename,
+        text: JSON.stringify(snapshot, null, 2),
+      });
+      const shared = await shareSavedFile(fileUri, {
+        mimeType: 'application/json',
+        dialogTitle: 'Export Business Backup (.json)',
+      });
+      if (!shared) {
+        Alert.alert('Exported', `Backup file written to device cache: ${filename}`);
       }
     } catch (err: any) {
       Alert.alert('Backup Error', err?.message || 'Unable to export backup JSON.');

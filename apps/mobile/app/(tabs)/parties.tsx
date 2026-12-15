@@ -10,19 +10,21 @@ import {
   View,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ChevronRight, Pencil, Plus, Trash2, X } from 'lucide-react-native';
+import { ChevronRight, Download, Pencil, Plus, Trash2, X } from 'lucide-react-native';
 import { useQueryClient } from '@tanstack/react-query';
 import { formatINRCurrency } from '@business-rules';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { useAppStore } from '../../store/useAppStore';
 import { mobileApi } from '../../lib/api';
+import { exportMobileTable } from '../../lib/tableExport';
 import { BG_COLORS } from '../../theme/tokens';
 import {
   Badge,
   BgCard,
   BgInput,
   ConnectionBanner,
+  OutlineButton,
   PrimaryButton,
   SectionHeader,
 } from '../../components/ui';
@@ -98,8 +100,8 @@ export default function PartiesTab() {
         name: name.trim(),
         type: tab,
         phone: phone.trim(),
-        email: email.trim() || undefined,
-        gstin: gstin.trim().toUpperCase() || undefined,
+        email: email.trim(),
+        gstin: gstin.trim().toUpperCase(),
         billingAddress: address.trim(),
         state: stateName.trim() || 'Maharashtra',
         openingBalance: Number.isFinite(opening) ? opening : 0,
@@ -151,6 +153,85 @@ export default function PartiesTab() {
           title="Customers & Suppliers"
           subtitle="Tap any party for branches, multi-GST & ledger"
         />
+
+        {/* Per-page Add Party + Export Actions */}
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          {can('create', 'parties') ? (
+            <View style={{ flex: 1.5 }}>
+              <PrimaryButton
+                title={tab === 'customer' ? 'Add Customer' : 'Add Supplier'}
+                icon={<Plus size={15} color="#FFF" />}
+                onPress={() => {
+                  setEditingPartyId(null);
+                  setEditingVersion(undefined);
+                  setName('');
+                  setPhone('');
+                  setEmail('');
+                  setGstin('');
+                  setAddress('');
+                  setStateName('Maharashtra');
+                  setOpeningBalance('');
+                  setAddOpen(true);
+                }}
+              />
+            </View>
+          ) : null}
+          <View style={{ flex: 0.85 }}>
+            <OutlineButton
+              title="CSV"
+              icon={<Download size={13} color={BG_COLORS.navy} />}
+              onPress={() => {
+                if (parties.length === 0) {
+                  Alert.alert('Nothing to Export', `No ${tab}s found.`);
+                  return;
+                }
+                void exportMobileTable({
+                  filenameBase: `BazaarGuru_${tab === 'customer' ? 'Customers' : 'Suppliers'}`,
+                  sheetName: tab === 'customer' ? 'Customers' : 'Suppliers',
+                  format: 'csv',
+                  rows: parties.map((p) => ({
+                    Name: p.name,
+                    Type: p.type,
+                    Phone: p.phone || '',
+                    Email: p.email || '',
+                    GSTIN: p.gstin || '',
+                    State: p.state || '',
+                    OpeningBalance: p.openingBalance || 0,
+                    OutstandingBalance: p.outstandingBalance || 0,
+                  })),
+                }).catch((err: any) => Alert.alert('Export Failed', err?.message || 'Unable to export CSV.'));
+              }}
+            />
+          </View>
+          <View style={{ flex: 0.85 }}>
+            <OutlineButton
+              title="Excel"
+              color={BG_COLORS.green}
+              icon={<Download size={13} color={BG_COLORS.green} />}
+              onPress={() => {
+                if (parties.length === 0) {
+                  Alert.alert('Nothing to Export', `No ${tab}s found.`);
+                  return;
+                }
+                void exportMobileTable({
+                  filenameBase: `BazaarGuru_${tab === 'customer' ? 'Customers' : 'Suppliers'}`,
+                  sheetName: tab === 'customer' ? 'Customers' : 'Suppliers',
+                  format: 'xlsx',
+                  rows: parties.map((p) => ({
+                    Name: p.name,
+                    Type: p.type,
+                    Phone: p.phone || '',
+                    Email: p.email || '',
+                    GSTIN: p.gstin || '',
+                    State: p.state || '',
+                    OpeningBalance: p.openingBalance || 0,
+                    OutstandingBalance: p.outstandingBalance || 0,
+                  })),
+                }).catch((err: any) => Alert.alert('Export Failed', err?.message || 'Unable to export Excel.'));
+              }}
+            />
+          </View>
+        </View>
 
         <View style={{ flexDirection: 'row', gap: 8 }}>
           {(['customer', 'supplier'] as const).map((t) => {

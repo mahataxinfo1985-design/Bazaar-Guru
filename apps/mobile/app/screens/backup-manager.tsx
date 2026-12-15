@@ -10,13 +10,30 @@ import {
 } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
-import * as Sharing from 'expo-sharing';
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, DatabaseBackup, FileArchive, ShieldCheck, Upload } from 'lucide-react-native';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  DatabaseBackup,
+  FileSpreadsheet,
+  ShieldCheck,
+  Upload,
+} from 'lucide-react-native';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { mobileApi } from '../../lib/api';
+import { shareSavedFile, writeExportFile } from '../../lib/fileShare';
 import { BG_COLORS } from '../../theme/tokens';
-import { Badge, BgCard, OutlineButton, PrimaryButton, ScreenShell, SectionHeader } from '../../components/ui';
+import {
+  Badge,
+  BgCard,
+  OutlineButton,
+  PrimaryButton,
+  ScreenShell,
+  SectionHeader,
+} from '../../components/ui';
+
+type ExportBackupFormat = 'invbak' | 'json' | 'csv';
+type RestoreBackupFormat = 'json' | 'vyb' | 'invbak' | 'csv';
 
 export default function BackupManagerScreen() {
   const queryClient = useQueryClient();
@@ -27,10 +44,10 @@ export default function BackupManagerScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  // Selected Backup File for Preview / Restore
+  // Selected Backup File for Preview / Restore (.json, .vyb, .invbak, .csv ONLY)
   const [selectedFileName, setSelectedFileName] = useState('');
   const [selectedBase64, setSelectedBase64] = useState('');
-  const [selectedFormat, setSelectedFormat] = useState<'invbak' | 'json' | 'vyb'>('invbak');
+  const [selectedFormat, setSelectedFormat] = useState<RestoreBackupFormat>('invbak');
   const [preview, setPreview] = useState<any>(null);
   const [restoreMode, setRestoreMode] = useState<'skip_duplicates' | 'overwrite_existing' | 'replace_all'>('skip_duplicates');
   const [confirmed, setConfirmed] = useState(false);
@@ -51,25 +68,24 @@ export default function BackupManagerScreen() {
     void loadHistory();
   }, [loadHistory, activeBusinessId]);
 
-  const handleExport = async (format: 'invbak' | 'json' | 'vyb') => {
+  const handleExport = async (format: ExportBackupFormat) => {
     setBusy(true);
     try {
       const res = await mobileApi.exportFullBackup(format);
-      const fileUri = `${FileSystem.cacheDirectory}${res.filename}`;
-      await FileSystem.writeAsStringAsync(fileUri, res.contentBase64, {
-        encoding: FileSystem.EncodingType.Base64,
+      const fileUri = await writeExportFile({
+        filename: res.filename,
+        base64: res.contentBase64,
       });
       await loadHistory();
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(fileUri, {
-          mimeType: res.mimeType,
-          dialogTitle: `Share ${format.toUpperCase()} Business Backup`,
-        });
-      } else {
-        Alert.alert('Backup Created', `Saved to cache: ${res.filename}`);
+      const shared = await shareSavedFile(fileUri, {
+        mimeType: res.mimeType,
+        dialogTitle: `Share .${format.toUpperCase()} Business Backup`,
+      });
+      if (!shared) {
+        Alert.alert('Backup Created', `Saved to device cache: ${res.filename}`);
       }
     } catch (err: any) {
-      Alert.alert('Backup Export Failed', err?.message || 'Unable to generate full backup.');
+      Alert.alert('Backup Export Failed', err?.message || 'Unable to generate backup.');
     } finally {
       setBusy(false);
     }
@@ -84,11 +100,19 @@ export default function BackupManagerScreen() {
       if (picked.canceled || !picked.assets?.[0]) return;
       const file = picked.assets[0];
       const nameLower = (file.name || '').toLowerCase();
-      const guessedFmt: 'invbak' | 'json' | 'vyb' = nameLower.endsWith('.vyb')
-        ? 'vyb'
-        : nameLower.endsWith('.json')
-        ? 'json'
-        : 'invbak';
+
+      let guessedFmt: RestoreBackupFormat;
+      if (nameLower.endsWith('.json')) guessedFmt = 'json';
+      else if (nameLower.endsWith('.vyb')) guessedFmt = 'vyb';
+      else if (nameLower.endsWith('.invbak')) guessedFmt = 'invbak';
+      else if (nameLower.endsWith('.csv')) guessedFmt = 'csv';
+      else {
+        Alert.alert(
+          'Unsupported Format',
+          'Only .json, .vyb, .invbak, and .csv backup files are supported for restoration.'
+        );
+        return;
+      }
 
       setBusy(true);
       const base64 = await FileSystem.readAsStringAsync(file.uri, {
@@ -101,7 +125,7 @@ export default function BackupManagerScreen() {
       });
       setSelectedFileName(file.name || `backup.${guessedFmt}`);
       setSelectedBase64(base64);
-      setSelectedFormat(pv.detectedFormat as any);
+      setSelectedFormat(pv.detectedFormat as RestoreBackupFormat);
       setPreview(pv);
       setConfirmed(false);
     } catch (err: any) {
@@ -114,7 +138,7 @@ export default function BackupManagerScreen() {
   const handleConfirmRestore = async () => {
     if (!preview || !selectedBase64) return;
     if (!preview.valid || !preview.checksumMatch) {
-      Alert.alert('Integrity Block', 'Cannot restore a backup that failed SHA-256 or archive verification.');
+      Alert.alert('Integrity Block', 'Cannot restore a backup that failed verification.');
       return;
     }
     if (!confirmed) {
@@ -150,40 +174,55 @@ export default function BackupManagerScreen() {
     <ScreenShell isOnline={isOnline} scroll={false}>
       <SectionHeader
         title="Full Backup & Restore"
-        subtitle="SHA-256 verified .invbak, JSON & Vyapar .vyb sync"
+        subtitle="Export (.invbak, .json, .csv) & Restore (.json, .vyb, .invbak, .csv)"
       />
 
       <ScrollView
         style={{ flex: 1 }}
         contentContainerStyle={{ gap: 12, paddingBottom: 32 }}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void loadHistory(); }} />}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void loadHistory(); }} />
+        }
       >
-        {/* Export Section */}
+        {/* Export Section (.invbak, .json, .csv ONLY) */}
         <BgCard style={{ gap: 8 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <DatabaseBackup size={18} color={BG_COLORS.blue} />
-            <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>Export Complete Business Backup</Text>
+            <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
+              Export Complete Business Backup
+            </Text>
           </View>
           <Text style={{ fontSize: 12, color: BG_COLORS.muted }}>
             Includes all parties, items, godowns, transfers, batches, invoices, bank/cash accounts, cheques, periods, and ledgers — strictly sanitized (zero secrets).
           </Text>
-          <PrimaryButton title="Export .invbak (Recommended + SHA-256)" loading={busy} onPress={() => handleExport('invbak')} icon={<ShieldCheck size={16} color="#FFF" />} />
+          <PrimaryButton
+            title="Export .invbak (Recommended)"
+            loading={busy}
+            onPress={() => handleExport('invbak')}
+            icon={<ShieldCheck size={16} color="#FFF" />}
+          />
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <View style={{ flex: 1 }}>
               <OutlineButton title="Export .json" onPress={() => handleExport('json')} />
             </View>
             <View style={{ flex: 1 }}>
-              <OutlineButton title="Export .vyb" onPress={() => handleExport('vyb')} icon={<FileArchive size={14} color={BG_COLORS.navy} />} />
+              <OutlineButton
+                title="Export .csv"
+                onPress={() => handleExport('csv')}
+                icon={<FileSpreadsheet size={14} color={BG_COLORS.navy} />}
+              />
             </View>
           </View>
         </BgCard>
 
-        {/* Restore Section */}
+        {/* Restore Section (.json, .vyb, .invbak, .csv ONLY) */}
         {can('manage_settings', 'settings') ? (
           <BgCard style={{ gap: 10 }}>
-            <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>Restore from Backup File</Text>
+            <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
+              Restore from Backup File
+            </Text>
             <OutlineButton
-              title="Choose .invbak, .json or Vyapar .vyb File"
+              title="Choose .json, .vyb, .invbak or .csv File"
               onPress={handlePickFile}
               icon={<Upload size={15} color={BG_COLORS.navy} />}
             />
@@ -191,7 +230,9 @@ export default function BackupManagerScreen() {
             {preview ? (
               <BgCard style={{ gap: 8, backgroundColor: BG_COLORS.surface }}>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Text style={{ fontSize: 13.5, fontWeight: '800', color: BG_COLORS.navy }}>{selectedFileName}</Text>
+                  <Text style={{ fontSize: 13.5, fontWeight: '800', color: BG_COLORS.navy }}>
+                    {selectedFileName}
+                  </Text>
                   <Badge
                     label={preview.valid && preview.checksumMatch ? 'VERIFIED' : 'INVALID'}
                     tone={preview.valid && preview.checksumMatch ? 'green' : 'red'}
@@ -199,25 +240,31 @@ export default function BackupManagerScreen() {
                 </View>
 
                 <Text style={{ fontSize: 12, color: BG_COLORS.muted }}>
-                  Format: {String(preview.detectedFormat).toUpperCase()} • Source: {preview.metadata?.businessName}
+                  Format: .{String(preview.detectedFormat).toLowerCase()} • Source: {preview.metadata?.businessName}
                 </Text>
 
                 {(preview.validationErrors || []).map((e: string, i: number) => (
-                  <Text key={i} style={{ fontSize: 12, color: BG_COLORS.red, fontWeight: '700' }}>• {e}</Text>
+                  <Text key={i} style={{ fontSize: 12, color: BG_COLORS.red, fontWeight: '700' }}>
+                    • {e}
+                  </Text>
                 ))}
 
                 <View style={{ backgroundColor: BG_COLORS.white, padding: 10, borderRadius: 8, gap: 3 }}>
                   <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.navy }}>
                     Incoming Records vs Current Database ({preview.totalConflicts} overlapping IDs)
                   </Text>
-                  {['parties', 'items', 'invoices', 'warehouses', 'productBatches', 'bankAccounts', 'chequeRecords'].map((k) => (
-                    <Text key={k} style={{ fontSize: 11.5, color: BG_COLORS.muted }}>
-                      • {k}: +{preview.incomingCounts?.[k] || 0} incoming (currently {preview.existingCounts?.[k] || 0}, conflicts {preview.conflicts?.[k] || 0})
-                    </Text>
-                  ))}
+                  {['parties', 'items', 'invoices', 'warehouses', 'productBatches', 'bankAccounts', 'chequeRecords'].map(
+                    (k) => (
+                      <Text key={k} style={{ fontSize: 11.5, color: BG_COLORS.muted }}>
+                        • {k}: +{preview.incomingCounts?.[k] || 0} incoming (currently {preview.existingCounts?.[k] || 0}, conflicts {preview.conflicts?.[k] || 0})
+                      </Text>
+                    )
+                  )}
                 </View>
 
-                <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>Restore Strategy</Text>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>
+                  Restore Strategy
+                </Text>
                 {(
                   [
                     { id: 'skip_duplicates', label: 'Skip Duplicates (Safe Merge)' },
@@ -267,14 +314,21 @@ export default function BackupManagerScreen() {
 
         {/* History Log */}
         <BgCard style={{ gap: 8 }}>
-          <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>Backup & Restore Audit Log</Text>
+          <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
+            Backup & Restore Audit Log
+          </Text>
           {loading ? (
             <ActivityIndicator size="small" color={BG_COLORS.orange} />
           ) : history.length === 0 ? (
-            <Text style={{ fontSize: 12.5, color: BG_COLORS.muted }}>No server backup exports or restores logged yet.</Text>
+            <Text style={{ fontSize: 12.5, color: BG_COLORS.muted }}>
+              No server backup exports or restores logged yet.
+            </Text>
           ) : (
             history.map((h) => (
-              <View key={h.id} style={{ borderBottomWidth: 1, borderBottomColor: BG_COLORS.border, paddingBottom: 7 }}>
+              <View
+                key={h.id}
+                style={{ borderBottomWidth: 1, borderBottomColor: BG_COLORS.border, paddingBottom: 7 }}
+              >
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                   <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>
                     {h.direction.replace(/_/g, ' ').toUpperCase()} ({String(h.format).toUpperCase()})
@@ -285,7 +339,9 @@ export default function BackupManagerScreen() {
                   {h.fileName || h.id} • {h.createdAt?.slice(0, 16).replace('T', ' ')}
                 </Text>
                 {h.checksum ? (
-                  <Text style={{ fontSize: 10.5, color: BG_COLORS.muted }}>SHA-256: {h.checksum.slice(0, 18)}...</Text>
+                  <Text style={{ fontSize: 10.5, color: BG_COLORS.muted }}>
+                    SHA-256: {h.checksum.slice(0, 18)}...
+                  </Text>
                 ) : null}
               </View>
             ))

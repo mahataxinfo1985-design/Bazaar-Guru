@@ -1,6 +1,9 @@
-import * as FileSystem from 'expo-file-system/legacy';
 import * as Print from 'expo-print';
-import * as Sharing from 'expo-sharing';
+import {
+  ensureReadableExportUri,
+  shareSavedFile,
+  writeExportFile,
+} from '../lib/fileShare';
 import {
   buildUpiPaymentUri,
   formatINRCurrency,
@@ -304,46 +307,30 @@ export async function generateInvoicePdfFile(params: {
   const html = renderMobileInvoiceHtml(params);
   const fileName = buildSafePdfFilename(params.invoice);
   const printed = await Print.printToFileAsync({ html, base64: true });
-  const cacheDir = FileSystem.cacheDirectory || FileSystem.documentDirectory;
 
-  if (!cacheDir) {
-    return { uri: printed.uri, fileName, numberOfPages: printed.numberOfPages || 1 };
-  }
-
-  const targetUri = `${cacheDir}${fileName}`;
   if (printed.base64) {
-    await FileSystem.writeAsStringAsync(targetUri, printed.base64, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
-    return { uri: targetUri, fileName, numberOfPages: printed.numberOfPages || 1 };
+    try {
+      const uri = await writeExportFile({ filename: fileName, base64: printed.base64 });
+      return { uri, fileName, numberOfPages: printed.numberOfPages || 1 };
+    } catch {
+      // fallback to printed.uri if writable cache failed
+    }
   }
 
-  try {
-    await FileSystem.copyAsync({ from: printed.uri, to: targetUri });
-    return { uri: targetUri, fileName, numberOfPages: printed.numberOfPages || 1 };
-  } catch {
-    return { uri: printed.uri, fileName, numberOfPages: printed.numberOfPages || 1 };
-  }
+  const uri = await ensureReadableExportUri(printed.uri, fileName);
+  return { uri, fileName, numberOfPages: printed.numberOfPages || 1 };
 }
 
 export async function shareInvoicePdfFile(uri: string, invoice: Invoice): Promise<void> {
-  const canShare = await Sharing.isAvailableAsync();
-  if (!canShare) {
-    throw new Error('Sharing is not available on this device.');
-  }
-  const cacheDir = FileSystem.cacheDirectory || FileSystem.documentDirectory;
-  let readableUri = uri;
-  // Ensure URI sits in the app's readable scoped FileSystem directory
-  if (cacheDir && !uri.startsWith(cacheDir)) {
-    const safeTarget = `${cacheDir}${buildSafePdfFilename(invoice)}`;
-    await FileSystem.copyAsync({ from: uri, to: safeTarget });
-    readableUri = safeTarget;
-  }
-  await Sharing.shareAsync(readableUri, {
+  const safeUri = await ensureReadableExportUri(uri, buildSafePdfFilename(invoice));
+  const shared = await shareSavedFile(safeUri, {
     mimeType: 'application/pdf',
-    UTI: 'com.adobe.pdf',
+    uti: 'com.adobe.pdf',
     dialogTitle: `Share ${invoice.type} #${invoice.invoiceNumber}`,
   });
+  if (!shared) {
+    throw new Error('Sharing is not available on this device.');
+  }
 }
 
 export async function generateAndShareInvoicePdf(params: {

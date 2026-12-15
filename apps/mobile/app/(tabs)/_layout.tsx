@@ -78,7 +78,7 @@ export default function TabsLayout() {
       icon: Wallet,
       color: BG_COLORS.red,
       show: can('create', 'expenses'),
-      onPress: () => router.push({ pathname: '/screens/payments-expenses', params: { section: 'expense' } }),
+      onPress: () => router.push('/screens/expenses'),
     },
     {
       label: 'Add Party',

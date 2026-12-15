@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { Pencil, Trash2 } from 'lucide-react-native';
+import { Trash2 } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
 import { generateIdempotencyKey } from '@api-client';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
@@ -10,21 +10,6 @@ import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { mobileApi } from '../../lib/api';
 import { BG_COLORS } from '../../theme/tokens';
 import { BgCard, BgInput, OutlineButton, PrimaryButton, ScreenShell, SectionHeader } from '../../components/ui';
-import { DocumentCaptureButton } from '../../components/DocumentCaptureButton';
-import type { ExpenseCategory } from '@shared-types';
-
-const EXPENSE_CATEGORIES: ExpenseCategory[] = [
-  'Rent',
-  'Salary',
-  'Electricity',
-  'Internet',
-  'Travel',
-  'Food',
-  'Office Supplies',
-  'Marketing',
-  'Maintenance',
-  'Others',
-];
 
 export default function PaymentsExpensesScreen() {
   const params = useLocalSearchParams<{ section?: string }>();
@@ -33,24 +18,17 @@ export default function PaymentsExpensesScreen() {
   const { activeBusinessId, isOnline, can } = useAuthBusiness();
   const { data } = useWorkspaceData();
 
-  const [section, setSection] = useState<'payment' | 'expense' | 'bank'>('payment');
+  const [section, setSection] = useState<'payment' | 'bank'>('payment');
   const [payType, setPayType] = useState<'payment_in' | 'payment_out'>('payment_in');
   const [partyId, setPartyId] = useState('');
   const [invoiceId, setInvoiceId] = useState('');
   const [amount, setAmount] = useState('');
   const [mode, setMode] = useState<'Cash' | 'UPI' | 'Bank Transfer' | 'Cheque'>('Cash');
   const [refNo, setRefNo] = useState('');
-
-  const [expCategory, setExpCategory] = useState<ExpenseCategory>('Others');
-  const [vendorName, setVendorName] = useState('');
-  const [expDesc, setExpDesc] = useState('');
-  const [expAmount, setExpAmount] = useState('');
-  const [receiptPath, setReceiptPath] = useState<string | null>(null);
-  const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (params.section === 'payment' || params.section === 'expense' || params.section === 'bank') {
+    if (params.section === 'payment' || params.section === 'bank') {
       setSection(params.section);
     }
   }, [params.section]);
@@ -89,46 +67,14 @@ export default function PaymentsExpensesScreen() {
     }
   };
 
-  const handleSaveExpense = async () => {
-    if (!expDesc.trim() || Number(expAmount) <= 0) {
-      Alert.alert('Invalid Expense', 'Enter description and amount > 0.');
-      return;
-    }
-    setBusy(true);
-    try {
-      await mobileApi.saveExpense({
-        ...(editingExpenseId ? { id: editingExpenseId } : {}),
-        category: expCategory,
-        vendorName: vendorName.trim() || 'Vendor',
-        description: expDesc.trim(),
-        amount: Number(expAmount),
-        paymentMode: mode as any,
-        receiptUrl: receiptPath || undefined,
-      });
-      const wasEditing = Boolean(editingExpenseId);
-      setEditingExpenseId(null);
-      setExpDesc('');
-      setVendorName('');
-      setExpAmount('');
-      setReceiptPath(null);
-      await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
-      Alert.alert(wasEditing ? 'Expense Updated' : 'Expense Saved', 'Operating expense recorded cleanly.');
-    } catch (err: any) {
-      Alert.alert('Expense Error', err?.message || 'Unable to save expense.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <ScreenShell isOnline={isOnline}>
-      <SectionHeader title="Payments, Banking & Expenses" subtitle="Idempotent vouchers, accounts & receipt uploads" />
+      <SectionHeader title="Payments & Banking" subtitle="Idempotent payment vouchers & configured bank accounts" />
 
       <View style={{ flexDirection: 'row', gap: 6 }}>
         {(
           [
             { id: 'payment', label: 'Payments' },
-            { id: 'expense', label: 'Expenses' },
             { id: 'bank', label: 'Bank Accounts' },
           ] as const
         ).map((t) => (
@@ -229,57 +175,6 @@ export default function PaymentsExpensesScreen() {
             onPress={() => router.push('/screens/banking-hub')}
           />
         </BgCard>
-      ) : section === 'expense' ? (
-        <BgCard style={{ gap: 10 }}>
-          <Text style={styles.label}>Expense Category</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-            {EXPENSE_CATEGORIES.map((c) => (
-              <TouchableOpacity
-                key={c}
-                onPress={() => setExpCategory(c)}
-                style={[styles.partyChip, expCategory === c && { backgroundColor: BG_COLORS.blueSoft, borderColor: BG_COLORS.blue }]}
-              >
-                <Text style={{ fontSize: 11.5, fontWeight: '700', color: expCategory === c ? BG_COLORS.blueDark : BG_COLORS.muted }}>
-                  {c}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
-
-          <BgInput label="Vendor / Payee" value={vendorName} onChangeText={setVendorName} placeholder="e.g. MSEB / Landlord" />
-          <BgInput label="Description *" value={expDesc} onChangeText={setExpDesc} placeholder="e.g. Electricity / Freight" />
-          <BgInput label="Total Amount (₹) *" keyboardType="numeric" value={expAmount} onChangeText={setExpAmount} />
-
-          <Text style={styles.label}>Attach Receipt Photo / PDF (Private Storage)</Text>
-          <DocumentCaptureButton onUploaded={(doc) => setReceiptPath(doc.storagePath)} />
-          {receiptPath ? (
-            <Text style={{ fontSize: 11, color: BG_COLORS.green, fontWeight: '700' }}>
-              Uploaded privately: {receiptPath.split('/').pop()}
-            </Text>
-          ) : null}
-
-          {can('create', 'expenses') ? (
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              {editingExpenseId ? (
-                <View style={{ flex: 1 }}>
-                  <OutlineButton
-                    title="Cancel Edit"
-                    onPress={() => {
-                      setEditingExpenseId(null);
-                      setExpDesc('');
-                      setVendorName('');
-                      setExpAmount('');
-                      setReceiptPath(null);
-                    }}
-                  />
-                </View>
-              ) : null}
-              <View style={{ flex: 1.5 }}>
-                <PrimaryButton title={editingExpenseId ? 'Update Expense' : 'Save Expense'} loading={busy} onPress={handleSaveExpense} />
-              </View>
-            </View>
-          ) : null}
-        </BgCard>
       ) : (
         <BgCard style={{ gap: 8 }}>
           <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
@@ -310,46 +205,29 @@ export default function PaymentsExpensesScreen() {
         </BgCard>
       )}
 
-      {section !== 'bank' ? (
+      {section === 'payment' ? (
         <BgCard style={{ gap: 8 }}>
           <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
-            {section === 'payment' ? 'Recent Vouchers' : 'Recent Expenses'}
+            Recent Vouchers
           </Text>
-          {(section === 'payment' ? data?.paymentVouchers || [] : data?.expenses || []).slice(0, 12).map((row: any) => (
+          {(data?.paymentVouchers || []).slice(0, 15).map((row: any) => (
             <View key={row.id} style={styles.listRow}>
               <View style={{ flex: 1 }}>
                 <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>
-                  {section === 'payment' ? `${row.voucherNumber} • ${row.partyName}` : `${row.category} • ${row.description}`}
+                  {row.voucherNumber} • {row.partyName}
                 </Text>
                 <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>{row.date} • {row.paymentMode}</Text>
               </View>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                 <Text style={{ fontSize: 13, fontWeight: '800', color: BG_COLORS.navy }}>
-                  {formatINRCurrency(section === 'payment' ? row.amount : row.amount + (row.gstAmount || 0))}
+                  {formatINRCurrency(row.amount)}
                 </Text>
-                {section === 'expense' && can('edit', 'expenses') ? (
-                  <TouchableOpacity
-                    onPress={() => {
-                      setEditingExpenseId(row.id);
-                      setExpCategory(row.category || 'Others');
-                      setVendorName(row.vendorName || '');
-                      setExpDesc(row.description || '');
-                      setExpAmount(String(row.amount || 0));
-                      setReceiptPath(row.receiptUrl || null);
-                    }}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  >
-                    <Pencil size={14} color={BG_COLORS.blue} />
-                  </TouchableOpacity>
-                ) : null}
-                {(section === 'payment' ? can('delete_draft', 'banking') : can('delete_draft', 'expenses')) ? (
+                {can('delete_draft', 'banking') ? (
                   <TouchableOpacity
                     onPress={() =>
                       Alert.alert(
-                        section === 'payment' ? 'Delete Voucher?' : 'Delete Expense?',
-                        section === 'payment'
-                          ? `Delete ${row.voucherNumber} and reverse invoice payment allocations?`
-                          : `Delete "${row.description}"?`,
+                        'Delete Voucher?',
+                        `Delete ${row.voucherNumber} and reverse invoice payment allocations?`,
                         [
                           { text: 'Cancel', style: 'cancel' },
                           {
@@ -357,14 +235,10 @@ export default function PaymentsExpensesScreen() {
                             style: 'destructive',
                             onPress: async () => {
                               try {
-                                if (section === 'payment') {
-                                  await mobileApi.deletePayment(row.id);
-                                } else {
-                                  await mobileApi.deleteExpense(row.id);
-                                }
+                                await mobileApi.deletePayment(row.id);
                                 await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
                               } catch (err: any) {
-                                Alert.alert('Delete Failed', err?.message || 'Unable to delete record.');
+                                Alert.alert('Delete Failed', err?.message || 'Unable to delete voucher.');
                               }
                             },
                           },

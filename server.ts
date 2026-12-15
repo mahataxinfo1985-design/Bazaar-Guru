@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 import { createHsnRouter } from './server/routes/hsnRoutes';
 import { createSacRouter } from './server/routes/sacRoutes';
 import { createEntityRouter } from './server/routes/entityRoutes';
+import { createAuthRouter } from './server/routes/authRoutes';
 import { createBackupRouter } from './server/routes/backupRoutes';
 import { createWorkspaceRouter } from './server/routes/workspaceRoutes';
 import { createAuditRouter } from './server/routes/auditRoutes';
@@ -109,6 +110,9 @@ export function createApp(options?: {
       environment: process.env.NODE_ENV || 'development',
     });
   });
+
+  // Public Authentication & In-App Email-OTP Password Reset
+  app.use('/api/auth', createAuthRouter());
 
   // Authenticated Cloud Workspace Snapshot persistence (Supabase Storage backed)
   app.use('/api/workspace', express.json({ limit: '50mb' }), createWorkspaceRouter(options));

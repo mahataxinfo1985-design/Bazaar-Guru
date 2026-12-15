@@ -12,6 +12,7 @@ config.watchFolders = [
   path.resolve(workspaceRoot, 'src'),
   path.resolve(workspaceRoot, 'node_modules/qrcode'),
   path.resolve(workspaceRoot, 'node_modules/dijkstrajs'),
+  path.resolve(workspaceRoot, 'node_modules/xlsx'),
 ];
 
 config.resolver.nodeModulesPaths = [
@@ -27,6 +28,7 @@ const ALIAS_ENTRIES = {
   '@api-client': path.resolve(workspaceRoot, 'packages/api-client/index.ts'),
   'qrcode/lib/core/qrcode': path.resolve(workspaceRoot, 'node_modules/qrcode/lib/core/qrcode.js'),
   dijkstrajs: path.resolve(workspaceRoot, 'node_modules/dijkstrajs/dijkstra.js'),
+  xlsx: path.resolve(workspaceRoot, 'node_modules/xlsx/dist/xlsx.mini.min.js'),
 };
 
 config.resolver.resolveRequest = (context, moduleName, platform) => {

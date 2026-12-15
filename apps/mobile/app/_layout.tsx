@@ -6,7 +6,7 @@ import * as WebBrowser from 'expo-web-browser';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { supabase } from '../lib/supabase';
+import { redeemOAuthCallbackUrl, supabase } from '../lib/supabase';
 import {
   AuthBusinessProvider,
   mobileQueryClient,
@@ -38,20 +38,8 @@ function RootNavigationGate() {
           return;
         }
         if (url.includes('auth/callback') || parsed.searchParams.get('code') || parsed.hash.includes('access_token')) {
-          const code = parsed.searchParams.get('code');
-          if (code) {
-            await supabase.auth.exchangeCodeForSession(code).catch(() => {});
-            return;
-          }
-          const hash = parsed.hash ? parsed.hash.replace(/^#/, '') : '';
-          if (hash) {
-            const hp = new URLSearchParams(hash);
-            const access_token = hp.get('access_token');
-            const refresh_token = hp.get('refresh_token');
-            if (access_token && refresh_token) {
-              await supabase.auth.setSession({ access_token, refresh_token }).catch(() => {});
-            }
-          }
+          await redeemOAuthCallbackUrl(url).catch(() => {});
+          return;
         }
       } catch {
         // ignore invalid deep links safely

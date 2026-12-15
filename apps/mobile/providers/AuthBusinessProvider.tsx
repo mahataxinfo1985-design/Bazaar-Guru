@@ -4,7 +4,7 @@ import * as Linking from 'expo-linking';
 import NetInfo from '@react-native-community/netinfo';
 import { QueryClient, useQueryClient } from '@tanstack/react-query';
 import { Session, User } from '@supabase/supabase-js';
-import { supabase } from '../lib/supabase';
+import { redeemOAuthCallbackUrl, supabase } from '../lib/supabase';
 import { API_BASE_URL, mobileApi } from '../lib/api';
 import { useAppStore } from '../store/useAppStore';
 import { hasPermission } from '@permissions';
@@ -284,36 +284,7 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
   };
 
   const applyOAuthCallbackUrl = async (rawUrl: string): Promise<boolean> => {
-    try {
-      const parsed = new URL(rawUrl);
-      const errDesc = parsed.searchParams.get('error_description') || parsed.searchParams.get('error');
-      if (errDesc) {
-        throw new Error(decodeURIComponent(errDesc.replace(/\+/g, ' ')));
-      }
-      const code = parsed.searchParams.get('code');
-      if (code) {
-        const { error: exErr } = await supabase.auth.exchangeCodeForSession(code);
-        if (exErr) throw exErr;
-        return true;
-      }
-      const hash = parsed.hash ? parsed.hash.replace(/^#/, '') : '';
-      if (hash) {
-        const hashParams = new URLSearchParams(hash);
-        const access_token = hashParams.get('access_token');
-        const refresh_token = hashParams.get('refresh_token');
-        if (access_token && refresh_token) {
-          const { error: sessErr } = await supabase.auth.setSession({
-            access_token,
-            refresh_token,
-          });
-          if (sessErr) throw sessErr;
-          return true;
-        }
-      }
-      return false;
-    } catch (err) {
-      throw err;
-    }
+    return redeemOAuthCallbackUrl(rawUrl);
   };
 
   const signInWithGoogle = async () => {
@@ -370,11 +341,7 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
   };
 
   const sendPasswordReset = async (email: string) => {
-    const redirectTo = Linking.createURL('auth/reset-password');
-    const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
-      redirectTo,
-    });
-    if (error) throw error;
+    await mobileApi.sendPasswordResetOtp(email.trim().toLowerCase());
   };
 
   const unlockWithBiometrics = async (): Promise<boolean> => {

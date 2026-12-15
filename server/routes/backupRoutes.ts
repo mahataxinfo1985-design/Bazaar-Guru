@@ -127,7 +127,7 @@ export function createBackupRouter(options?: {
   // SERVER-AUTHORITATIVE FULL BUSINESS BACKUP & RESTORE (MOBILE & WEB)
   // =========================================================================
 
-  // POST /api/backup/full/export — Collects complete business records from DB & exports .invbak / .json / .vyb
+  // POST /api/backup/full/export — Collects complete business records from DB & exports .invbak / .json / .csv
   router.post(
     '/full/export',
     requireAuth,
@@ -135,8 +135,8 @@ export function createBackupRouter(options?: {
     async (req: AuthenticatedRequest, res) => {
       try {
         const format = (req.body?.format || 'invbak') as BackupFormat;
-        if (!['invbak', 'json', 'vyb'].includes(format)) {
-          return res.status(400).json({ error: 'Unsupported backup format.', code: 'UNSUPPORTED_FORMAT' });
+        if (!['invbak', 'json', 'csv', 'vyb'].includes(format)) {
+          return res.status(400).json({ error: 'Unsupported backup format. Allowed: .invbak, .json, .csv', code: 'UNSUPPORTED_FORMAT' });
         }
         const exported = await fullBackupService.exportBackup(req.businessId!, req.userId!, format);
         return res.status(200).json(exported);

@@ -11,6 +11,14 @@ export interface InvitationEmailPayload {
   expiresAt: string;
 }
 
+export interface RawEmailPayload {
+  toEmail: string;
+  recipientName?: string;
+  subject: string;
+  html: string;
+  text: string;
+}
+
 export interface EmailDeliveryResult {
   ok: boolean;
   configured: boolean;
@@ -24,6 +32,7 @@ export interface EmailProvider {
   readonly name: string;
   isConfigured(): boolean;
   sendInvitationEmail(payload: InvitationEmailPayload): Promise<EmailDeliveryResult>;
+  sendEmail?(payload: RawEmailPayload): Promise<EmailDeliveryResult>;
 }
 
 function isLocalhostUrl(url: string): boolean {
@@ -152,6 +161,17 @@ export class BrevoEmailProvider implements EmailProvider {
   }
 
   public async sendInvitationEmail(payload: InvitationEmailPayload): Promise<EmailDeliveryResult> {
+    const { subject, html, text } = renderInvitationEmailTemplate(payload);
+    return this.sendEmail({
+      toEmail: payload.toEmail,
+      recipientName: payload.recipientName,
+      subject,
+      html,
+      text,
+    });
+  }
+
+  public async sendEmail(payload: RawEmailPayload): Promise<EmailDeliveryResult> {
     if (!this.isConfigured()) {
       return {
         ok: false,
@@ -162,8 +182,6 @@ export class BrevoEmailProvider implements EmailProvider {
         retryable: false,
       };
     }
-
-    const { subject, html, text } = renderInvitationEmailTemplate(payload);
 
     try {
       const response = await fetch('https://api.brevo.com/v3/smtp/email', {
@@ -184,9 +202,9 @@ export class BrevoEmailProvider implements EmailProvider {
               ...(payload.recipientName ? { name: payload.recipientName } : {}),
             },
           ],
-          subject,
-          htmlContent: html,
-          textContent: text,
+          subject: payload.subject,
+          htmlContent: payload.html,
+          textContent: payload.text,
         }),
       });
 
@@ -239,6 +257,17 @@ export class ResendEmailProvider implements EmailProvider {
   }
 
   public async sendInvitationEmail(payload: InvitationEmailPayload): Promise<EmailDeliveryResult> {
+    const { subject, html, text } = renderInvitationEmailTemplate(payload);
+    return this.sendEmail({
+      toEmail: payload.toEmail,
+      recipientName: payload.recipientName,
+      subject,
+      html,
+      text,
+    });
+  }
+
+  public async sendEmail(payload: RawEmailPayload): Promise<EmailDeliveryResult> {
     if (!this.isConfigured()) {
       return {
         ok: false,
@@ -248,8 +277,6 @@ export class ResendEmailProvider implements EmailProvider {
         retryable: false,
       };
     }
-
-    const { subject, html, text } = renderInvitationEmailTemplate(payload);
 
     try {
       const response = await fetch('https://api.resend.com/emails', {
@@ -261,9 +288,9 @@ export class ResendEmailProvider implements EmailProvider {
         body: JSON.stringify({
           from: this.fromAddress,
           to: [payload.toEmail],
-          subject,
-          html,
-          text,
+          subject: payload.subject,
+          html: payload.html,
+          text: payload.text,
         }),
       });
 
@@ -308,12 +335,16 @@ export class UnconfiguredEmailProvider implements EmailProvider {
   }
 
   public async sendInvitationEmail(_payload: InvitationEmailPayload): Promise<EmailDeliveryResult> {
+    return this.sendEmail({ toEmail: '', subject: '', html: '', text: '' });
+  }
+
+  public async sendEmail(_payload: RawEmailPayload): Promise<EmailDeliveryResult> {
     return {
       ok: false,
       configured: false,
       provider: this.name,
       error:
-        'Email invitation delivery is not configured on this server. Configure BREVO_API_KEY and BREVO_SENDER_EMAIL in server environment variables.',
+        'Email delivery is not configured on this server. Configure BREVO_API_KEY and BREVO_SENDER_EMAIL in server environment variables.',
       retryable: false,
     };
   }

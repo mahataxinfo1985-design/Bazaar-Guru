@@ -1941,19 +1941,46 @@ export class MobileSyncService {
       this.concurrency.assertExpectedVersion(body.version, existing.version);
     }
 
+    const nextOpening =
+      body.openingBalance !== undefined
+        ? Number(body.openingBalance)
+        : Number(existing?.openingBalance ?? 0);
+    const prevOpening = Number(existing?.openingBalance ?? 0);
+    const computedOutstanding =
+      body.outstandingBalance !== undefined
+        ? Number(body.outstandingBalance)
+        : existing
+        ? Number(existing.outstandingBalance ?? prevOpening) + (nextOpening - prevOpening)
+        : nextOpening;
+
     return this.store.upsertParty(businessId, {
       id: body.id || `pty_${crypto.randomUUID().slice(0, 12)}`,
       name: cleanName,
-      phone: String(body.phone || existing?.phone || ''),
-      email: body.email ?? existing?.email,
-      gstin: body.gstin ? body.gstin.trim().toUpperCase() : existing?.gstin,
-      billingAddress: String(body.billingAddress ?? existing?.billingAddress ?? ''),
-      shippingAddress: body.shippingAddress ?? existing?.shippingAddress,
-      state: String(body.state || existing?.state || 'Maharashtra'),
-      type: body.type === 'supplier' ? 'supplier' : 'customer',
-      openingBalance: Number(body.openingBalance ?? existing?.openingBalance ?? 0),
+      phone: body.phone !== undefined ? String(body.phone) : existing?.phone || '',
+      email:
+        body.email !== undefined
+          ? String(body.email).trim() || undefined
+          : existing?.email,
+      gstin:
+        body.gstin !== undefined
+          ? String(body.gstin).trim().toUpperCase() || undefined
+          : existing?.gstin,
+      billingAddress:
+        body.billingAddress !== undefined
+          ? String(body.billingAddress)
+          : existing?.billingAddress || '',
+      shippingAddress:
+        body.shippingAddress !== undefined
+          ? String(body.shippingAddress).trim() || undefined
+          : existing?.shippingAddress,
+      state:
+        body.state !== undefined
+          ? String(body.state).trim() || 'Maharashtra'
+          : existing?.state || 'Maharashtra',
+      type: body.type === 'supplier' ? 'supplier' : existing?.type === 'supplier' && body.type !== 'customer' ? 'supplier' : 'customer',
+      openingBalance: Number.isFinite(nextOpening) ? nextOpening : 0,
       openingBalanceType: body.openingBalanceType || existing?.openingBalanceType || 'debit',
-      outstandingBalance: Number(body.outstandingBalance ?? existing?.outstandingBalance ?? body.openingBalance ?? 0),
+      outstandingBalance: Number.isFinite(computedOutstanding) ? computedOutstanding : 0,
       version: existing ? Number(existing.version || 1) + 1 : 1,
     });
   }

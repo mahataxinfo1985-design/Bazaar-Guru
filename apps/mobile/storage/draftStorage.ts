@@ -1,4 +1,5 @@
 import * as FileSystem from 'expo-file-system/legacy';
+import { File, Directory, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 import type { InvoiceType } from '@shared-types';
 
@@ -29,9 +30,33 @@ export interface LocalInvoiceDraft {
 
 const memoryDrafts = new Map<string, LocalInvoiceDraft[]>();
 
-function draftFilePath(businessId: string): string {
+function draftFileName(businessId: string): string {
   const safeBiz = businessId.replace(/[^a-zA-Z0-9_-]/g, '');
-  return `${FileSystem.documentDirectory}bg_unconfirmed_drafts_${safeBiz}.json`;
+  return `bg_unconfirmed_drafts_${safeBiz}.json`;
+}
+
+function draftFilePath(businessId: string): string {
+  const dir = FileSystem.documentDirectory || FileSystem.cacheDirectory || '';
+  return `${dir}${draftFileName(businessId)}`;
+}
+
+async function persistDraftsJson(businessId: string, list: LocalInvoiceDraft[]): Promise<void> {
+  const raw = JSON.stringify(list);
+  const name = draftFileName(businessId);
+  try {
+    const dir = new Directory(Paths.document);
+    if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
+    const file = new File(dir, name);
+    file.create({ intermediates: true, overwrite: true });
+    await file.write(raw);
+    return;
+  } catch {
+    // legacy fallback
+  }
+  const dir = FileSystem.documentDirectory || FileSystem.cacheDirectory;
+  if (!dir) return;
+  await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+  await FileSystem.writeAsStringAsync(`${dir}${name}`, raw);
 }
 
 export async function loadUnconfirmedDrafts(businessId: string): Promise<LocalInvoiceDraft[]> {
@@ -40,6 +65,15 @@ export async function loadUnconfirmedDrafts(businessId: string): Promise<LocalIn
     return memoryDrafts.get(businessId) || [];
   }
   try {
+    try {
+      const modernFile = new File(Paths.document, draftFileName(businessId));
+      if (modernFile.exists) {
+        const parsed = JSON.parse(await modernFile.text());
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // fall through to legacy path check
+    }
     const uri = draftFilePath(businessId);
     const info = await FileSystem.getInfoAsync(uri);
     if (!info.exists) return [];
@@ -58,7 +92,7 @@ export async function saveUnconfirmedDraft(draft: LocalInvoiceDraft): Promise<Lo
     memoryDrafts.set(draft.businessId, next);
     return next;
   }
-  await FileSystem.writeAsStringAsync(draftFilePath(draft.businessId), JSON.stringify(next));
+  await persistDraftsJson(draft.businessId, next);
   return next;
 }
 
@@ -69,6 +103,6 @@ export async function removeUnconfirmedDraft(businessId: string, draftId: string
     memoryDrafts.set(businessId, next);
     return next;
   }
-  await FileSystem.writeAsStringAsync(draftFilePath(businessId), JSON.stringify(next));
+  await persistDraftsJson(businessId, next);
   return next;
 }

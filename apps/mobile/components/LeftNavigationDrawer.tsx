@@ -18,6 +18,8 @@ import {
   BarChart3,
   BookOpen,
   Boxes,
+  ChevronDown,
+  ChevronRight,
   DatabaseBackup,
   FolderKanban,
   Landmark,
@@ -28,7 +30,6 @@ import {
   UserPlus,
   Users,
   Wallet,
-  Warehouse,
   X,
 } from 'lucide-react-native';
 import { useAuthBusiness } from '../providers/AuthBusinessProvider';
@@ -37,20 +38,39 @@ import { BG_COLORS } from '../theme/tokens';
 
 const DRAWER_WIDTH = Math.min(Math.round(Dimensions.get('window').width * 0.74), 282);
 
+interface NavLeafItem {
+  key: string;
+  label: string;
+  icon: any;
+  route: string;
+  params?: Record<string, string>;
+  visible: boolean;
+}
+
+interface NavGroupItem {
+  key: string;
+  label: string;
+  icon: any;
+  visible: boolean;
+  children?: Array<{
+    key: string;
+    label: string;
+    route: string;
+    params?: Record<string, string>;
+  }>;
+  route?: string;
+  params?: Record<string, string>;
+}
+
 export function LeftNavigationDrawer() {
   const router = useRouter();
   const pathname = usePathname();
   const drawerOpen = useAppStore((s) => s.drawerOpen);
   const setDrawerOpen = useAppStore((s) => s.setDrawerOpen);
 
-  const {
-    user,
-    activeBusinessRole,
-    can,
-    signOut,
-  } = useAuthBusiness();
-
+  const { user, can, signOut } = useAuthBusiness();
   const translateX = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     Animated.timing(translateX, {
@@ -69,15 +89,11 @@ export function LeftNavigationDrawer() {
     }
   };
 
-  const navItems: Array<{
-    key: string;
-    label: string;
-    icon: any;
-    route: string;
-    params?: Record<string, string>;
-    visible: boolean;
-    badge?: string;
-  }> = [
+  const toggleGroup = (key: string) => {
+    setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const navItems: NavGroupItem[] = [
     {
       key: 'dashboard',
       label: 'Dashboard',
@@ -102,6 +118,31 @@ export function LeftNavigationDrawer() {
       visible: can('view', 'purchases'),
     },
     {
+      key: 'banking_group',
+      label: 'Payments & Banking',
+      icon: Landmark,
+      visible: can('view', 'banking'),
+      children: [
+        {
+          key: 'payments_in_out',
+          label: 'Payments & Receipts',
+          route: '/screens/payments-expenses',
+          params: { section: 'payment' },
+        },
+        {
+          key: 'bank_accounts',
+          label: 'Bank Accounts',
+          route: '/screens/payments-expenses',
+          params: { section: 'bank' },
+        },
+        {
+          key: 'cheques_transfers',
+          label: 'Cheques, Transfers & Recon',
+          route: '/screens/banking-hub',
+        },
+      ],
+    },
+    {
       key: 'parties',
       label: 'Customers & Suppliers',
       icon: Users,
@@ -109,56 +150,41 @@ export function LeftNavigationDrawer() {
       visible: can('view', 'parties'),
     },
     {
-      key: 'inventory',
+      key: 'inventory_group',
       label: 'Product Inventory',
       icon: Boxes,
-      route: '/(tabs)/inventory',
       visible: can('view', 'inventory'),
+      children: [
+        {
+          key: 'inventory_catalog',
+          label: 'Catalog & Stock Ledger',
+          route: '/(tabs)/inventory',
+        },
+        {
+          key: 'inventory_ops',
+          label: 'Godowns, Transfers & Batches',
+          route: '/screens/inventory-ops',
+        },
+      ],
     },
     {
-      key: 'inventory_ops',
-      label: 'Godowns, Transfers & Batches',
-      icon: Warehouse,
-      route: '/screens/inventory-ops',
-      visible: can('view', 'inventory'),
-    },
-    {
-      key: 'banking',
-      label: 'Payments & Banking',
-      icon: Landmark,
-      route: '/screens/payments-expenses',
-      params: { section: 'payment' },
-      visible: can('view', 'banking'),
-    },
-    {
-      key: 'banking_hub',
-      label: 'Cheques, Transfers & Recon',
-      icon: Landmark,
-      route: '/screens/banking-hub',
-      visible: can('view', 'banking'),
-    },
-    {
-      key: 'expenses',
-      label: 'Expenses',
-      icon: Wallet,
-      route: '/screens/payments-expenses',
-      params: { section: 'expense' },
-      visible: can('view', 'expenses'),
-    },
-    {
-      key: 'accounting',
+      key: 'accounting_group',
       label: 'Accounting & Ledgers',
       icon: BookOpen,
-      route: '/screens/accounting-reports',
-      params: { tab: 'pnl' },
       visible: can('view', 'accounting'),
-    },
-    {
-      key: 'accounting_ops',
-      label: 'Manual JVs & Financial Periods',
-      icon: BookOpen,
-      route: '/screens/accounting-ops',
-      visible: can('view', 'accounting'),
+      children: [
+        {
+          key: 'accounting_ledgers',
+          label: 'General Ledger & P&L',
+          route: '/screens/accounting-reports',
+          params: { tab: 'general_ledger' },
+        },
+        {
+          key: 'accounting_ops',
+          label: 'Manual JVs & Financial Periods',
+          route: '/screens/accounting-ops',
+        },
+      ],
     },
     {
       key: 'reports',
@@ -167,13 +193,6 @@ export function LeftNavigationDrawer() {
       route: '/screens/accounting-reports',
       params: { tab: 'tax' },
       visible: can('view', 'reports'),
-    },
-    {
-      key: 'backup',
-      label: 'Backup & Restore (.invbak / .vyb)',
-      icon: DatabaseBackup,
-      route: '/screens/backup-manager',
-      visible: can('view', 'settings'),
     },
     {
       key: 'team',
@@ -190,6 +209,20 @@ export function LeftNavigationDrawer() {
       visible: true,
     },
     {
+      key: 'expenses',
+      label: 'Expenses',
+      icon: Wallet,
+      route: '/screens/expenses',
+      visible: can('view', 'expenses'),
+    },
+    {
+      key: 'backup',
+      label: 'Backup & Restore',
+      icon: DatabaseBackup,
+      route: '/screens/backup-manager',
+      visible: can('view', 'settings'),
+    },
+    {
       key: 'settings',
       label: 'Settings Centre',
       icon: Settings,
@@ -198,98 +231,156 @@ export function LeftNavigationDrawer() {
     },
   ];
 
+  const isRouteActive = (key: string) =>
+    (key === 'dashboard' && pathname.includes('dashboard')) ||
+    (key === 'sales' && pathname.includes('invoices')) ||
+    (key === 'parties' && pathname.includes('parties')) ||
+    (key === 'inventory_catalog' && pathname.includes('inventory') && !pathname.includes('ops')) ||
+    (key === 'inventory_ops' && pathname.includes('inventory-ops')) ||
+    (key === 'cheques_transfers' && pathname.includes('banking-hub')) ||
+    ((key === 'payments_in_out' || key === 'bank_accounts') && pathname.includes('payments-expenses')) ||
+    (key === 'accounting_ops' && pathname.includes('accounting-ops')) ||
+    (key === 'accounting_ledgers' && pathname.includes('accounting-reports')) ||
+    (key === 'expenses' && pathname.includes('expenses')) ||
+    (key === 'backup' && pathname.includes('backup-manager')) ||
+    pathname.includes(key);
+
   return (
-    <>
-      <Modal
-        visible={drawerOpen}
-        transparent
-        animationType="none"
-        statusBarTranslucent
-        onRequestClose={() => setDrawerOpen(false)}
-      >
-        <View style={styles.overlayRoot}>
-          <Pressable style={styles.backdrop} onPress={() => setDrawerOpen(false)} />
+    <Modal
+      visible={drawerOpen}
+      transparent
+      animationType="none"
+      statusBarTranslucent
+      onRequestClose={() => setDrawerOpen(false)}
+    >
+      <View style={styles.overlayRoot}>
+        <Pressable style={styles.backdrop} onPress={() => setDrawerOpen(false)} />
 
-          <Animated.View
-            style={[
-              styles.drawerPanel,
-              { width: DRAWER_WIDTH, transform: [{ translateX }] },
-            ]}
-          >
-            <SafeAreaView style={styles.drawerSafe} edges={['top', 'left', 'bottom']}>
-              {/* Centered Logo Header */}
-              <View style={styles.header}>
-                <View style={{ width: 32 }} />
-                <Image
-                  source={require('../assets/logo.png')}
-                  style={styles.logo}
-                />
-                <TouchableOpacity
-                  onPress={() => setDrawerOpen(false)}
-                  style={styles.closeBtn}
-                  accessibilityLabel="Close menu"
-                >
-                  <X size={20} color={BG_COLORS.muted} />
-                </TouchableOpacity>
-              </View>
-
-              {/* Scrollable Navigation List */}
-              <ScrollView
-                style={{ flex: 1 }}
-                contentContainerStyle={styles.navList}
-                showsVerticalScrollIndicator={false}
+        <Animated.View
+          style={[
+            styles.drawerPanel,
+            { width: DRAWER_WIDTH, transform: [{ translateX }] },
+          ]}
+        >
+          <SafeAreaView style={styles.drawerSafe} edges={['top', 'left', 'bottom']}>
+            {/* Centered Logo Header */}
+            <View style={styles.header}>
+              <View style={{ width: 32 }} />
+              <Image source={require('../assets/logo.png')} style={styles.logo} />
+              <TouchableOpacity
+                onPress={() => setDrawerOpen(false)}
+                style={styles.closeBtn}
+                accessibilityLabel="Close menu"
               >
-                {navItems
-                  .filter((i) => i.visible)
-                  .map((item) => {
-                    const Icon = item.icon;
-                    const active =
-                      (item.key === 'dashboard' && pathname.includes('dashboard')) ||
-                      (item.key === 'sales' && pathname.includes('invoices')) ||
-                      (item.key === 'parties' && pathname.includes('parties')) ||
-                      (item.key === 'inventory' && pathname.includes('inventory')) ||
-                      pathname.includes(item.key);
-                    return (
-                      <TouchableOpacity
-                        key={item.key}
-                        onPress={() => navigateTo(item.route, item.params)}
-                        style={[styles.navRow, active && styles.navRowActive]}
-                        activeOpacity={0.75}
-                      >
-                        <Icon
-                          size={19}
-                          color={active ? BG_COLORS.blue : BG_COLORS.muted}
-                        />
-                        <Text style={[styles.navLabel, active && styles.navLabelActive]}>
-                          {item.label}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-              </ScrollView>
+                <X size={20} color={BG_COLORS.muted} />
+              </TouchableOpacity>
+            </View>
 
-              {/* User Account & Sign Out Footer */}
-              <View style={styles.footer}>
-                <Text style={styles.userEmail} numberOfLines={1}>
-                  {user?.email || 'Authenticated User'}
-                </Text>
-                <TouchableOpacity
-                  onPress={() => {
-                    setDrawerOpen(false);
-                    void signOut();
-                  }}
-                  style={styles.signOutBtn}
-                  activeOpacity={0.8}
-                >
-                  <LogOut size={16} color={BG_COLORS.red} />
-                  <Text style={styles.signOutText}>Sign Out</Text>
-                </TouchableOpacity>
-              </View>
-            </SafeAreaView>
-          </Animated.View>
-        </View>
-      </Modal>
-    </>
+            {/* Scrollable Navigation List */}
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={styles.navList}
+              showsVerticalScrollIndicator={false}
+            >
+              {navItems
+                .filter((i) => i.visible)
+                .map((item) => {
+                  const Icon = item.icon;
+                  if (item.children?.length) {
+                    const groupOpen = Boolean(expandedGroups[item.key]);
+                    const anyChildActive = item.children.some((c) => isRouteActive(c.key));
+                    return (
+                      <View key={item.key}>
+                        <TouchableOpacity
+                          onPress={() => toggleGroup(item.key)}
+                          style={[styles.navRow, anyChildActive && styles.navRowActive]}
+                          activeOpacity={0.75}
+                        >
+                          <Icon
+                            size={19}
+                            color={anyChildActive ? BG_COLORS.blue : BG_COLORS.muted}
+                          />
+                          <Text style={[styles.navLabel, anyChildActive && styles.navLabelActive]}>
+                            {item.label}
+                          </Text>
+                          {groupOpen ? (
+                            <ChevronDown size={16} color={BG_COLORS.muted} />
+                          ) : (
+                            <ChevronRight size={16} color={BG_COLORS.muted} />
+                          )}
+                        </TouchableOpacity>
+                        {groupOpen ? (
+                          <View style={styles.subGroup}>
+                            {item.children.map((child) => {
+                              const childActive = isRouteActive(child.key);
+                              return (
+                                <TouchableOpacity
+                                  key={child.key}
+                                  onPress={() => navigateTo(child.route, child.params)}
+                                  style={[styles.subNavRow, childActive && styles.subNavRowActive]}
+                                  activeOpacity={0.75}
+                                >
+                                  <View
+                                    style={[
+                                      styles.subDot,
+                                      childActive && { backgroundColor: BG_COLORS.blue },
+                                    ]}
+                                  />
+                                  <Text
+                                    style={[
+                                      styles.subNavLabel,
+                                      childActive && styles.navLabelActive,
+                                    ]}
+                                  >
+                                    {child.label}
+                                  </Text>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+                        ) : null}
+                      </View>
+                    );
+                  }
+
+                  const active = isRouteActive(item.key);
+                  return (
+                    <TouchableOpacity
+                      key={item.key}
+                      onPress={() => navigateTo(item.route!, item.params)}
+                      style={[styles.navRow, active && styles.navRowActive]}
+                      activeOpacity={0.75}
+                    >
+                      <Icon size={19} color={active ? BG_COLORS.blue : BG_COLORS.muted} />
+                      <Text style={[styles.navLabel, active && styles.navLabelActive]}>
+                        {item.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+            </ScrollView>
+
+            {/* User Account & Sign Out Footer */}
+            <View style={styles.footer}>
+              <Text style={styles.userEmail} numberOfLines={1}>
+                {user?.email || 'Authenticated User'}
+              </Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setDrawerOpen(false);
+                  void signOut();
+                }}
+                style={styles.signOutBtn}
+                activeOpacity={0.8}
+              >
+                <LogOut size={16} color={BG_COLORS.red} />
+                <Text style={styles.signOutText}>Sign Out</Text>
+              </TouchableOpacity>
+            </View>
+          </SafeAreaView>
+        </Animated.View>
+      </View>
+    </Modal>
   );
 }
 
@@ -331,45 +422,6 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     backgroundColor: BG_COLORS.surface,
   },
-  bizBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    backgroundColor: BG_COLORS.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: BG_COLORS.border,
-  },
-  bizIcon: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
-    backgroundColor: BG_COLORS.blueSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  bizName: { fontSize: 13, fontWeight: '800', color: BG_COLORS.navy },
-  bizMeta: { fontSize: 11, color: BG_COLORS.muted, marginTop: 1 },
-  quickWrap: {
-    paddingHorizontal: 12,
-    paddingTop: 10,
-    paddingBottom: 4,
-  },
-  quickBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    backgroundColor: BG_COLORS.orange,
-    borderRadius: 10,
-    paddingVertical: 10,
-  },
-  quickBtnText: {
-    color: BG_COLORS.white,
-    fontSize: 13,
-    fontWeight: '800',
-  },
   navList: {
     padding: 10,
     gap: 3,
@@ -396,6 +448,35 @@ const styles = StyleSheet.create({
   navLabelActive: {
     color: BG_COLORS.blueDark,
     fontWeight: '800',
+  },
+  subGroup: {
+    paddingLeft: 26,
+    paddingRight: 6,
+    paddingVertical: 2,
+    gap: 2,
+  },
+  subNavRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+  },
+  subNavRowActive: {
+    backgroundColor: BG_COLORS.blueSoft,
+  },
+  subDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 99,
+    backgroundColor: BG_COLORS.border,
+  },
+  subNavLabel: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: BG_COLORS.muted,
+    flex: 1,
   },
   footer: {
     borderTopWidth: 1,

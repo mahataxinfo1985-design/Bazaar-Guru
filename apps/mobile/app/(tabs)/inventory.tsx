@@ -11,12 +11,13 @@ import {
 } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Pencil, Plus, ScanBarcode, Trash2, X } from 'lucide-react-native';
+import { Download, Pencil, Plus, ScanBarcode, Trash2, X } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { useAppStore } from '../../store/useAppStore';
 import { mobileApi } from '../../lib/api';
+import { exportMobileTable } from '../../lib/tableExport';
 import { BG_COLORS } from '../../theme/tokens';
 import {
   Badge,
@@ -207,6 +208,86 @@ export default function InventoryTab() {
             />
           }
         />
+
+        {/* Per-page Add Product + Export Actions */}
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          {can('create', 'inventory') ? (
+            <View style={{ flex: 1.5 }}>
+              <PrimaryButton
+                title="Add Item"
+                icon={<Plus size={15} color="#FFF" />}
+                onPress={() => {
+                  setEditingItemId(null);
+                  setEditingVersion(undefined);
+                  setName('');
+                  setHsnOrSac('');
+                  setUnitPrice('0');
+                  setGstRate('18');
+                  setStockQty('0');
+                  setBarcode('');
+                  setAddOpen(true);
+                }}
+              />
+            </View>
+          ) : null}
+          <View style={{ flex: 0.85 }}>
+            <OutlineButton
+              title="CSV"
+              icon={<Download size={13} color={BG_COLORS.navy} />}
+              onPress={() => {
+                if (items.length === 0) {
+                  Alert.alert('Nothing to Export', 'No products match your filter.');
+                  return;
+                }
+                void exportMobileTable({
+                  filenameBase: 'BazaarGuru_Inventory_Catalog',
+                  sheetName: 'Inventory',
+                  format: 'csv',
+                  rows: items.map((it) => ({
+                    Name: it.name,
+                    Type: it.itemType || 'goods',
+                    HSN_SAC: it.itemType === 'service' ? it.sacCode || '' : it.hsnCode || '',
+                    Unit: it.unit || 'PCS',
+                    SellingPrice: it.unitPrice,
+                    PurchasePrice: it.purchasePrice || 0,
+                    GSTRate: it.gstRate,
+                    StockQty: it.stockQty,
+                    Barcode: it.barcode || '',
+                  })),
+                }).catch((err: any) => Alert.alert('Export Failed', err?.message || 'Unable to export CSV.'));
+              }}
+            />
+          </View>
+          <View style={{ flex: 0.85 }}>
+            <OutlineButton
+              title="Excel"
+              color={BG_COLORS.green}
+              icon={<Download size={13} color={BG_COLORS.green} />}
+              onPress={() => {
+                if (items.length === 0) {
+                  Alert.alert('Nothing to Export', 'No products match your filter.');
+                  return;
+                }
+                void exportMobileTable({
+                  filenameBase: 'BazaarGuru_Inventory_Catalog',
+                  sheetName: 'Inventory',
+                  format: 'xlsx',
+                  rows: items.map((it) => ({
+                    Name: it.name,
+                    Type: it.itemType || 'goods',
+                    HSN_SAC: it.itemType === 'service' ? it.sacCode || '' : it.hsnCode || '',
+                    Unit: it.unit || 'PCS',
+                    SellingPrice: it.unitPrice,
+                    PurchasePrice: it.purchasePrice || 0,
+                    GSTRate: it.gstRate,
+                    StockQty: it.stockQty,
+                    Barcode: it.barcode || '',
+                  })),
+                }).catch((err: any) => Alert.alert('Export Failed', err?.message || 'Unable to export Excel.'));
+              }}
+            />
+          </View>
+        </View>
 
         <BgInput
           value={query}

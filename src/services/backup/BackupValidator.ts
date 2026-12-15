@@ -11,6 +11,7 @@ export class BackupValidator {
     }
     if (lower.endsWith('.vyb') || lower.endsWith('.zip')) return 'vyb';
     if (lower.endsWith('.invbak')) return 'invbak';
+    if (lower.endsWith('.csv')) return 'csv';
     return 'json';
   }
 

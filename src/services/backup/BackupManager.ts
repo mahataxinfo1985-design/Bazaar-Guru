@@ -4,6 +4,7 @@ import { VybImportAdapter } from './VybImportAdapter';
 import { BackupValidator } from './BackupValidator';
 import { BackupRestorer } from './BackupRestorer';
 import { BackupMigrationService } from './BackupMigrationService';
+import { parseCsvToBackupData, serializeBackupToCsv } from './csvBackupCodec';
 import {
   BackupFormat,
   UnifiedRestoreMode,
@@ -20,15 +21,40 @@ export class BackupManager {
   public readonly migrationService = new BackupMigrationService();
 
   public async exportBackup(
-    format: 'invbak' | 'json',
+    format: 'invbak' | 'json' | 'csv',
     businessName?: string
-  ): Promise<{ filename: string; format: 'invbak' | 'json'; checksum?: string; notice?: string }> {
+  ): Promise<{ filename: string; format: 'invbak' | 'json' | 'csv'; checksum?: string; notice?: string }> {
     if (format === 'json') {
       const res = await this.jsonAdapter.exportBackup(businessName);
       return {
         filename: res.filename,
         format: 'json',
         checksum: res.checksum,
+      };
+    }
+
+    if (format === 'csv') {
+      const payload = await this.invBak.buildPayload(businessName);
+      const csvStr = serializeBackupToCsv(payload.data);
+      const safeName = (payload.metadata.businessName || 'BazaarGuru_Business').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const dateStr = new Date().toISOString().split('T')[0];
+      const filename = `${safeName}_Backup_${dateStr}.csv`;
+      if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+        const blob = new Blob([csvStr], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.setAttribute('href', url);
+        link.setAttribute('download', filename);
+        link.style.visibility = 'hidden';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+      }
+      return {
+        filename,
+        format: 'csv',
+        checksum: payload.metadata.checksum,
       };
     }
 
@@ -48,6 +74,94 @@ export class BackupManager {
     let preview: UnifiedRestorePreview;
     if (detected === 'vyb') {
       preview = await this.vybImport.previewAndParse(buffer, file.name);
+    } else if (detected === 'csv') {
+      const text = new TextDecoder('utf-8').decode(buffer);
+      const parsedData = parseCsvToBackupData(text);
+      if (!parsedData) {
+        preview = {
+          valid: false,
+          format: 'csv',
+          schemaVersionLabel: 'CSV Backup (Invalid)',
+          checksumMatch: false,
+          schemaCompatible: false,
+          metadata: {
+            version: '3.0',
+            generator: 'BazaarGuru_Backup_Engine' as const,
+            businessId: '',
+            businessName: 'Invalid CSV',
+            gstin: '',
+            exportedAt: new Date().toISOString(),
+            schemaVersion: 5,
+            environment: 'production',
+            checksum: '',
+            counts: {} as any,
+          },
+          summary: {
+            businessName: 'Invalid CSV',
+            gstin: '',
+            exportDate: new Date().toISOString(),
+            totalRecords: 0,
+            details: {},
+          },
+          warnings: [],
+          validationErrors: ['Unable to recognize Bazaar-Guru CSV backup columns or rows.'],
+        };
+      } else {
+        const countsMap: Record<string, number> = {
+          parties: parsedData.parties?.length || 0,
+          items: parsedData.items?.length || 0,
+          warehouses: parsedData.warehouses?.length || 0,
+          invoices: parsedData.invoices?.length || 0,
+          expenses: parsedData.expenses?.length || 0,
+          accounts: parsedData.accounts?.length || 0,
+          journalEntries: parsedData.journalEntries?.length || 0,
+          paymentVouchers: parsedData.paymentVouchers?.length || 0,
+          stockMovements: parsedData.stockMovements?.length || 0,
+          inventoryLayers: parsedData.inventoryLayers?.length || 0,
+          productBatches: parsedData.productBatches?.length || 0,
+          stockTransfers: parsedData.stockTransfers?.length || 0,
+          stockAdjustments: parsedData.stockAdjustments?.length || 0,
+          accountingPeriods: parsedData.accountingPeriods?.length || 0,
+          bankAccounts: parsedData.bankAccounts?.length || 0,
+          cashAccounts: parsedData.cashAccounts?.length || 0,
+          fundTransfers: parsedData.fundTransfers?.length || 0,
+          chequeRecords: parsedData.chequeRecords?.length || 0,
+        };
+        const totalRecords = Object.values(countsMap).reduce((s, n) => s + n, 0);
+        const syntheticPayload = {
+          metadata: {
+            version: '3.0' as const,
+            generator: 'BazaarGuru_Backup_Engine' as const,
+            businessId: '',
+            businessName: parsedData.profile?.name || 'CSV Imported Business',
+            gstin: parsedData.profile?.gstin || '',
+            exportedAt: new Date().toISOString(),
+            schemaVersion: 5,
+            environment: 'production',
+            checksum: '',
+            counts: countsMap,
+          },
+          data: parsedData,
+        };
+        preview = {
+          valid: true,
+          format: 'csv',
+          schemaVersionLabel: 'Bazaar-Guru CSV Backup',
+          checksumMatch: true,
+          schemaCompatible: true,
+          metadata: syntheticPayload.metadata as any,
+          summary: {
+            businessName: syntheticPayload.metadata.businessName,
+            gstin: syntheticPayload.metadata.gstin,
+            exportDate: syntheticPayload.metadata.exportedAt,
+            totalRecords,
+            details: countsMap,
+          },
+          warnings: [],
+          validationErrors: [],
+          parsedBackup: syntheticPayload as any,
+        };
+      }
     } else {
       const text = new TextDecoder('utf-8').decode(buffer);
       preview =

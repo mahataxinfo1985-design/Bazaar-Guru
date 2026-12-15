@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
+  Modal,
+  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -9,17 +11,31 @@ import {
   View,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { BadgeIndianRupee, Plus, Share2 } from 'lucide-react-native';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  BadgeIndianRupee,
+  Copy,
+  Download,
+  MoreVertical,
+  Pencil,
+  Plus,
+  Share2,
+  Trash2,
+  X,
+} from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { useAppStore } from '../../store/useAppStore';
+import { mobileApi } from '../../lib/api';
+import { exportMobileTable } from '../../lib/tableExport';
 import { BG_COLORS } from '../../theme/tokens';
 import {
   Badge,
   BgCard,
   BgInput,
   ConnectionBanner,
+  OutlineButton,
   PrimaryButton,
   SectionHeader,
 } from '../../components/ui';
@@ -32,6 +48,7 @@ import {
 
 export default function InvoicesTab() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const params = useLocalSearchParams<{ filter?: string }>();
   const { activeBusinessId, isOnline, can } = useAuthBusiness();
   const lastSyncedAt = useAppStore((s) => s.lastSyncedAt);
@@ -40,6 +57,68 @@ export default function InvoicesTab() {
   const [filterType, setFilterType] = useState<'ALL' | 'SALES' | 'PURCHASE' | 'QUOTATION' | 'CHALLAN' | 'NOTE'>('ALL');
   const [query, setQuery] = useState('');
   const [drafts, setDrafts] = useState<LocalInvoiceDraft[]>([]);
+  const [menuInvoice, setMenuInvoice] = useState<any | null>(null);
+  const [exporting, setExporting] = useState(false);
+
+  const createDocTypeForFilter =
+    filterType === 'PURCHASE'
+      ? 'Purchase Invoice'
+      : filterType === 'QUOTATION'
+      ? 'Quotation'
+      : filterType === 'CHALLAN'
+      ? 'Delivery Challan'
+      : filterType === 'NOTE'
+      ? 'Credit Note'
+      : 'Tax Invoice';
+
+  const createLabelForFilter =
+    filterType === 'PURCHASE'
+      ? 'New Purchase Bill'
+      : filterType === 'QUOTATION'
+      ? 'New Quotation'
+      : filterType === 'CHALLAN'
+      ? 'New Challan'
+      : filterType === 'NOTE'
+      ? 'New Cr / Dr Note'
+      : 'New Sales Invoice';
+
+  const handleExportRegister = async (format: 'csv' | 'xlsx') => {
+    if (filtered.length === 0) {
+      Alert.alert('Nothing to Export', 'No documents match your filter.');
+      return;
+    }
+    setExporting(true);
+    try {
+      const res = await exportMobileTable({
+        filenameBase: filterType === 'PURCHASE' ? 'BazaarGuru_Purchase_Register' : 'BazaarGuru_Sales_Register',
+        sheetName: filterType === 'PURCHASE' ? 'Purchases' : 'Invoices',
+        format,
+        rows: filtered.map((inv) => {
+          const p = data?.parties.find((x) => x.id === inv.partyId);
+          return {
+            Number: inv.invoiceNumber,
+            Type: inv.type,
+            Date: inv.date,
+            Party: p?.name || '',
+            GSTIN: p?.gstin || '',
+            Taxable: inv.taxableAmount,
+            Tax: Number(inv.cgst || 0) + Number(inv.sgst || 0) + Number(inv.igst || 0),
+            GrandTotal: inv.grandTotal,
+            Paid: inv.amountReceived,
+            BalanceDue: inv.balanceDue,
+            Status: inv.status === 'Cancelled' ? 'Cancelled' : inv.paymentStatus,
+          };
+        }),
+      });
+      if (!res.shared) {
+        Alert.alert('Export Ready', `Saved ${res.filename}`);
+      }
+    } catch (err: any) {
+      Alert.alert('Export Error', err?.message || 'Unable to export register.');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   useEffect(() => {
     if (params.filter === 'SALES' || params.filter === 'PURCHASE' || params.filter === 'QUOTATION' || params.filter === 'CHALLAN' || params.filter === 'NOTE' || params.filter === 'ALL') {
@@ -85,6 +164,39 @@ export default function InvoicesTab() {
           title={filterType === 'PURCHASE' ? 'Purchase Bills & Orders' : 'Sales & Tax Documents'}
           subtitle="Sales Invoices, Quotations, Challans, Purchases & Notes"
         />
+
+        {/* Per-page Creation + Export Actions */}
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          {(filterType === 'PURCHASE' ? can('create', 'purchases') : can('create', 'sales')) ? (
+            <View style={{ flex: 1.6 }}>
+              <PrimaryButton
+                title={createLabelForFilter}
+                icon={<Plus size={15} color="#FFF" />}
+                onPress={() =>
+                  router.push({
+                    pathname: '/screens/create-invoice',
+                    params: { type: createDocTypeForFilter },
+                  })
+                }
+              />
+            </View>
+          ) : null}
+          <View style={{ flex: 0.9 }}>
+            <OutlineButton
+              title={exporting ? '...' : 'CSV'}
+              onPress={() => void handleExportRegister('csv')}
+              icon={<Download size={13} color={BG_COLORS.navy} />}
+            />
+          </View>
+          <View style={{ flex: 0.9 }}>
+            <OutlineButton
+              title={exporting ? '...' : 'Excel'}
+              color={BG_COLORS.green}
+              onPress={() => void handleExportRegister('xlsx')}
+              icon={<Download size={13} color={BG_COLORS.green} />}
+            />
+          </View>
+        </View>
 
         <BgInput
           value={query}
@@ -210,7 +322,7 @@ export default function InvoicesTab() {
                   <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
                     Balance Due: <Text style={{ fontWeight: '700', color: BG_COLORS.navy }}>{formatINRCurrency(inv.balanceDue)}</Text>
                   </Text>
-                  <View style={{ flexDirection: 'row', gap: 14 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
                     <TouchableOpacity
                       style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
                       onPress={() =>
@@ -242,6 +354,13 @@ export default function InvoicesTab() {
                       <Share2 size={13} color={BG_COLORS.orange} />
                       <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.orange }}>Share PDF</Text>
                     </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => setMenuInvoice(inv)}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      accessibilityLabel={`Actions for invoice ${inv.invoiceNumber}`}
+                    >
+                      <MoreVertical size={17} color={BG_COLORS.navy} />
+                    </TouchableOpacity>
                   </View>
                 </View>
               </BgCard>
@@ -249,6 +368,114 @@ export default function InvoicesTab() {
           })
         )}
       </ScrollView>
+
+      {/* 3-Dot Document Action Popover (Edit / Duplicate / Cancel / Delete) */}
+      <Modal
+        visible={Boolean(menuInvoice)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMenuInvoice(null)}
+      >
+        <Pressable style={styles.menuBackdrop} onPress={() => setMenuInvoice(null)}>
+          <Pressable style={styles.menuCard} onPress={() => {}}>
+            <Text style={styles.menuTitle} numberOfLines={1}>
+              #{menuInvoice?.invoiceNumber} • {menuInvoice?.type}
+            </Text>
+
+            {menuInvoice?.status === 'Active' && can('edit', 'sales') ? (
+              <TouchableOpacity
+                style={styles.menuItem}
+                onPress={() => {
+                  const id = menuInvoice.id;
+                  setMenuInvoice(null);
+                  router.push({ pathname: '/screens/create-invoice', params: { editInvoiceId: id } });
+                }}
+              >
+                <Pencil size={16} color={BG_COLORS.blue} />
+                <Text style={styles.menuItemText}>Edit invoice</Text>
+              </TouchableOpacity>
+            ) : null}
+
+            {can('create', 'sales') ? (
+              <TouchableOpacity
+                style={styles.menuItem}
+                onPress={() => {
+                  const id = menuInvoice.id;
+                  setMenuInvoice(null);
+                  router.push({ pathname: '/screens/create-invoice', params: { duplicateInvoiceId: id } });
+                }}
+              >
+                <Copy size={16} color={BG_COLORS.green} />
+                <Text style={styles.menuItemText}>Duplicate</Text>
+              </TouchableOpacity>
+            ) : null}
+
+            {menuInvoice?.status === 'Active' && can('cancel', 'sales') ? (
+              <TouchableOpacity
+                style={styles.menuItem}
+                onPress={() => {
+                  const target = menuInvoice;
+                  setMenuInvoice(null);
+                  Alert.alert('Cancel Invoice?', `Cancel #${target.invoiceNumber} and reverse inventory stock?`, [
+                    { text: 'Keep Active', style: 'cancel' },
+                    {
+                      text: 'Cancel Invoice',
+                      style: 'destructive',
+                      onPress: async () => {
+                        try {
+                          await mobileApi.cancelDocument(
+                            target.id,
+                            'Cancelled from mobile',
+                            target.version
+                          );
+                          await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+                        } catch (err: any) {
+                          Alert.alert('Cancel Failed', err?.message || 'Unable to cancel invoice.');
+                        }
+                      },
+                    },
+                  ]);
+                }}
+              >
+                <X size={16} color="#B45309" />
+                <Text style={[styles.menuItemText, { color: '#B45309' }]}>Cancel invoice</Text>
+              </TouchableOpacity>
+            ) : null}
+
+            {(can('delete_draft', 'sales') || can('delete_draft', 'purchases')) ? (
+              <TouchableOpacity
+                style={styles.menuItem}
+                onPress={() => {
+                  const target = menuInvoice;
+                  setMenuInvoice(null);
+                  Alert.alert(
+                    'Delete Invoice?',
+                    `Permanently remove #${target.invoiceNumber}? Stock and party balances will be reversed.`,
+                    [
+                      { text: 'Keep', style: 'cancel' },
+                      {
+                        text: 'Delete',
+                        style: 'destructive',
+                        onPress: async () => {
+                          try {
+                            await mobileApi.deleteDocument(target.id);
+                            await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+                          } catch (err: any) {
+                            Alert.alert('Delete Failed', err?.message || 'Unable to delete document.');
+                          }
+                        },
+                      },
+                    ]
+                  );
+                }}
+              >
+                <Trash2 size={16} color={BG_COLORS.red} />
+                <Text style={[styles.menuItemText, { color: BG_COLORS.red }]}>Delete</Text>
+              </TouchableOpacity>
+            ) : null}
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
@@ -276,5 +503,46 @@ const styles = StyleSheet.create({
     padding: 10,
     borderWidth: 1,
     borderColor: BG_COLORS.border,
+  },
+  menuBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(18, 38, 58, 0.35)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  menuCard: {
+    width: '100%',
+    maxWidth: 320,
+    backgroundColor: BG_COLORS.white,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: BG_COLORS.border,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    gap: 4,
+    elevation: 12,
+  },
+  menuTitle: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: BG_COLORS.muted,
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: BG_COLORS.border,
+    marginBottom: 4,
+  },
+  menuItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 11,
+    paddingHorizontal: 6,
+    borderRadius: 8,
+  },
+  menuItemText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: BG_COLORS.navy,
   },
 });

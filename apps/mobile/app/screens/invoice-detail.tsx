@@ -8,18 +8,9 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useQueryClient } from '@tanstack/react-query';
+import { useLocalSearchParams } from 'expo-router';
 import { SvgXml } from 'react-native-svg';
-import {
-  Download,
-  Pencil,
-  Printer,
-  Share2,
-  Trash2,
-  Wallet,
-  XCircle,
-} from 'lucide-react-native';
+import { Download, Share2 } from 'lucide-react-native';
 import {
   buildUpiPaymentUri,
   formatINRCurrency,
@@ -29,11 +20,9 @@ import {
 } from '@business-rules';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
-import { mobileApi } from '../../lib/api';
 import {
   buildUpiQrSvg,
   generateInvoicePdfFile,
-  printInvoiceDocument,
   shareInvoicePdfFile,
 } from '../../services/invoicePdf';
 import { BG_COLORS } from '../../theme/tokens';
@@ -61,17 +50,13 @@ const PREVIEW_PALETTES: Record<
 };
 
 export default function InvoiceDetailScreen() {
-  const router = useRouter();
-  const queryClient = useQueryClient();
   const { invoiceId } = useLocalSearchParams<{ invoiceId: string }>();
-  const { activeBusinessId, isOnline, can } = useAuthBusiness();
+  const { isOnline } = useAuthBusiness();
   const { data } = useWorkspaceData();
 
   const [theme, setTheme] = useState<InvoiceTheme>('classic');
   const [generating, setGenerating] = useState(false);
   const [sharing, setSharing] = useState(false);
-  const [printing, setPrinting] = useState(false);
-  const [mutating, setMutating] = useState(false);
   const [generatedPdf, setGeneratedPdf] = useState<{ uri: string; fileName: string; theme: InvoiceTheme } | null>(null);
 
   const invoice = data?.invoices.find((i) => i.id === invoiceId);
@@ -118,9 +103,9 @@ export default function InvoiceDetailScreen() {
       setGeneratedPdf({ uri: result.uri, fileName: result.fileName, theme });
       Alert.alert(
         'PDF Generated',
-        `${result.fileName} (${result.numberOfPages} page${result.numberOfPages > 1 ? 's' : ''}) is ready. Tap Share PDF to send or Print to save to Downloads.`,
+        `${result.fileName} (${result.numberOfPages} page${result.numberOfPages > 1 ? 's' : ''}) is ready.`,
         [
-          { text: 'Print / Save', onPress: () => void handlePrint() },
+          { text: 'Share PDF', onPress: () => void shareInvoicePdfFile(result.uri, invoice).catch(() => {}) },
           { text: 'OK', style: 'cancel' },
         ]
       );
@@ -152,75 +137,6 @@ export default function InvoiceDetailScreen() {
     } finally {
       setSharing(false);
     }
-  };
-
-  const handlePrint = async () => {
-    setPrinting(true);
-    try {
-      await printInvoiceDocument({
-        invoice,
-        party,
-        business: data.profile,
-        bankAccounts: data.bankAccounts,
-        theme,
-      });
-    } catch (err: any) {
-      Alert.alert('Print Failed', err?.message || 'Unable to open print preview.');
-    } finally {
-      setPrinting(false);
-    }
-  };
-
-  const handleCancel = () => {
-    Alert.alert('Cancel Document?', 'This reverses inventory stock and marks the document Cancelled.', [
-      { text: 'Keep Active', style: 'cancel' },
-      {
-        text: 'Cancel Document',
-        style: 'destructive',
-        onPress: async () => {
-          setMutating(true);
-          try {
-            await mobileApi.cancelDocument(
-              invoice.id,
-              'Cancelled from mobile',
-              (invoice as { version?: number }).version
-            );
-            await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
-            router.back();
-          } catch (err: any) {
-            Alert.alert('Cancel Failed', err?.message || 'Unable to cancel document.');
-          } finally {
-            setMutating(false);
-          }
-        },
-      },
-    ]);
-  };
-
-  const handleDelete = () => {
-    Alert.alert(
-      'Delete Document?',
-      `Permanently remove #${invoice.invoiceNumber}? Stock and party balance changes from this document will be reversed cleanly.`,
-      [
-        { text: 'Keep', style: 'cancel' },
-        {
-          text: 'Delete Permanently',
-          style: 'destructive',
-          onPress: async () => {
-            setMutating(true);
-            try {
-              await mobileApi.deleteDocument(invoice.id);
-              await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
-              router.back();
-            } catch (err: any) {
-              Alert.alert('Delete Failed', err?.message || 'Unable to delete document.');
-            } finally {
-              setMutating(false);
-            }
-          },
-        },
-      ]
-    );
   };
 
   return (
@@ -523,9 +439,8 @@ export default function InvoiceDetailScreen() {
         </View>
       </View>
 
-      {/* Separate PDF Generation, Share & Print Controls */}
+      {/* Separate PDF Generation & Share Controls (Clean Preview Actions Only) */}
       <BgCard style={{ gap: 10 }}>
-        <Text style={{ fontSize: 13, fontWeight: '800', color: BG_COLORS.navy }}>PDF, Print & Document Actions</Text>
         {generatedPdf ? (
           <Text style={{ fontSize: 11.5, color: BG_COLORS.green, fontWeight: '700' }}>
             Ready: {generatedPdf.fileName} ({generatedPdf.theme} theme)
@@ -550,70 +465,6 @@ export default function InvoiceDetailScreen() {
             />
           </View>
         </View>
-
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          <View style={{ flex: 1 }}>
-            <OutlineButton
-              title={printing ? 'Opening...' : 'Print'}
-              color={BG_COLORS.navy}
-              icon={<Printer size={15} color={BG_COLORS.navy} />}
-              onPress={handlePrint}
-            />
-          </View>
-          {invoice.balanceDue > 0 && invoice.status === 'Active' && can('create', 'banking') ? (
-            <View style={{ flex: 1 }}>
-              <OutlineButton
-                title="Record Payment"
-                color={BG_COLORS.green}
-                icon={<Wallet size={15} color={BG_COLORS.green} />}
-                onPress={() =>
-                  router.push({
-                    pathname: '/screens/payments-expenses',
-                    params: { section: 'payment' },
-                  })
-                }
-              />
-            </View>
-          ) : null}
-        </View>
-
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          {invoice.status === 'Active' && can('edit', 'sales') ? (
-            <View style={{ flex: 1 }}>
-              <OutlineButton
-                title="Edit Document"
-                color={BG_COLORS.blue}
-                icon={<Pencil size={14} color={BG_COLORS.blue} />}
-                onPress={() =>
-                  router.push({
-                    pathname: '/screens/create-invoice',
-                    params: { editInvoiceId: invoice.id },
-                  })
-                }
-              />
-            </View>
-          ) : null}
-
-          {invoice.status === 'Active' && can('cancel', 'sales') ? (
-            <View style={{ flex: 1 }}>
-              <OutlineButton
-                title={mutating ? 'Working...' : 'Cancel'}
-                color={BG_COLORS.orange}
-                icon={<XCircle size={14} color={BG_COLORS.orange} />}
-                onPress={handleCancel}
-              />
-            </View>
-          ) : null}
-        </View>
-
-        {can('delete_draft', 'sales') || can('delete_draft', 'purchases') ? (
-          <OutlineButton
-            title="Delete Document"
-            color={BG_COLORS.red}
-            icon={<Trash2 size={14} color={BG_COLORS.red} />}
-            onPress={handleDelete}
-          />
-        ) : null}
       </BgCard>
     </ScreenShell>
   );

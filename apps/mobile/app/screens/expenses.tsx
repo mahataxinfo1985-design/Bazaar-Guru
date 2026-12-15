@@ -1,0 +1,352 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Alert,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { useQueryClient } from '@tanstack/react-query';
+import { Download, Pencil, Plus, Trash2, X } from 'lucide-react-native';
+import { formatINRCurrency } from '@business-rules';
+import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
+import { useWorkspaceData } from '../../hooks/useWorkspaceData';
+import { mobileApi } from '../../lib/api';
+import { exportMobileTable } from '../../lib/tableExport';
+import { BG_COLORS } from '../../theme/tokens';
+import {
+  BgCard,
+  BgInput,
+  OutlineButton,
+  PrimaryButton,
+  ScreenShell,
+  SectionHeader,
+} from '../../components/ui';
+import { DocumentCaptureButton } from '../../components/DocumentCaptureButton';
+import type { ExpenseCategory } from '@shared-types';
+
+const EXPENSE_CATEGORIES: ExpenseCategory[] = [
+  'Rent',
+  'Salary',
+  'Electricity',
+  'Internet',
+  'Travel',
+  'Food',
+  'Office Supplies',
+  'Marketing',
+  'Maintenance',
+  'Others',
+];
+
+export default function ExpensesScreen() {
+  const queryClient = useQueryClient();
+  const { activeBusinessId, isOnline, can } = useAuthBusiness();
+  const { data } = useWorkspaceData();
+
+  const [query, setQuery] = useState('');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
+  const [expCategory, setExpCategory] = useState<ExpenseCategory>('Others');
+  const [vendorName, setVendorName] = useState('');
+  const [expDesc, setExpDesc] = useState('');
+  const [expAmount, setExpAmount] = useState('');
+  const [mode, setMode] = useState<'Cash' | 'UPI' | 'Bank Transfer' | 'Cheque'>('Cash');
+  const [receiptPath, setReceiptPath] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
+
+  const expenses = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return (data?.expenses || []).filter((e: any) => {
+      if (!q) return true;
+      return (
+        String(e.category || '').toLowerCase().includes(q) ||
+        String(e.description || '').toLowerCase().includes(q) ||
+        String(e.vendorName || '').toLowerCase().includes(q)
+      );
+    });
+  }, [data?.expenses, query]);
+
+  const totalSpent = useMemo(
+    () => expenses.reduce((sum: number, e: any) => sum + Number(e.amount || 0) + Number(e.gstAmount || 0), 0),
+    [expenses]
+  );
+
+  const openCreateModal = () => {
+    setEditingExpenseId(null);
+    setExpCategory('Others');
+    setVendorName('');
+    setExpDesc('');
+    setExpAmount('');
+    setMode('Cash');
+    setReceiptPath(null);
+    setModalOpen(true);
+  };
+
+  const openEditModal = (row: any) => {
+    setEditingExpenseId(row.id);
+    setExpCategory(row.category || 'Others');
+    setVendorName(row.vendorName || '');
+    setExpDesc(row.description || '');
+    setExpAmount(String(row.amount || 0));
+    setMode((row.paymentMode as any) || 'Cash');
+    setReceiptPath(row.receiptUrl || null);
+    setModalOpen(true);
+  };
+
+  const handleSaveExpense = async () => {
+    if (!expDesc.trim() || Number(expAmount) <= 0) {
+      Alert.alert('Invalid Expense', 'Enter a description and amount greater than 0.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await mobileApi.saveExpense({
+        ...(editingExpenseId ? { id: editingExpenseId } : {}),
+        category: expCategory,
+        vendorName: vendorName.trim() || 'Vendor',
+        description: expDesc.trim(),
+        amount: Number(expAmount),
+        paymentMode: mode as any,
+        receiptUrl: receiptPath || undefined,
+      });
+      setModalOpen(false);
+      setEditingExpenseId(null);
+      await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+      Alert.alert(editingExpenseId ? 'Expense Updated' : 'Expense Saved', 'Operating expense recorded.');
+    } catch (err: any) {
+      Alert.alert('Expense Error', err?.message || 'Unable to save expense.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExport = (format: 'csv' | 'xlsx') => {
+    if (expenses.length === 0) {
+      Alert.alert('Nothing to Export', 'No expenses match your filter.');
+      return;
+    }
+    void (async () => {
+      setExporting(true);
+      try {
+        const res = await exportMobileTable({
+          filenameBase: 'BazaarGuru_Expenses',
+          sheetName: 'Expenses',
+          format,
+          rows: expenses.map((e: any) => ({
+            Date: e.date || '',
+            Category: e.category || '',
+            Vendor: e.vendorName || '',
+            Description: e.description || '',
+            PaymentMode: e.paymentMode || '',
+            Amount: Number(e.amount || 0),
+            GST: Number(e.gstAmount || 0),
+            Total: Number(e.amount || 0) + Number(e.gstAmount || 0),
+          })),
+        });
+        if (!res.shared) {
+          Alert.alert('Export Ready', `Saved ${res.filename}`);
+        }
+      } catch (err: any) {
+        Alert.alert('Export Error', err?.message || 'Unable to export expenses.');
+      } finally {
+        setExporting(false);
+      }
+    })();
+  };
+
+  return (
+    <ScreenShell isOnline={isOnline}>
+      <SectionHeader
+        title="Expenses"
+        subtitle={`Operating expenses & GST receipts • Total ${formatINRCurrency(totalSpent)}`}
+      />
+
+      {/* Per-page Add + Export bar */}
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        {can('create', 'expenses') ? (
+          <View style={{ flex: 1.4 }}>
+            <PrimaryButton
+              title="Add Expense"
+              onPress={openCreateModal}
+              icon={<Plus size={15} color="#FFF" />}
+            />
+          </View>
+        ) : null}
+        <View style={{ flex: 1 }}>
+          <OutlineButton
+            title={exporting ? '...' : 'CSV'}
+            onPress={() => handleExport('csv')}
+            icon={<Download size={14} color={BG_COLORS.navy} />}
+          />
+        </View>
+        <View style={{ flex: 1 }}>
+          <OutlineButton
+            title={exporting ? '...' : 'Excel'}
+            color={BG_COLORS.green}
+            onPress={() => handleExport('xlsx')}
+            icon={<Download size={14} color={BG_COLORS.green} />}
+          />
+        </View>
+      </View>
+
+      <BgInput
+        value={query}
+        onChangeText={setQuery}
+        placeholder="Search by category, description, or vendor..."
+      />
+
+      {expenses.length === 0 ? (
+        <BgCard>
+          <Text style={{ fontSize: 13, color: BG_COLORS.muted, textAlign: 'center', paddingVertical: 16 }}>
+            No expenses recorded yet.
+          </Text>
+        </BgCard>
+      ) : (
+        expenses.map((row: any) => (
+          <BgCard key={row.id} style={{ gap: 6 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
+                  {row.category} • {row.description}
+                </Text>
+                <Text style={{ fontSize: 11.5, color: BG_COLORS.muted }}>
+                  {row.date} • {row.vendorName || 'Vendor'} • {row.paymentMode}
+                </Text>
+              </View>
+              <Text style={{ fontSize: 15, fontWeight: '800', color: BG_COLORS.navy }}>
+                {formatINRCurrency(Number(row.amount || 0) + Number(row.gstAmount || 0))}
+              </Text>
+            </View>
+            <View style={styles.cardActions}>
+              {can('edit', 'expenses') ? (
+                <TouchableOpacity onPress={() => openEditModal(row)} style={styles.actionPill}>
+                  <Pencil size={13} color={BG_COLORS.blue} />
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>Edit</Text>
+                </TouchableOpacity>
+              ) : null}
+              {can('delete_draft', 'expenses') ? (
+                <TouchableOpacity
+                  onPress={() =>
+                    Alert.alert('Delete Expense?', `Delete "${row.description}"?`, [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Delete',
+                        style: 'destructive',
+                        onPress: async () => {
+                          try {
+                            await mobileApi.deleteExpense(row.id);
+                            await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+                          } catch (err: any) {
+                            Alert.alert('Delete Failed', err?.message || 'Unable to delete expense.');
+                          }
+                        },
+                      },
+                    ])
+                  }
+                  style={styles.actionPill}
+                >
+                  <Trash2 size={13} color={BG_COLORS.red} />
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.red }}>Delete</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          </BgCard>
+        ))
+      )}
+
+      <Modal visible={modalOpen} animationType="slide" transparent onRequestClose={() => setModalOpen(false)}>
+        <View style={styles.backdrop}>
+          <ScrollView contentContainerStyle={styles.sheet}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>
+                {editingExpenseId ? 'Edit Expense' : 'Record New Expense'}
+              </Text>
+              <TouchableOpacity onPress={() => setModalOpen(false)}>
+                <X size={20} color={BG_COLORS.muted} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.label}>Category</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+              {EXPENSE_CATEGORIES.map((c) => (
+                <TouchableOpacity
+                  key={c}
+                  onPress={() => setExpCategory(c)}
+                  style={[styles.chip, expCategory === c && styles.chipActive]}
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: expCategory === c ? '#FFF' : BG_COLORS.muted }}>
+                    {c}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+
+            <BgInput label="Vendor / Payee" value={vendorName} onChangeText={setVendorName} placeholder="e.g. MSEB / Landlord" />
+            <BgInput label="Description *" value={expDesc} onChangeText={setExpDesc} placeholder="e.g. Electricity / Freight" />
+            <BgInput label="Total Amount (₹) *" keyboardType="numeric" value={expAmount} onChangeText={setExpAmount} />
+
+            <Text style={styles.label}>Payment Mode</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              {(['Cash', 'UPI', 'Bank Transfer', 'Cheque'] as const).map((m) => (
+                <TouchableOpacity
+                  key={m}
+                  onPress={() => setMode(m)}
+                  style={[styles.chip, mode === m && styles.chipActive]}
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: mode === m ? '#FFF' : BG_COLORS.muted }}>{m}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <Text style={styles.label}>Attach Receipt Photo / PDF</Text>
+            <DocumentCaptureButton onUploaded={(doc) => setReceiptPath(doc.storagePath)} />
+            {receiptPath ? (
+              <Text style={{ fontSize: 11, color: BG_COLORS.green, fontWeight: '700' }}>
+                Uploaded privately: {receiptPath.split('/').pop()}
+              </Text>
+            ) : null}
+
+            <PrimaryButton
+              title={editingExpenseId ? 'Update Expense' : 'Save Expense'}
+              loading={busy}
+              onPress={handleSaveExpense}
+            />
+          </ScrollView>
+        </View>
+      </Modal>
+    </ScreenShell>
+  );
+}
+
+const styles = StyleSheet.create({
+  label: { fontSize: 12, fontWeight: '700', color: BG_COLORS.muted },
+  cardActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 14,
+    borderTopWidth: 1,
+    borderTopColor: BG_COLORS.border,
+    paddingTop: 7,
+  },
+  actionPill: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  backdrop: { flex: 1, backgroundColor: 'rgba(18,38,58,0.45)', justifyContent: 'flex-end' },
+  sheet: {
+    backgroundColor: BG_COLORS.card,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 18,
+    gap: 12,
+  },
+  chip: {
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: BG_COLORS.border,
+    backgroundColor: BG_COLORS.surface,
+  },
+  chipActive: { backgroundColor: BG_COLORS.blue, borderColor: BG_COLORS.blue },
+});

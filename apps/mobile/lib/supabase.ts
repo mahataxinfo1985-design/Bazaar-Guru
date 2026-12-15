@@ -82,3 +82,55 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
     detectSessionInUrl: false,
   },
 });
+
+const inflightOAuthExchanges = new Map<string, Promise<boolean>>();
+
+/**
+ * Guarantees a single-use PKCE `code` (or implicit `#access_token`) callback URL is exchanged
+ * only once even when both Chrome Custom Tabs and React Native Linking emit the URL simultaneously.
+ */
+export async function redeemOAuthCallbackUrl(rawUrl: string): Promise<boolean> {
+  const parsed = new URL(rawUrl);
+  const errDesc =
+    parsed.searchParams.get('error_description') || parsed.searchParams.get('error');
+  if (errDesc) {
+    throw new Error(decodeURIComponent(errDesc.replace(/\+/g, ' ')));
+  }
+
+  const code = parsed.searchParams.get('code');
+  if (code) {
+    const existing = inflightOAuthExchanges.get(code);
+    if (existing) return existing;
+
+    const job = (async () => {
+      const { error } = await supabase.auth.exchangeCodeForSession(code);
+      if (error) {
+        const { data: post } = await supabase.auth.getSession();
+        if (post.session) return true;
+        throw error;
+      }
+      return true;
+    })();
+
+    inflightOAuthExchanges.set(code, job);
+    try {
+      return await job;
+    } finally {
+      setTimeout(() => inflightOAuthExchanges.delete(code), 30_000);
+    }
+  }
+
+  const hash = parsed.hash ? parsed.hash.replace(/^#/, '') : '';
+  if (hash) {
+    const hp = new URLSearchParams(hash);
+    const access_token = hp.get('access_token');
+    const refresh_token = hp.get('refresh_token');
+    if (access_token && refresh_token) {
+      const { error } = await supabase.auth.setSession({ access_token, refresh_token });
+      if (error) throw error;
+      return true;
+    }
+  }
+
+  return false;
+}

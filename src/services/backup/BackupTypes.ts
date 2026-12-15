@@ -1,6 +1,6 @@
 import { BusinessBackupV3, RestorePreviewResult, RestoreExecutionResult } from '../../types/sync';
 
-export type BackupFormat = 'invbak' | 'json' | 'vyb';
+export type BackupFormat = 'invbak' | 'json' | 'csv' | 'vyb';
 
 export type UnifiedRestoreMode = 'empty_business' | 'safe_merge' | 'new_business' | 'validate_only';
 

@@ -180,8 +180,8 @@ export default function SettingsView({
   const [newPassword, setNewPassword] = useState('');
   const [passwordChangeStatus, setPasswordChangeStatus] = useState<string | null>(null);
 
-  // Backup & Restore states (Export: .invbak / .json | Restore: .invbak / .json / .vyb)
-  const [exportFormat, setExportFormat] = useState<'invbak' | 'json'>('invbak');
+  // Backup & Restore states (Export: .invbak / .json / .csv | Restore: .json / .vyb / .invbak / .csv)
+  const [exportFormat, setExportFormat] = useState<'invbak' | 'json' | 'csv'>('invbak');
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [restoreMessage, setRestoreMessage] = useState<string | null>(null);
@@ -2639,10 +2639,10 @@ export default function SettingsView({
         {/* ========================================================================= */}
         {activeTab === 'backup' && (
           <div className="space-y-6 animate-in fade-in duration-150">
-            {/* J1. Business Data Backup (.invbak, .json) */}
+            {/* J1. Business Data Backup (.invbak, .json, .csv) */}
             <div>
               <h3 className="font-bold text-[#12263A] text-sm border-b border-[#E8DFCF] pb-2 flex items-center gap-2">
-                <Database size={16} className="text-[#1F86CC]" /> J1. Complete Business Data Backup (.invbak, .json)
+                <Database size={16} className="text-[#1F86CC]" /> J1. Complete Business Data Backup (.invbak, .json, .csv)
               </h3>
               <p className="text-xs text-[#3E5368] mt-1 leading-relaxed">
                 Generate a complete snapshot of your business profile, parties, products, invoices, bills, inventory movements, banking, and accounting ledgers.
@@ -2651,11 +2651,12 @@ export default function SettingsView({
               <div className="mt-3 flex flex-wrap items-center gap-3">
                 <select
                   value={exportFormat}
-                  onChange={(e) => setExportFormat(e.target.value as 'invbak' | 'json')}
+                  onChange={(e) => setExportFormat(e.target.value as 'invbak' | 'json' | 'csv')}
                   className="h-9 rounded-lg border border-[#E8DFCF] bg-[#FFFBF3] px-3 text-xs font-semibold text-[#12263A]"
                 >
                   <option value="invbak">Bazaar-Guru Backup Archive (.invbak)</option>
                   <option value="json">Structured JSON Backup (.json)</option>
+                  <option value="csv">Spreadsheet CSV Backup (.csv)</option>
                 </select>
 
                 <button
@@ -2676,19 +2677,19 @@ export default function SettingsView({
               )}
             </div>
 
-            {/* J2. Unified Restore Engine (.invbak, .json, .vyb) */}
+            {/* J2. Unified Restore Engine (.json, .vyb, .invbak, .csv) */}
             <div>
               <h3 className="font-bold text-[#12263A] text-sm border-b border-[#E8DFCF] pb-2 flex items-center gap-2">
-                <Upload size={16} className="text-[#1F86CC]" /> J2. Restore from Backup Archive (.invbak, .json, .vyb)
+                <Upload size={16} className="text-[#1F86CC]" /> J2. Restore from Backup Archive (.json, .vyb, .invbak, .csv)
               </h3>
               <p className="text-xs text-[#3E5368] mt-1 leading-relaxed">
-                Upload a Bazaar-Guru (<code>.invbak</code> / <code>.json</code>) or Vyapar (<code>.vyb</code>) backup file. Format, schema version, record counts, conflicts, and historical HSN codes are inspected before restoration.
+                Upload a Bazaar-Guru (<code>.invbak</code> / <code>.json</code> / <code>.csv</code>) or Vyapar (<code>.vyb</code>) backup file. Format, schema version, record counts, conflicts, and historical HSN codes are inspected before restoration.
               </p>
 
               <div className="mt-3">
                 <input
                   type="file"
-                  accept=".invbak,.json,.vyb"
+                  accept=".json,.vyb,.invbak,.csv"
                   onChange={handleRestoreFileSelected}
                   className="w-full sm:w-auto text-xs text-[#3E5368] file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#EAF5FD] file:text-[#1F86CC] hover:file:bg-[#D4EBFA] cursor-pointer"
                 />

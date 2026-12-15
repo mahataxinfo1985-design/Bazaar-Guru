@@ -251,7 +251,7 @@ export default function AccountingOpsScreen() {
           {tab === 'journals' ? (
             <>
               {can('create', 'accounting') ? (
-                <PrimaryButton title="+ New Manual Journal Voucher" onPress={() => openNewJv()} icon={<Plus size={16} color="#FFF" />} />
+                <PrimaryButton title="New Manual Journal Voucher" onPress={() => openNewJv()} icon={<Plus size={16} color="#FFF" />} />
               ) : null}
 
               {journals.length === 0 ? (

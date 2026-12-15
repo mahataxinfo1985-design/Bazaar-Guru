@@ -45,6 +45,7 @@ export default function CreateInvoiceScreen() {
     draftId?: string;
     scannedItemId?: string;
     editInvoiceId?: string;
+    duplicateInvoiceId?: string;
   }>();
 
   const { activeBusinessId, isOnline } = useAuthBusiness();
@@ -55,7 +56,7 @@ export default function CreateInvoiceScreen() {
   );
   const [partyId, setPartyId] = useState('');
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
-  const [paymentMode, setPaymentMode] = useState<'Cash' | 'Bank Transfer' | 'UPI' | 'Cheque' | 'Credit'>('Cash');
+  const [paymentMode, setPaymentMode] = useState<'Cash' | 'Bank Transfer' | 'UPI' | 'Cheque' | 'Credit'>('Credit');
   const [amountReceived, setAmountReceived] = useState('');
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<Array<DraftLine & { batchNumber?: string }>>([]);
@@ -88,13 +89,21 @@ export default function CreateInvoiceScreen() {
     [params.editInvoiceId, data?.invoices]
   );
 
+  const duplicateSourceInvoice = useMemo(
+    () =>
+      !params.editInvoiceId && params.duplicateInvoiceId
+        ? (data?.invoices || []).find((i) => i.id === params.duplicateInvoiceId)
+        : undefined,
+    [params.editInvoiceId, params.duplicateInvoiceId, data?.invoices]
+  );
+
   // Restore existing server document when launched in Edit mode
   useEffect(() => {
     if (!editingInvoice) return;
     setDocType(editingInvoice.type);
     setPartyId(editingInvoice.partyId);
     setDate(editingInvoice.date);
-    setPaymentMode((editingInvoice.paymentMode as any) || 'Cash');
+    setPaymentMode((editingInvoice.paymentMode as any) || 'Credit');
     setAmountReceived(String(editingInvoice.amountReceived ?? 0));
     setNotes(editingInvoice.notes || '');
     setLines(
@@ -112,6 +121,31 @@ export default function CreateInvoiceScreen() {
       }))
     );
   }, [editingInvoice?.id]);
+
+  // Pre-fill when launched via Duplicate action from 3-dot invoice menu
+  useEffect(() => {
+    if (!duplicateSourceInvoice) return;
+    setDocType(duplicateSourceInvoice.type);
+    setPartyId(duplicateSourceInvoice.partyId);
+    setDate(new Date().toISOString().slice(0, 10));
+    setPaymentMode('Credit');
+    setAmountReceived('');
+    setNotes(duplicateSourceInvoice.notes || '');
+    setLines(
+      (duplicateSourceInvoice.items || []).map((l) => ({
+        itemId: String(l.itemId || ''),
+        name: l.name,
+        itemType: l.itemType === 'service' ? 'service' : 'goods',
+        hsnCode: l.hsnCode || '',
+        sacCode: l.sacCode,
+        qty: l.qty,
+        unit: l.unit || 'PCS',
+        rate: Number((l as { rate?: number }).rate ?? l.unitPrice ?? 0),
+        gstRate: l.gstRate,
+        batchNumber: (l as any).batchNumber,
+      }))
+    );
+  }, [duplicateSourceInvoice?.id]);
 
   // Restore unconfirmed local draft if opened from Drafts card
   useEffect(() => {
@@ -353,12 +387,8 @@ export default function CreateInvoiceScreen() {
 
     setSubmitting(true);
     try {
-      const received =
-        amountReceived.trim() !== ''
-          ? Number(amountReceived)
-          : paymentMode === 'Credit'
-          ? 0
-          : totals.grand;
+      const parsedReceived = amountReceived.trim() !== '' ? Number(amountReceived) : 0;
+      const received = Number.isFinite(parsedReceived) && parsedReceived > 0 ? parsedReceived : 0;
 
       const payloadBody = {
         type: docType,
@@ -502,13 +532,6 @@ export default function CreateInvoiceScreen() {
             </TouchableOpacity>
           ) : (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-              <TouchableOpacity
-                onPress={() => setQuickItemOpen(true)}
-                style={[styles.catalogChip, { borderColor: BG_COLORS.orange, backgroundColor: '#FFF7ED' }]}
-              >
-                <Plus size={12} color={BG_COLORS.orange} />
-                <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.orange }}>New Item</Text>
-              </TouchableOpacity>
               {(data?.items || []).map((item) => (
                 <TouchableOpacity
                   key={item.id}
@@ -621,7 +644,7 @@ export default function CreateInvoiceScreen() {
             keyboardType="numeric"
             value={amountReceived}
             onChangeText={setAmountReceived}
-            placeholder={paymentMode === 'Credit' ? '0' : String(totals.grand)}
+            placeholder="0 (Leave blank for Unpaid / Credit)"
           />
           <BgInput label="Notes" value={notes} onChangeText={setNotes} placeholder="Optional remarks" />
 
