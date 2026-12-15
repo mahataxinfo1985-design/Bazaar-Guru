@@ -61,6 +61,13 @@ export default function LoginScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+          <TouchableOpacity
+            onPress={() => router.replace('/(auth)/landing')}
+            style={{ alignSelf: 'flex-start', paddingVertical: 4 }}
+          >
+            <Text style={styles.link}>← Back to Bazaar-Guru Home</Text>
+          </TouchableOpacity>
+
           <View style={styles.brandBox}>
             <Image
               source={require('../../assets/logo.png')}

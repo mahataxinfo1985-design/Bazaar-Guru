@@ -78,6 +78,13 @@ export default function RegisterScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+          <TouchableOpacity
+            onPress={() => router.replace('/(auth)/landing')}
+            style={{ alignSelf: 'flex-start', paddingVertical: 4 }}
+          >
+            <Text style={styles.link}>← Back to Bazaar-Guru Home</Text>
+          </TouchableOpacity>
+
           <BgCard style={{ gap: 12 }}>
             <Text style={styles.title}>Create Bazaar-Guru Account</Text>
             <BgInput

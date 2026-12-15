@@ -27,5 +27,5 @@ export default function EntryIndex() {
     );
   }
 
-  return <Redirect href={session ? '/(tabs)/dashboard' : '/(auth)/login'} />;
+  return <Redirect href={session ? '/(tabs)/dashboard' : '/(auth)/landing'} />;
 }

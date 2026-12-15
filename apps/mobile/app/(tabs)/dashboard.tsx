@@ -14,10 +14,11 @@ import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
+  BadgeIndianRupee,
   Building2,
   ChevronDown,
-  Plus,
   ScanBarcode,
+  ShoppingCart,
   Wallet,
 } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
@@ -167,7 +168,7 @@ export default function DashboardTab() {
                     router.push({ pathname: '/screens/create-invoice', params: { type: 'Tax Invoice' } })
                   }
                 >
-                  <Plus size={16} color="#FFFFFF" />
+                  <BadgeIndianRupee size={16} color="#FFFFFF" />
                   <Text style={styles.quickBtnLight}>Sales Invoice</Text>
                 </TouchableOpacity>
               ) : null}
@@ -179,7 +180,7 @@ export default function DashboardTab() {
                     router.push({ pathname: '/screens/create-invoice', params: { type: 'Purchase Invoice' } })
                   }
                 >
-                  <Plus size={16} color="#FFFFFF" />
+                  <ShoppingCart size={16} color="#FFFFFF" />
                   <Text style={styles.quickBtnLight}>Purchase Bill</Text>
                 </TouchableOpacity>
               ) : null}

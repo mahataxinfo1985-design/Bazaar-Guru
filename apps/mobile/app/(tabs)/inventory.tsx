@@ -35,6 +35,7 @@ export default function InventoryTab() {
   const lastSyncedAt = useAppStore((s) => s.lastSyncedAt);
   const { data, isRefetching, refetch } = useWorkspaceData();
 
+  const [invTab, setInvTab] = useState<'all' | 'low' | 'movements'>('all');
   const [query, setQuery] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
@@ -190,7 +191,70 @@ export default function InventoryTab() {
           placeholder="Search name, HSN/SAC, SKU, or scanned barcode..."
         />
 
-        {items.map((item) => {
+        <View style={{ flexDirection: 'row', gap: 6 }}>
+          {(
+            [
+              { id: 'all', label: `Catalog (${items.length})` },
+              { id: 'low', label: 'Low Stock' },
+              { id: 'movements', label: `Stock Ledger (${data?.stockMovements.length || 0})` },
+            ] as const
+          ).map((t) => (
+            <TouchableOpacity
+              key={t.id}
+              onPress={() => setInvTab(t.id)}
+              style={[
+                styles.chip,
+                { flex: 1, alignItems: 'center', paddingVertical: 8 },
+                invTab === t.id && styles.chipActive,
+              ]}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '700', color: invTab === t.id ? '#FFFFFF' : BG_COLORS.muted }}>
+                {t.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {invTab === 'movements' ? (
+          <BgCard style={{ gap: 8 }}>
+            <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
+              Stock Movement Ledger
+            </Text>
+            {(data?.stockMovements || []).length === 0 ? (
+              <Text style={{ fontSize: 12, color: BG_COLORS.muted }}>No stock movements recorded yet.</Text>
+            ) : (
+              (data?.stockMovements || []).slice(0, 40).map((mv: any) => (
+                <View key={mv.id} style={{ borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 7 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>
+                      {mv.productName}
+                    </Text>
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: '800',
+                        color: Number(mv.quantityChange) >= 0 ? BG_COLORS.green : BG_COLORS.red,
+                      }}
+                    >
+                      {Number(mv.quantityChange) >= 0 ? '+' : ''}
+                      {mv.quantityChange}
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
+                    {mv.date} • {mv.movementType} {mv.referenceNumber ? `(#${mv.referenceNumber})` : ''}
+                  </Text>
+                </View>
+              ))
+            )}
+          </BgCard>
+        ) : (
+          items
+            .filter((item) =>
+              invTab === 'low'
+                ? item.itemType !== 'service' && Number(item.stockQty || 0) <= Number(item.reorderLevel ?? 5)
+                : true
+            )
+            .map((item) => {
           const isLow = item.itemType !== 'service' && Number(item.stockQty || 0) <= Number(item.reorderLevel ?? 5);
           return (
             <BgCard key={item.id} style={{ gap: 6 }}>
@@ -233,7 +297,8 @@ export default function InventoryTab() {
               ) : null}
             </BgCard>
           );
-        })}
+        })
+        )}
       </ScrollView>
 
       <BarcodeScannerModal
@@ -369,5 +434,17 @@ const styles = StyleSheet.create({
     backgroundColor: BG_COLORS.blueSoft,
     borderWidth: 1,
     borderColor: '#C9E4F7',
+  },
+  chip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: BG_COLORS.border,
+    backgroundColor: BG_COLORS.card,
+  },
+  chipActive: {
+    backgroundColor: BG_COLORS.blue,
+    borderColor: BG_COLORS.blue,
   },
 });

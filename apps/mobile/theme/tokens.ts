@@ -1,11 +1,13 @@
 export const BG_COLORS = {
   background: '#FFF8EC',
+  surface: '#FFFBF3',
   surfaceSoft: '#FFFBF3',
   card: '#FFFFFF',
   border: '#E8DFCF',
   navy: '#12263A',
   muted: '#3E5368',
   blue: '#1F86CC',
+  blueDark: '#14689F',
   blueSoft: '#EAF5FD',
   orange: '#E0771A',
   orangeDark: '#B85D0F',

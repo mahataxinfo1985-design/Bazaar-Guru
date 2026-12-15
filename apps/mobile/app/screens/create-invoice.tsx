@@ -105,10 +105,16 @@ export default function CreateInvoiceScreen() {
     );
   }, [params.scannedItemId, data?.items]);
 
+  const isSupplierDoc =
+    docType === 'Purchase Invoice' ||
+    docType === 'Purchase Order' ||
+    docType === 'Debit Note' ||
+    docType === 'Purchase Return';
+
   const parties = useMemo(() => {
-    const wantType = docType === 'Purchase Invoice' ? 'supplier' : 'customer';
+    const wantType = isSupplierDoc ? 'supplier' : 'customer';
     return (data?.parties || []).filter((p) => p.type === wantType);
-  }, [data?.parties, docType]);
+  }, [data?.parties, isSupplierDoc]);
 
   const selectedParty = parties.find((p) => p.id === partyId);
 
@@ -256,27 +262,38 @@ export default function CreateInvoiceScreen() {
         <SectionHeader title={`Create ${docType}`} subtitle="Server-numbered & HSN/SAC validated" />
 
         {/* Document Type Selector */}
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          {(['Tax Invoice', 'Purchase Invoice', 'Proforma Invoice'] as const).map((t) => (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+          {(
+            [
+              { type: 'Tax Invoice', label: 'Sales Invoice' },
+              { type: 'Proforma Invoice', label: 'Quotation' },
+              { type: 'Delivery Challan', label: 'Challan' },
+              { type: 'Credit Note', label: 'Credit Note' },
+              { type: 'Bill of Supply', label: 'Bill of Supply' },
+              { type: 'Purchase Invoice', label: 'Purchase Bill' },
+              { type: 'Purchase Order', label: 'Purchase Order' },
+              { type: 'Debit Note', label: 'Debit Note' },
+            ] as const
+          ).map((entry) => (
             <TouchableOpacity
-              key={t}
+              key={entry.type}
               onPress={() => {
-                setDocType(t);
+                setDocType(entry.type);
                 setPartyId('');
               }}
-              style={[styles.typeChip, docType === t && styles.typeChipActive]}
+              style={[styles.typeChip, { flex: undefined, paddingHorizontal: 12 }, docType === entry.type && styles.typeChipActive]}
             >
-              <Text style={{ fontSize: 11, fontWeight: '700', color: docType === t ? '#FFFFFF' : BG_COLORS.muted }}>
-                {t === 'Tax Invoice' ? 'Sales' : t === 'Purchase Invoice' ? 'Purchase' : 'Quotation'}
+              <Text style={{ fontSize: 11, fontWeight: '700', color: docType === entry.type ? '#FFFFFF' : BG_COLORS.muted }}>
+                {entry.label}
               </Text>
             </TouchableOpacity>
           ))}
-        </View>
+        </ScrollView>
 
         {/* Party Picker */}
         <BgCard style={{ gap: 8 }}>
           <Text style={styles.label}>
-            Select {docType === 'Purchase Invoice' ? 'Supplier' : 'Customer'} *
+            Select {isSupplierDoc ? 'Supplier' : 'Customer'} *
           </Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
             {parties.map((p) => {

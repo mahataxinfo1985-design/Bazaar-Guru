@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { useLocalSearchParams } from 'expo-router';
 import { formatINRCurrency, round2, safeAdd } from '@business-rules';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
@@ -7,22 +8,34 @@ import { mobileApi } from '../../lib/api';
 import { BG_COLORS } from '../../theme/tokens';
 import { Badge, BgCard, ScreenShell, SectionHeader } from '../../components/ui';
 
+type ReportTab = 'summary' | 'journals' | 'tax' | 'ageing';
+
 export default function AccountingReportsScreen() {
+  const params = useLocalSearchParams<{ tab?: string }>();
   const { isOnline } = useAuthBusiness();
   const { data } = useWorkspaceData();
 
-  const [tab, setTab] = useState<'summary' | 'tax' | 'ageing'>('summary');
+  const [tab, setTab] = useState<ReportTab>('summary');
   const [hierarchyOverview, setHierarchyOverview] = useState<any>(null);
+
+  useEffect(() => {
+    if (params.tab === 'summary' || params.tab === 'journals' || params.tab === 'tax' || params.tab === 'ageing') {
+      setTab(params.tab);
+    }
+  }, [params.tab]);
 
   useEffect(() => {
     mobileApi.getAccountingOverview().then(setHierarchyOverview).catch(() => {});
   }, [data?.syncedAt]);
 
   const activeInvoices = (data?.invoices || []).filter((i) => !i.deleted && i.status === 'Active');
-  const sales = activeInvoices.filter((i) => i.type !== 'Purchase Invoice' && i.type !== 'Debit Note');
+  const sales = activeInvoices.filter((i) => i.type !== 'Purchase Invoice' && i.type !== 'Debit Note' && i.type !== 'Purchase Order');
   const purchases = activeInvoices.filter((i) => i.type === 'Purchase Invoice');
 
-  const outputTax = round2(sales.reduce((s, i) => safeAdd(s, i.cgst, i.sgst, i.igst), 0));
+  const outputCgst = round2(sales.reduce((s, i) => safeAdd(s, i.cgst), 0));
+  const outputSgst = round2(sales.reduce((s, i) => safeAdd(s, i.sgst), 0));
+  const outputIgst = round2(sales.reduce((s, i) => safeAdd(s, i.igst), 0));
+  const outputTax = round2(safeAdd(outputCgst, outputSgst, outputIgst));
   const inputItc = round2(purchases.reduce((s, i) => safeAdd(s, i.cgst, i.sgst, i.igst), 0));
   const totalIncome = round2(sales.reduce((s, i) => safeAdd(s, i.taxableAmount), 0));
   const totalExpenses = round2(
@@ -36,13 +49,17 @@ export default function AccountingReportsScreen() {
 
   return (
     <ScreenShell isOnline={isOnline}>
-      <SectionHeader title="Accounting & GST Reports" subtitle="Consistent with web double-entry rules" />
+      <SectionHeader
+        title="Accounting & Financial Reports"
+        subtitle="Double-entry ledgers, Daybook, GST & Ageing"
+      />
 
-      <View style={{ flexDirection: 'row', gap: 6 }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
         {(
           [
-            { id: 'summary', label: 'P&L & Trial Bal' },
-            { id: 'tax', label: 'GST Summary' },
+            { id: 'summary', label: 'P&L & Accounts' },
+            { id: 'journals', label: 'Daybook & Journals' },
+            { id: 'tax', label: 'GST / ITC Summary' },
             { id: 'ageing', label: 'Ageing' },
           ] as const
         ).map((t) => (
@@ -50,21 +67,21 @@ export default function AccountingReportsScreen() {
             key={t.id}
             onPress={() => setTab(t.id)}
             style={{
-              flex: 1,
+              paddingHorizontal: 14,
               paddingVertical: 8,
-              borderRadius: 8,
+              borderRadius: 9,
               borderWidth: 1,
               borderColor: tab === t.id ? BG_COLORS.blue : BG_COLORS.border,
               backgroundColor: tab === t.id ? BG_COLORS.blue : BG_COLORS.card,
               alignItems: 'center',
             }}
           >
-            <Text style={{ fontSize: 11, fontWeight: '700', color: tab === t.id ? '#FFFFFF' : BG_COLORS.muted }}>
+            <Text style={{ fontSize: 11.5, fontWeight: '700', color: tab === t.id ? '#FFFFFF' : BG_COLORS.muted }}>
               {t.label}
             </Text>
           </TouchableOpacity>
         ))}
-      </View>
+      </ScrollView>
 
       {tab === 'summary' ? (
         <>
@@ -90,21 +107,69 @@ export default function AccountingReportsScreen() {
             </View>
             <Row label="Total Posted Debits" value={formatINRCurrency(totalDebit)} />
             <Row label="Total Posted Credits" value={formatINRCurrency(totalCredit)} />
-            <Row label="Accounts Count" value={String(data?.accounts.length || 0)} />
+            <Row label="Active Ledger Accounts" value={String(data?.accounts.length || 0)} />
+          </BgCard>
+
+          {(data?.accounts || []).length > 0 ? (
+            <BgCard style={{ gap: 8 }}>
+              <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>Chart of Accounts</Text>
+              {(data?.accounts || []).slice(0, 25).map((acc: any) => (
+                <Row
+                  key={acc.id}
+                  label={`${acc.code} • ${acc.name}`}
+                  value={formatINRCurrency(Number(acc.currentBalance || acc.openingBalance || 0))}
+                />
+              ))}
+            </BgCard>
+          ) : null}
+        </>
+      ) : tab === 'journals' ? (
+        <BgCard style={{ gap: 8 }}>
+          <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
+            Daybook & Journal Entries ({data?.journalEntries.length || 0})
+          </Text>
+          {(data?.journalEntries || []).length === 0 ? (
+            <Text style={{ fontSize: 12, color: BG_COLORS.muted, paddingVertical: 12 }}>
+              No posted journal entries found in this period.
+            </Text>
+          ) : (
+            (data?.journalEntries || []).slice(0, 40).map((je: any) => (
+              <View
+                key={je.id}
+                style={{ borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 8, gap: 2 }}
+              >
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                  <Text style={{ fontSize: 12.5, fontWeight: '800', color: BG_COLORS.navy }}>
+                    {je.entryNumber || je.voucherNumber || 'JV'}
+                  </Text>
+                  <Text style={{ fontSize: 12.5, fontWeight: '800', color: BG_COLORS.blue }}>
+                    {formatINRCurrency(je.totalDebit || 0)}
+                  </Text>
+                </View>
+                <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
+                  {je.date} • {je.sourceType || 'journal'} • {je.narration || 'Posted voucher'}
+                </Text>
+              </View>
+            ))
+          )}
+        </BgCard>
+      ) : tab === 'tax' ? (
+        <>
+          <BgCard style={{ gap: 8 }}>
+            <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>GSTR-1 / 3B Tax Position</Text>
+            <Row label="Output CGST" value={formatINRCurrency(outputCgst)} />
+            <Row label="Output SGST" value={formatINRCurrency(outputSgst)} />
+            <Row label="Output IGST" value={formatINRCurrency(outputIgst)} />
+            <Row label="Total Output GST" value={formatINRCurrency(outputTax)} bold />
+            <Row label="Input Tax Credit (Purchases)" value={formatINRCurrency(inputItc)} valueColor={BG_COLORS.green} />
+            <Row
+              label="Net GST Liability"
+              value={formatINRCurrency(round2(outputTax - inputItc))}
+              valueColor={outputTax - inputItc > 0 ? BG_COLORS.orange : BG_COLORS.green}
+              bold
+            />
           </BgCard>
         </>
-      ) : tab === 'tax' ? (
-        <BgCard style={{ gap: 8 }}>
-          <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>GSTR-1 / 3B Tax Position</Text>
-          <Row label="Output GST (Sales)" value={formatINRCurrency(outputTax)} />
-          <Row label="Input Tax Credit (Purchases)" value={formatINRCurrency(inputItc)} />
-          <Row
-            label="Net GST Liability"
-            value={formatINRCurrency(round2(outputTax - inputItc))}
-            valueColor={outputTax - inputItc > 0 ? BG_COLORS.orange : BG_COLORS.green}
-            bold
-          />
-        </BgCard>
       ) : (
         <BgCard style={{ gap: 8 }}>
           <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>Receivables Ageing Summary</Text>
@@ -136,7 +201,7 @@ function Row({
 }) {
   return (
     <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 7 }}>
-      <Text style={{ fontSize: 12, color: BG_COLORS.muted, fontWeight: bold ? '800' : '500' }}>{label}</Text>
+      <Text style={{ fontSize: 12, color: BG_COLORS.muted, fontWeight: bold ? '800' : '500', flex: 1, paddingRight: 8 }}>{label}</Text>
       <Text style={{ fontSize: 13, color: valueColor, fontWeight: bold ? '800' : '700' }}>{value}</Text>
     </View>
   );

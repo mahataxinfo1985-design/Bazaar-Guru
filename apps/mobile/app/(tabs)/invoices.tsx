@@ -8,8 +8,8 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useRouter } from 'expo-router';
-import { FileText, Plus, Search, Share2 } from 'lucide-react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { BadgeIndianRupee, Plus, Share2 } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
@@ -32,13 +32,20 @@ import {
 
 export default function InvoicesTab() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ filter?: string }>();
   const { activeBusinessId, isOnline, can } = useAuthBusiness();
   const lastSyncedAt = useAppStore((s) => s.lastSyncedAt);
   const { data, isRefetching, refetch } = useWorkspaceData();
 
-  const [filterType, setFilterType] = useState<'ALL' | 'SALES' | 'PURCHASE'>('ALL');
+  const [filterType, setFilterType] = useState<'ALL' | 'SALES' | 'PURCHASE' | 'QUOTATION' | 'CHALLAN' | 'NOTE'>('ALL');
   const [query, setQuery] = useState('');
   const [drafts, setDrafts] = useState<LocalInvoiceDraft[]>([]);
+
+  useEffect(() => {
+    if (params.filter === 'SALES' || params.filter === 'PURCHASE' || params.filter === 'QUOTATION' || params.filter === 'CHALLAN' || params.filter === 'NOTE' || params.filter === 'ALL') {
+      setFilterType(params.filter);
+    }
+  }, [params.filter]);
 
   useEffect(() => {
     if (activeBusinessId) {
@@ -49,8 +56,11 @@ export default function InvoicesTab() {
   const filtered = useMemo(() => {
     const list = (data?.invoices || []).filter((inv) => !inv.deleted);
     return list.filter((inv) => {
-      if (filterType === 'SALES' && inv.type === 'Purchase Invoice') return false;
-      if (filterType === 'PURCHASE' && inv.type !== 'Purchase Invoice') return false;
+      if (filterType === 'SALES' && !['Tax Invoice', 'Non-GST Invoice', 'Bill of Supply'].includes(inv.type)) return false;
+      if (filterType === 'PURCHASE' && !['Purchase Invoice', 'Purchase Order'].includes(inv.type)) return false;
+      if (filterType === 'QUOTATION' && inv.type !== 'Proforma Invoice') return false;
+      if (filterType === 'CHALLAN' && inv.type !== 'Delivery Challan') return false;
+      if (filterType === 'NOTE' && !['Credit Note', 'Debit Note', 'Purchase Return'].includes(inv.type)) return false;
       const q = query.trim().toLowerCase();
       if (!q) return true;
       const party = data?.parties.find((p) => p.id === inv.partyId);
@@ -72,14 +82,19 @@ export default function InvoicesTab() {
         }
       >
         <SectionHeader
-          title="Invoices & Bills"
-          subtitle="Synchronized with desktop & server numbering"
+          title={filterType === 'PURCHASE' ? 'Purchase Bills & Orders' : 'Sales & Tax Documents'}
+          subtitle="Sales Invoices, Quotations, Challans, Purchases & Notes"
           right={
-            can('create', 'sales') ? (
+            can('create', 'sales') || can('create', 'purchases') ? (
               <PrimaryButton
                 title="New"
                 icon={<Plus size={14} color="#FFFFFF" />}
-                onPress={() => router.push('/screens/create-invoice')}
+                onPress={() =>
+                  router.push({
+                    pathname: '/screens/create-invoice',
+                    params: { type: filterType === 'PURCHASE' ? 'Purchase Invoice' : 'Tax Invoice' },
+                  })
+                }
               />
             ) : null
           }
@@ -91,22 +106,31 @@ export default function InvoicesTab() {
           placeholder="Search invoice #, party name, or document type..."
         />
 
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          {(['ALL', 'SALES', 'PURCHASE'] as const).map((tab) => {
-            const active = filterType === tab;
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+          {(
+            [
+              { id: 'ALL', label: 'All Docs' },
+              { id: 'SALES', label: 'Sales Invoices' },
+              { id: 'QUOTATION', label: 'Quotations' },
+              { id: 'CHALLAN', label: 'Challans' },
+              { id: 'PURCHASE', label: 'Purchases' },
+              { id: 'NOTE', label: 'Cr / Dr Notes' },
+            ] as const
+          ).map((tab) => {
+            const active = filterType === tab.id;
             return (
               <TouchableOpacity
-                key={tab}
-                onPress={() => setFilterType(tab)}
+                key={tab.id}
+                onPress={() => setFilterType(tab.id)}
                 style={[styles.chip, active && styles.chipActive]}
               >
                 <Text style={[styles.chipText, active && { color: '#FFFFFF' }]}>
-                  {tab === 'ALL' ? 'All Docs' : tab === 'SALES' ? 'Sales & Notes' : 'Purchases'}
+                  {tab.label}
                 </Text>
               </TouchableOpacity>
             );
           })}
-        </View>
+        </ScrollView>
 
         {/* Strictly Isolated Unconfirmed Local Drafts */}
         {drafts.length > 0 ? (
@@ -210,7 +234,7 @@ export default function InvoicesTab() {
                         })
                       }
                     >
-                      <FileText size={13} color={BG_COLORS.blue} />
+                      <BadgeIndianRupee size={13} color={BG_COLORS.blue} />
                       <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>View</Text>
                     </TouchableOpacity>
                     <TouchableOpacity

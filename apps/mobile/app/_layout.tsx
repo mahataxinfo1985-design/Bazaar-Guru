@@ -10,6 +10,7 @@ import {
   mobileQueryClient,
   useAuthBusiness,
 } from '../providers/AuthBusinessProvider';
+import { LeftNavigationDrawer } from '../components/LeftNavigationDrawer';
 import { BiometricLockOverlay } from '../components/ui';
 import { BG_COLORS } from '../theme/tokens';
 
@@ -39,22 +40,26 @@ function RootNavigationGate() {
     return () => sub.remove();
   }, [router]);
 
-  // Notification tap handler (navigates safely and triggers authorized API fetch)
+  // Notification tap handler (navigates safely; guarded against Expo Go runtime differences)
   useEffect(() => {
-    const sub = Notifications.addNotificationResponseReceivedListener((resp) => {
-      const data: any = resp.notification.request.content.data || {};
-      if (!session) return;
-      if (data.eventType === 'portal_activity') {
-        router.push('/screens/client-collaboration');
-      } else if (data.eventType === 'team_invite') {
-        router.push('/screens/team-members');
-      } else if (data.eventType === 'low_stock') {
-        router.push('/(tabs)/inventory');
-      } else {
-        router.push('/(tabs)/dashboard');
-      }
-    });
-    return () => sub.remove();
+    try {
+      const sub = Notifications.addNotificationResponseReceivedListener((resp) => {
+        const data: any = resp?.notification?.request?.content?.data || {};
+        if (!session) return;
+        if (data.eventType === 'portal_activity') {
+          router.push('/screens/client-collaboration');
+        } else if (data.eventType === 'team_invite') {
+          router.push('/screens/team-members');
+        } else if (data.eventType === 'low_stock') {
+          router.push('/(tabs)/inventory');
+        } else {
+          router.push('/(tabs)/dashboard');
+        }
+      });
+      return () => sub.remove();
+    } catch {
+      return undefined;
+    }
   }, [router, session]);
 
   useEffect(() => {
@@ -62,7 +67,7 @@ function RootNavigationGate() {
     const inAuthGroup = segments[0] === '(auth)';
     const onInviteScreen = segments[0] === 'invite';
     if (!session && !inAuthGroup && !onInviteScreen) {
-      router.replace('/(auth)/login');
+      router.replace('/(auth)/landing');
     } else if (session && inAuthGroup) {
       router.replace('/(tabs)/dashboard');
     }
@@ -91,6 +96,8 @@ function RootNavigationGate() {
         <Stack.Screen name="screens/client-collaboration" options={{ title: 'Client Collaboration' }} />
         <Stack.Screen name="screens/settings" options={{ title: 'Business Settings' }} />
       </Stack>
+
+      <LeftNavigationDrawer />
 
       <BiometricLockOverlay
         visible={Boolean(session && isLocked)}

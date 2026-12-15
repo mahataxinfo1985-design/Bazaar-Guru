@@ -166,9 +166,13 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
   useEffect(() => {
     if (!session?.user || !activeBusinessId) return;
     let active = true;
-    registerDeviceForPushNotifications(activeBusinessId).then((tok) => {
-      if (active && tok) setPushToken(tok);
-    });
+    registerDeviceForPushNotifications(activeBusinessId)
+      .then((tok) => {
+        if (active && tok) setPushToken(tok);
+      })
+      .catch(() => {
+        // Never allow push token setup failure to crash the workspace
+      });
     return () => {
       active = false;
     };

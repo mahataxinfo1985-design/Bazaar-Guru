@@ -1,11 +1,12 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
+import type { InvoiceType } from '@shared-types';
 
 export interface LocalInvoiceDraft {
   draftId: string;
   businessId: string;
   idempotencyKey: string;
-  type: 'Tax Invoice' | 'Purchase Invoice' | 'Proforma Invoice';
+  type: InvoiceType;
   partyId: string;
   partyName: string;
   date: string;

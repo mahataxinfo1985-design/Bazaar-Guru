@@ -3,17 +3,25 @@
   "compilerOptions": {
     "strict": true,
     "paths": {
-      "@shared-types": ["./../../packages/shared-types/index.ts"],
-      "@permissions": ["./../../packages/permissions/index.ts"],
-      "@business-rules": ["./../../packages/business-rules/index.ts"],
-      "@validation": ["./../../packages/validation/index.ts"],
-      "@api-client": ["./../../packages/api-client/index.ts"]
+      "@shared-types": [
+        "./../../packages/shared-types/index.ts"
+      ],
+      "@permissions": [
+        "./../../packages/permissions/index.ts"
+      ],
+      "@business-rules": [
+        "./../../packages/business-rules/index.ts"
+      ],
+      "@validation": [
+        "./../../packages/validation/index.ts"
+      ],
+      "@api-client": [
+        "./../../packages/api-client/index.ts"
+      ]
     }
   },
   "include": [
     "**/*.ts",
-    "**/*.tsx",
-    ".expo/types/**/*.ts",
-    "expo-env.d.ts"
+    "**/*.tsx"
   ]
 }
