@@ -891,5 +891,52 @@ export function createBazaarApiClient(config: ApiClientConfig) {
         '/api/auth/forgot-password/reset-password',
         { body: { email, resetToken, newPassword } }
       ),
+
+    // 7. Offline-first GST Compliance, Returns Preparation, GSTR-2B & E-Way Prep
+    getGstDashboard: (params?: { period?: string; dateFrom?: string; dateTo?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.period) qs.set('period', params.period);
+      if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
+      if (params?.dateTo) qs.set('dateTo', params.dateTo);
+      const q = qs.toString();
+      return request<any>('GET', `/api/gst/dashboard${q ? `?${q}` : ''}`);
+    },
+    previewGstReturn: (
+      returnType: 'GSTR1' | 'GSTR3B' | 'GSTR4' | 'GSTR9',
+      params?: { period?: string; dateFrom?: string; dateTo?: string; financialYear?: string }
+    ) => {
+      const qs = new URLSearchParams();
+      if (params?.period) qs.set('period', params.period);
+      if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
+      if (params?.dateTo) qs.set('dateTo', params.dateTo);
+      if (params?.financialYear) qs.set('financialYear', params.financialYear);
+      const q = qs.toString();
+      return request<{ returnType: string; preparationOnly: boolean; data: any }>(
+        'GET',
+        `/api/gst/returns/preview/${returnType}${q ? `?${q}` : ''}`
+      );
+    },
+    listGstReturnDrafts: () => request<{ drafts: any[] }>('GET', '/api/gst/returns/drafts'),
+    saveGstReturnDraft: (payload: Record<string, any>) =>
+      request<{ draft: any }>('POST', '/api/gst/returns/drafts', { body: payload }),
+    listGstLuts: () => request<{ luts: any[] }>('GET', '/api/gst/luts'),
+    saveGstLut: (payload: Record<string, any>) =>
+      request<{ lut: any }>('POST', '/api/gst/luts', { body: payload }),
+    listGstChallans: () => request<{ challans: any[] }>('GET', '/api/gst/challans'),
+    saveGstChallan: (payload: Record<string, any>) =>
+      request<{ challan: any }>('POST', '/api/gst/challans', { body: payload }),
+    deleteGstChallan: (id: string) =>
+      request<{ deleted: boolean }>('DELETE', `/api/gst/challans/${encodeURIComponent(id)}`),
+    listEwayBills: () => request<{ ewayBills: any[] }>('GET', '/api/gst/eway-bills'),
+    saveEwayBillPrep: (payload: Record<string, any>) =>
+      request<{ ewayBill: any }>('POST', '/api/gst/eway-bills', { body: payload }),
+    listGstMasterRates: () => request<{ rates: any[] }>('GET', '/api/gst/master/rates'),
+    saveGstMasterRate: (payload: Record<string, any>) =>
+      request<{ rate: any }>('POST', '/api/gst/master/rates', { body: payload }),
+    validateGstinOffline: (gstin: string, strictChecksum = true) =>
+      request<any>('POST', '/api/gst/validate-gstin', { body: { gstin, strictChecksum } }),
+    listGstr2bBatches: () => request<{ batches: any[] }>('GET', '/api/gst/gstr2b/batches'),
+    importGstr2b: (payload: Record<string, any>) =>
+      request<any>('POST', '/api/gst/gstr2b/import', { body: payload, timeoutMs: 45000 }),
   };
 }

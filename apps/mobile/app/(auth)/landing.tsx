@@ -71,7 +71,7 @@ const STEPS = [
   {
     num: '03',
     title: 'Collaborate & Track Reports',
-    desc: 'Invite staff via email with strict role permissions and monitor GSTR summaries, ledgers, and cash flow.',
+    desc: 'Invite staff via email with strict role permissions and prepare offline GSTR-1/3B, GSTR-2B recon, ledgers & cash flow.',
   },
 ];
 
@@ -81,8 +81,8 @@ const FAQS = [
     a: 'Yes. Both Bazaar-Guru web and mobile sign in with the same account and access your exact same cloud business workspace in real time.',
   },
   {
-    q: 'How is CGST, SGST, or IGST calculated?',
-    a: 'The server compares your business state with the customer/supplier state automatically—splitting intrastate tax into CGST + SGST and interstate tax into IGST.',
+    q: 'How is CGST, SGST/UTGST, or IGST calculated?',
+    a: 'The shared GST engine compares your business state with the customer/supplier Place of Supply—splitting intrastate tax into CGST + SGST/UTGST and interstate tax into IGST.',
   },
   {
     q: 'Can employees have restricted permissions?',

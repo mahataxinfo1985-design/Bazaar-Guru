@@ -382,6 +382,10 @@ export default function AccountingReportsScreen() {
             <Row label="Output IGST" value={formatINRCurrency(d.outputTax?.igst || 0)} />
             <Row label="Purchase Input ITC" value={formatINRCurrency((d.inputTax?.cgst || 0) + (d.inputTax?.sgst || 0) + (d.inputTax?.igst || 0))} valueColor={BG_COLORS.blue} />
             <Row label="Net Tax Payable" value={formatINRCurrency(d.netPayable || 0)} valueColor={BG_COLORS.orange} bold />
+            <PrimaryButton
+              title="Open Full GST Compliance Center"
+              onPress={() => router.push('/screens/gst-workbench' as any)}
+            />
             {(d.hsnSummary || []).map((h: any) => (
               <Text key={h.hsn} style={{ fontSize: 11.5, color: BG_COLORS.navy }}>
                 HSN {h.hsn}: Taxable {formatINRCurrency(h.taxable)} • Tax {formatINRCurrency(h.cgst + h.sgst + h.igst)}

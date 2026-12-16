@@ -11,6 +11,12 @@ import {
   generateUpiQrDataUrl,
   resolveEffectiveBusinessProfile,
 } from '../../utils/upiQr';
+import { resolveGstState } from '../../services/gst/gstConstants';
+
+export type InvoiceCopyMark =
+  | 'ORIGINAL FOR RECIPIENT'
+  | 'DUPLICATE FOR TRANSPORTER'
+  | 'TRIPLICATE FOR SUPPLIER';
 
 interface DocumentViewerModalProps {
   invoice: Invoice | null;
@@ -28,6 +34,7 @@ export default function DocumentViewerModal({
   onClose,
 }: DocumentViewerModalProps) {
   const [theme, setTheme] = useState<InvoiceTheme>('classic');
+  const [copyMark, setCopyMark] = useState<InvoiceCopyMark>('ORIGINAL FOR RECIPIENT');
   const [scale, setScale] = useState(1);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
@@ -119,6 +126,16 @@ export default function DocumentViewerModal({
               <option value="bold">Bold Impact</option>
               <option value="monochrome">Monochrome Clean</option>
             </select>
+            <select
+              value={copyMark}
+              onChange={(e) => setCopyMark(e.target.value as InvoiceCopyMark)}
+              className="rounded border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-900 focus:outline-hidden"
+              title="GST Invoice Copy Mark"
+            >
+              <option value="ORIGINAL FOR RECIPIENT">Original for Recipient</option>
+              <option value="DUPLICATE FOR TRANSPORTER">Duplicate for Transporter</option>
+              <option value="TRIPLICATE FOR SUPPLIER">Triplicate for Supplier</option>
+            </select>
           </div>
 
           <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
@@ -153,6 +170,26 @@ export default function DocumentViewerModal({
               const subtotalVal = invoice.subtotal ?? invoice.taxableAmount;
               const discountVal = invoice.discount ?? 0;
               const cessVal = invoice.cess ?? 0;
+              const utgstVal = invoice.utgst ?? 0;
+              const posResolved = resolveGstState(
+                invoice.placeOfSupplyCode || invoice.placeOfSupplyState || invoice.placeOfSupply || partyObj.state,
+                invoice.billedGstinSnapshot || partyObj.gstin
+              );
+              const posFormatted = posResolved ? `${posResolved.code} - ${posResolved.name}` : (partyObj.state || businessProfile.state || '-');
+              const isRcm = Boolean(invoice.isReverseCharge || invoice.reverseChargeApplicable);
+              const hsnSummaryMap = new Map<string, { code: string; rate: number; taxable: number; cgst: number; sgst: number; utgst: number; igst: number }>();
+              for (const it of invoice.items || []) {
+                const c = it.itemType === 'service' ? (it.sacCode || it.hsnCode || '-') : (it.hsnCode || it.sacCode || '-');
+                const k = `${c}__${it.gstRate}`;
+                const prev = hsnSummaryMap.get(k) || { code: c, rate: it.gstRate, taxable: 0, cgst: 0, sgst: 0, utgst: 0, igst: 0 };
+                prev.taxable += Number(it.taxableValue || 0);
+                prev.cgst += Number(it.cgst || 0);
+                prev.sgst += Number(it.sgst || 0);
+                prev.utgst += Number(it.utgst || 0);
+                prev.igst += Number(it.igst || 0);
+                hsnSummaryMap.set(k, prev);
+              }
+              const hsnRows = Array.from(hsnSummaryMap.values());
               const hasShipping = Boolean((partyObj as Party).shippingAddress?.trim());
 
               return (
@@ -272,6 +309,14 @@ export default function DocumentViewerModal({
                           <p className={`text-[11px] ${isModern || isBold ? 'text-blue-100' : isElegant ? 'text-purple-800' : isMonochrome ? 'text-gray-700' : 'text-[#3E5368]'}`}>
                             Due Date: {invoice.dueDate}
                           </p>
+                          <p className={`text-[10px] font-semibold mt-0.5 ${isModern || isBold ? 'text-white/90' : 'text-slate-600'}`}>
+                            {copyMark} | Reverse Charge: {isRcm ? 'Yes' : 'No'}
+                          </p>
+                          {(invoice.lutNumber || invoice.shippingBillNo || invoice.shippingBillNumber) && (
+                            <p className={`text-[10px] ${isModern || isBold ? 'text-blue-100' : 'text-[#14689F]'}`}>
+                              {invoice.lutNumber ? `LUT: ${invoice.lutNumber}` : ''} {invoice.shippingBillNo || invoice.shippingBillNumber ? `| SB: ${invoice.shippingBillNo || invoice.shippingBillNumber}` : ''}
+                            </p>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -336,9 +381,9 @@ export default function DocumentViewerModal({
                               ? (partyObj as Party).shippingAddress
                               : partyObj.billingAddress || 'Same as billing address'}
                           </p>
-                          {partyObj.state && (
+                          {(partyObj.state || posFormatted) && (
                             <p className={`text-[11px] mt-0.5 ${isMonochrome ? 'text-gray-800' : 'text-[#3E5368]'}`}>
-                              Place of Supply: {partyObj.state}
+                              Place of Supply: <span className="font-semibold">{posFormatted}</span>
                             </p>
                           )}
                         </div>
@@ -407,7 +452,7 @@ export default function DocumentViewerModal({
                               <tr key={idx} className={idx % 2 === 1 && !isMonochrome ? 'bg-slate-50/60' : ''}>
                                 <td className="py-2 px-1.5 font-mono text-slate-500">{idx + 1}</td>
                                 <td className="py-2 px-1.5 font-semibold text-slate-800">{it.name}</td>
-                                <td className="py-2 px-1.5 font-mono text-slate-600">{it.hsnCode || '-'}</td>
+                                <td className="py-2 px-1.5 font-mono text-slate-600">{(it.itemType === 'service' ? (it.sacCode || it.hsnCode) : (it.hsnCode || it.sacCode)) || '-'}</td>
                                 <td className="py-2 px-1.5 text-right font-mono">{it.qty} {it.unit}</td>
                                 <td className="py-2 px-1.5 text-right font-mono">₹{it.unitPrice.toFixed(2)}</td>
                                 <td className="py-2 px-1.5 text-right font-mono text-slate-600">{discStr}</td>
@@ -519,6 +564,12 @@ export default function DocumentViewerModal({
                             <span className="font-mono font-semibold">₹{invoice.sgst.toFixed(2)}</span>
                           </div>
                         )}
+                        {utgstVal > 0 && (
+                          <div className="flex justify-between text-slate-600">
+                            <span>UTGST (Union Territory):</span>
+                            <span className="font-mono font-semibold">₹{utgstVal.toFixed(2)}</span>
+                          </div>
+                        )}
                         {invoice.igst > 0 && (
                           <div className="flex justify-between text-slate-600">
                             <span>IGST (Integrated Tax):</span>
@@ -573,6 +624,36 @@ export default function DocumentViewerModal({
                       </span>
                       <span className="font-serif italic text-slate-700">{invoice.amountInWords}</span>
                     </div>
+
+                    {!isCompact && hsnRows.length > 0 && (
+                      <div className="mb-4">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">HSN / SAC Tax Summary</div>
+                        <table className="w-full text-[10px] border-collapse border border-slate-200">
+                          <thead className="bg-slate-50 text-slate-600">
+                            <tr>
+                              <th className="border border-slate-200 px-2 py-1 text-left">HSN/SAC</th>
+                              <th className="border border-slate-200 px-2 py-1 text-right">Rate</th>
+                              <th className="border border-slate-200 px-2 py-1 text-right">Taxable</th>
+                              <th className="border border-slate-200 px-2 py-1 text-right">CGST</th>
+                              <th className="border border-slate-200 px-2 py-1 text-right">SGST/UT</th>
+                              <th className="border border-slate-200 px-2 py-1 text-right">IGST</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {hsnRows.map((h, i) => (
+                              <tr key={i}>
+                                <td className="border border-slate-200 px-2 py-1 font-mono">{h.code}</td>
+                                <td className="border border-slate-200 px-2 py-1 text-right">{h.rate}%</td>
+                                <td className="border border-slate-200 px-2 py-1 text-right font-mono">₹{h.taxable.toFixed(2)}</td>
+                                <td className="border border-slate-200 px-2 py-1 text-right font-mono">₹{h.cgst.toFixed(2)}</td>
+                                <td className="border border-slate-200 px-2 py-1 text-right font-mono">₹{(h.sgst + h.utgst).toFixed(2)}</td>
+                                <td className="border border-slate-200 px-2 py-1 text-right font-mono">₹{h.igst.toFixed(2)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </div>
 
                   {/* Terms & Conditions + Signature Footer */}
@@ -627,7 +708,7 @@ export default function DocumentViewerModal({
               onClick={async () => {
                 setIsDownloadingPdf(true);
                 try {
-                  await generateInvoicePDF(invoice, effectiveBusinessProfile, partyObj as any, theme, qrDataUrl);
+                  await generateInvoicePDF(invoice, effectiveBusinessProfile, partyObj as any, theme, qrDataUrl, { copyMark });
                 } finally {
                   setIsDownloadingPdf(false);
                 }

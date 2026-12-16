@@ -18,7 +18,7 @@ export type UOMType =
   | 'SQFT' 
   | 'HRS';
 
-export type GSTTaxRate = 0 | 0.1 | 0.25 | 3 | 5 | 12 | 18 | 28;
+export type GSTTaxRate = 0 | 0.1 | 0.25 | 1 | 1.5 | 3 | 5 | 6 | 12 | 18 | 28;
 
 export type TaxClassification = 
   | 'taxable' 

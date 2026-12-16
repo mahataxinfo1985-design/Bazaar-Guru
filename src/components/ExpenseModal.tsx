@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Calendar, IndianRupee, User, FileText, Camera, ShieldAlert } from 'lucide-react';
+import { X, Calendar, IndianRupee, User, FileText, Camera } from 'lucide-react';
 import { Expense, ExpenseCategory } from '../types';
+import { GST_STATE_CODES, resolveGstState, ALLOWED_GST_RATES } from '../services/gst/gstConstants';
+import { validateGstinDetails } from '../../packages/validation/index';
 
 interface ExpenseModalProps {
   isOpen: boolean;
@@ -24,6 +26,12 @@ export default function ExpenseModal({ isOpen, onClose, onSave, expenseToEdit }:
   const [vendorName, setVendorName] = useState('');
   const [description, setDescription] = useState('');
   const [gstAmount, setGstAmount] = useState<number>(0);
+  const [gstRate, setGstRate] = useState<number>(0);
+  const [cess, setCess] = useState<number>(0);
+  const [hsnSacCode, setHsnSacCode] = useState<string>('');
+  const [placeOfSupplyCode, setPlaceOfSupplyCode] = useState<string>('27');
+  const [itcEligibility, setItcEligibility] = useState<'eligible' | 'ineligible' | 'partial'>('eligible');
+  const [reverseChargeApplicable, setReverseChargeApplicable] = useState<boolean>(false);
   const [vendorGstin, setVendorGstin] = useState('');
   const [receiptUrl, setReceiptUrl] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | undefined>(undefined);
@@ -38,6 +46,12 @@ export default function ExpenseModal({ isOpen, onClose, onSave, expenseToEdit }:
       setVendorName(expenseToEdit.vendorName);
       setDescription(expenseToEdit.description || '');
       setGstAmount(expenseToEdit.gstAmount || 0);
+      setGstRate(expenseToEdit.gstRate || 0);
+      setCess(expenseToEdit.cess || 0);
+      setHsnSacCode(expenseToEdit.hsnSacCode || '');
+      setPlaceOfSupplyCode(expenseToEdit.placeOfSupplyCode || '27');
+      setItcEligibility(expenseToEdit.itcEligibility || 'eligible');
+      setReverseChargeApplicable(Boolean(expenseToEdit.reverseChargeApplicable));
       setVendorGstin(expenseToEdit.vendorGstin || '');
       setReceiptUrl(expenseToEdit.receiptUrl || '');
       setSelectedFile(undefined);
@@ -49,6 +63,12 @@ export default function ExpenseModal({ isOpen, onClose, onSave, expenseToEdit }:
       setVendorName('');
       setDescription('');
       setGstAmount(0);
+      setGstRate(0);
+      setCess(0);
+      setHsnSacCode('');
+      setPlaceOfSupplyCode('27');
+      setItcEligibility('eligible');
+      setReverseChargeApplicable(false);
       setVendorGstin('');
       setReceiptUrl('');
       setSelectedFile(undefined);
@@ -82,6 +102,24 @@ export default function ExpenseModal({ isOpen, onClose, onSave, expenseToEdit }:
       return;
     }
 
+    const cleanGstin = vendorGstin.trim().toUpperCase();
+    if (cleanGstin) {
+      const check = validateGstinDetails(cleanGstin, { required: false, strictChecksum: false });
+      if (!check.valid) {
+        alert(check.error || 'Invalid Vendor GSTIN format.');
+        return;
+      }
+    }
+
+    const vendorSt = cleanGstin ? resolveGstState(cleanGstin.slice(0, 2)) : null;
+    const posSt = resolveGstState(placeOfSupplyCode);
+    const isInter = Boolean(vendorSt && posSt && vendorSt.code !== posSt.code);
+    const isUt = !isInter && Boolean(posSt?.isUtgstTerritory);
+    const taxTotal = Math.max(0, Number(gstAmount || 0));
+    const igstVal = isInter ? taxTotal : 0;
+    const cgstVal = isInter ? 0 : Math.round((taxTotal / 2) * 100) / 100;
+    const sgstOrUtVal = isInter ? 0 : Math.round((taxTotal - cgstVal) * 100) / 100;
+
     const payload: Expense = {
       id: expenseToEdit?.id || `exp_${Date.now()}`,
       date,
@@ -90,9 +128,22 @@ export default function ExpenseModal({ isOpen, onClose, onSave, expenseToEdit }:
       paymentMode,
       vendorName: vendorName.trim(),
       description: description.trim() || undefined,
-      receiptUrl: selectedFile ? undefined : receiptUrl || undefined, // will be uploaded inside App.tsx or use local base64
-      gstAmount: gstAmount > 0 ? gstAmount : undefined,
-      vendorGstin: vendorGstin.trim() || undefined,
+      receiptUrl: selectedFile ? undefined : receiptUrl || undefined,
+      gstAmount: taxTotal > 0 ? taxTotal : undefined,
+      gstRate: gstRate > 0 ? gstRate : undefined,
+      taxableAmount: Math.max(0, Math.round((amount - taxTotal - Number(cess || 0)) * 100) / 100),
+      cgst: taxTotal > 0 ? cgstVal : 0,
+      sgst: taxTotal > 0 && !isUt ? sgstOrUtVal : 0,
+      utgst: taxTotal > 0 && isUt ? sgstOrUtVal : 0,
+      igst: igstVal,
+      cess: Number(cess || 0),
+      placeOfSupplyCode,
+      placeOfSupply: posSt?.name,
+      vendorState: vendorSt?.name,
+      hsnSacCode: hsnSacCode.trim() || undefined,
+      itcEligibility,
+      reverseChargeApplicable,
+      vendorGstin: cleanGstin || undefined,
       createdAt: expenseToEdit?.createdAt || new Date().toISOString(),
     };
 
@@ -224,11 +275,33 @@ export default function ExpenseModal({ isOpen, onClose, onSave, expenseToEdit }:
             </div>
           </div>
 
-          {/* Row 4: GST Amount & Description */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Row 4: GST Tax Controls & Description */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
               <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-                GST Component (Included, Optional)
+                GST Slab (%)
+              </label>
+              <select
+                value={gstRate}
+                onChange={(e) => {
+                  const r = Number(e.target.value);
+                  setGstRate(r);
+                  if (amount > 0 && r > 0) {
+                    setGstAmount(Math.round(((amount * r) / (100 + r)) * 100) / 100);
+                  } else if (r === 0) {
+                    setGstAmount(0);
+                  }
+                }}
+                className="block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-700 bg-white focus:border-blue-500 focus:outline-hidden"
+              >
+                {ALLOWED_GST_RATES.map((r) => (
+                  <option key={r} value={r}>{r}%</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                GST Component (₹)
               </label>
               <input
                 type="number"
@@ -237,6 +310,75 @@ export default function ExpenseModal({ isOpen, onClose, onSave, expenseToEdit }:
                 placeholder="0.00"
                 value={gstAmount || ''}
                 onChange={(e) => setGstAmount(Number(e.target.value))}
+                className="block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-700 focus:border-blue-500 focus:outline-hidden font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                Place of Supply
+              </label>
+              <select
+                value={placeOfSupplyCode}
+                onChange={(e) => setPlaceOfSupplyCode(e.target.value)}
+                className="block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-700 bg-white focus:border-blue-500 focus:outline-hidden"
+              >
+                {GST_STATE_CODES.map((s) => (
+                  <option key={s.code} value={s.code}>{s.code} - {s.name}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                ITC Eligibility
+              </label>
+              <select
+                value={itcEligibility}
+                onChange={(e) => setItcEligibility(e.target.value as any)}
+                className="block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-700 bg-white focus:border-blue-500 focus:outline-hidden"
+              >
+                <option value="eligible">Eligible ITC</option>
+                <option value="ineligible">Ineligible (Sec 17(5))</option>
+                <option value="partial">Partial ITC</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                HSN / SAC Code
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. 998314"
+                value={hsnSacCode}
+                onChange={(e) => setHsnSacCode(e.target.value)}
+                className="block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-700 focus:border-blue-500 focus:outline-hidden font-mono"
+              />
+            </div>
+            <label className="flex items-center gap-2 pt-5 text-xs font-semibold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reverseChargeApplicable}
+                onChange={(e) => setReverseChargeApplicable(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-blue-600"
+              />
+              <span>Reverse Charge (RCM)</span>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                Cess (₹ Optional)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="any"
+                placeholder="0.00"
+                value={cess || ''}
+                onChange={(e) => setCess(Number(e.target.value))}
                 className="block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-700 focus:border-blue-500 focus:outline-hidden font-mono"
               />
             </div>

@@ -2,6 +2,7 @@ import { EnhancedParty, GSTRegistrationType, PartyRole } from '../../types/works
 import { Party } from '../../types';
 import { buildPartyLedger } from '../accounting/partyLedger';
 import { idbGetAll } from '../storage/idb';
+import { GST_STATE_CODE_MAP } from '../gst/gstConstants';
 
 export const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
 export const PAN_REGEX = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/;
@@ -14,11 +15,13 @@ export interface PartyValidationResult {
 }
 
 /**
- * Validates GSTIN format and structure.
+ * Validates GSTIN format and canonical Indian state code prefix (all 37 states/UTs + 97 Other Territory).
  */
 export function validateGSTIN(gstin: string): boolean {
   if (!gstin) return false;
-  return GSTIN_REGEX.test(gstin.trim().toUpperCase());
+  const clean = gstin.trim().toUpperCase();
+  if (!GSTIN_REGEX.test(clean)) return false;
+  return Boolean(GST_STATE_CODE_MAP[clean.slice(0, 2)]);
 }
 
 /**

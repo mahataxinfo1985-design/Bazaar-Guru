@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import { BusinessProfile } from '../../types';
 import { INDIAN_STATES } from '../../utils/gstEngine';
+import { resolveGstState } from '../../services/gst/gstConstants';
 import {
   CompleteBusinessSettings,
   DEFAULT_COMPLETE_SETTINGS,
@@ -399,24 +400,11 @@ export default function SettingsView({
     }
   };
 
-  // State code auto-detection from GSTIN
+  // State code auto-detection from GSTIN (all 37 states/UTs + 97 Other Territory)
   const handleGstinChange = (gstinInput: string) => {
     const upper = gstinInput.toUpperCase().trim();
-    let stateDetected = settings.contact.state;
-    if (upper.length >= 2) {
-      const stateCode = upper.substring(0, 2);
-      const codeMap: Record<string, string> = {
-        '27': 'Maharashtra', '29': 'Karnataka', '07': 'Delhi', '33': 'Tamil Nadu',
-        '24': 'Gujarat', '09': 'Uttar Pradesh', '19': 'West Bengal', '36': 'Telangana',
-        '37': 'Andhra Pradesh', '08': 'Rajasthan', '23': 'Madhya Pradesh', '06': 'Haryana',
-        '03': 'Punjab', '32': 'Kerala', '21': 'Odisha', '10': 'Bihar', '20': 'Jharkhand',
-        '22': 'Chhattisgarh', '30': 'Goa', '05': 'Uttarakhand', '02': 'Himachal Pradesh',
-        '01': 'Jammu and Kashmir', '18': 'Assam'
-      };
-      if (codeMap[stateCode]) {
-        stateDetected = codeMap[stateCode];
-      }
-    }
+    const resolved = upper.length >= 2 ? resolveGstState(upper.substring(0, 2)) : null;
+    const stateDetected = resolved ? resolved.name : settings.contact.state;
     const panExtracted = upper.length >= 12 ? upper.substring(2, 12) : settings.identity.pan;
 
     setSettings((prev) => ({
@@ -1931,52 +1919,21 @@ export default function SettingsView({
               </div>
             </div>
 
-            {/* D5. Future Government Integration Readiness */}
+            {/* D5. Offline Document Preparation Architecture */}
             <div className="p-4 rounded-xl border border-[#3BA0E6]/30 bg-[#EAF5FD]/50 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="font-bold text-[#12263A] text-xs flex items-center gap-1.5">
-                  <ExternalLink size={14} className="text-[#1F86CC]" /> D5. Government Portal & NIC Readiness
+                  <ExternalLink size={14} className="text-[#1F86CC]" /> D5. Offline GST Return & E-Way Preparation
                 </span>
                 <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#EAF5FD] text-[#1F86CC] border border-[#1F86CC]/20">
-                  Sandbox Active
+                  Offline Preparation Mode
                 </span>
               </div>
               <p className="text-[11px] text-[#3E5368] leading-relaxed">
-                Bazaar-Guru includes native schema mappings for E-Invoice IRP (Invoice Registration Portal) and NIC E-Way Bill JSON generators.
-                Enter your authorized GSP/NIC Sandbox credentials below for seamless staging.
+                Bazaar-Guru prepares offline GSTR-1, GSTR-3B, GSTR-4, GSTR-9, and NIC E-Way Bill JSON/Excel/CSV packages
+                with strict offline GSTIN checksum and HSN/SAC validation. No external government API credentials are required —
+                download prepared files from the GST Compliance workbench and upload them directly on your authorized tax portal.
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs">
-                <div>
-                  <label className="block text-[10px] font-semibold text-[#3E5368] mb-1">IRP Sandbox Client ID</label>
-                  <input
-                    type="password"
-                    placeholder="TEST-GSP-CLIENT-SECRET"
-                    value={settings.taxGst.irpApiKey || ''}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        taxGst: { ...settings.taxGst, irpApiKey: e.target.value }
-                      })
-                    }
-                    className="w-full h-8 rounded border border-[#E8DFCF] px-2 text-xs bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-semibold text-[#3E5368] mb-1">NIC E-Way Bill Staging User</label>
-                  <input
-                    type="text"
-                    placeholder="sandbox_eway_user"
-                    value={settings.taxGst.ewayBillUsername || ''}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        taxGst: { ...settings.taxGst, ewayBillUsername: e.target.value }
-                      })
-                    }
-                    className="w-full h-8 rounded border border-[#E8DFCF] px-2 text-xs bg-white"
-                  />
-                </div>
-              </div>
             </div>
           </div>
         )}

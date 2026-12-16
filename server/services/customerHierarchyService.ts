@@ -14,47 +14,12 @@ import {
   PartyStatus,
 } from '../../src/types/hierarchy';
 import { GSTRegistrationType } from '../../src/types/workspace';
+import { GST_STATE_CODES } from '../../src/services/gst/gstConstants';
+import { validateGstinDetails } from '../../packages/validation/index';
 
-export const GST_STATE_CODE_MAP: Readonly<Record<string, string>> = {
-  '01': 'Jammu and Kashmir',
-  '02': 'Himachal Pradesh',
-  '03': 'Punjab',
-  '04': 'Chandigarh',
-  '05': 'Uttarakhand',
-  '06': 'Haryana',
-  '07': 'Delhi',
-  '08': 'Rajasthan',
-  '09': 'Uttar Pradesh',
-  '10': 'Bihar',
-  '11': 'Sikkim',
-  '12': 'Arunachal Pradesh',
-  '13': 'Nagaland',
-  '14': 'Manipur',
-  '15': 'Mizoram',
-  '16': 'Tripura',
-  '17': 'Meghalaya',
-  '18': 'Assam',
-  '19': 'West Bengal',
-  '20': 'Jharkhand',
-  '21': 'Odisha',
-  '22': 'Chhattisgarh',
-  '23': 'Madhya Pradesh',
-  '24': 'Gujarat',
-  '26': 'Dadra and Nagar Haveli and Daman and Diu',
-  '27': 'Maharashtra',
-  '28': 'Andhra Pradesh',
-  '29': 'Karnataka',
-  '30': 'Goa',
-  '31': 'Lakshadweep',
-  '32': 'Kerala',
-  '33': 'Tamil Nadu',
-  '34': 'Puducherry',
-  '35': 'Andaman and Nicobar Islands',
-  '36': 'Telangana',
-  '37': 'Andhra Pradesh',
-  '38': 'Ladakh',
-  '97': 'Other Territory',
-};
+export const GST_STATE_CODE_MAP: Readonly<Record<string, string>> = Object.fromEntries(
+  GST_STATE_CODES.map((s) => [s.code, s.name])
+);
 
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 const PAN_REGEX = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
@@ -80,37 +45,33 @@ export interface GstinFormatCheckResult {
   stateCode?: string;
   stateName?: string;
   pan?: string;
+  checksumValid?: boolean;
+  checksumWarning?: string;
+  expectedCheckDigit?: string;
+  validationStatus?: 'empty' | 'format_and_checksum_validated' | 'format_only_checksum_mismatch' | 'invalid';
   error?: string;
   governmentVerified: false; // Honest boundary: no live GSTN verification API configured
 }
 
-export function validateGstinFormat(rawGstin: string): GstinFormatCheckResult {
-  const gstin = String(rawGstin || '').trim().toUpperCase();
-  if (!GSTIN_REGEX.test(gstin)) {
-    return {
-      valid: false,
-      gstin,
-      error: 'Invalid 15-character GSTIN format (expected e.g. 27AAAAA0000A1Z5).',
-      governmentVerified: false,
-    };
-  }
-  const stateCode = gstin.slice(0, 2);
-  const stateName = GST_STATE_CODE_MAP[stateCode];
-  if (!stateName) {
-    return {
-      valid: false,
-      gstin,
-      stateCode,
-      error: `Invalid GST state code prefix '${stateCode}'.`,
-      governmentVerified: false,
-    };
-  }
+export function validateGstinFormat(
+  rawGstin: string,
+  options?: { strictChecksum?: boolean }
+): GstinFormatCheckResult {
+  const details = validateGstinDetails(rawGstin, {
+    required: true,
+    strictChecksum: Boolean(options?.strictChecksum),
+  });
   return {
-    valid: true,
-    gstin,
-    stateCode,
-    stateName,
-    pan: gstin.slice(2, 12),
+    valid: details.valid,
+    gstin: details.gstin,
+    stateCode: details.stateCode,
+    stateName: details.stateName,
+    pan: details.pan,
+    checksumValid: details.checksumValid,
+    checksumWarning: details.checksumWarning,
+    expectedCheckDigit: details.expectedCheckDigit,
+    validationStatus: details.validationStatus,
+    error: details.error,
     governmentVerified: false,
   };
 }
@@ -1428,6 +1389,17 @@ export class CustomerHierarchyService {
     }
 
     return this.store.updateGstRegistration(businessId, regId, patch);
+  }
+
+  public async deactivateGstRegistration(
+    businessId: string,
+    partyId: string,
+    regId: string
+  ): Promise<PartyGstRegistration> {
+    return this.updateGstRegistration(businessId, partyId, regId, {
+      status: 'inactive',
+      isPrimary: false,
+    });
   }
 
   // ---- Party Contacts ----

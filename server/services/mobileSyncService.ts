@@ -10,8 +10,16 @@ import {
 } from './concurrencyService';
 import { validateGstinFormat } from './customerHierarchyService';
 import { round2, safeAdd, safeSub } from '../../src/utils/decimal';
-import { numberToIndianWords } from '../../src/utils/gstEngine';
+import { calculateGstDocument, numberToIndianWords } from '../../src/utils/gstEngine';
 import { canPostToDate } from '../../src/services/accounting/periodService';
+import { generateDefaultAccounts } from '../../src/services/accounting/chartOfAccounts';
+import {
+  createPurchaseInvoiceJournalEntry,
+  createPurchaseReturnJournalEntry,
+  createReversalJournalEntry,
+  createSalesInvoiceJournalEntry,
+  createSalesReturnJournalEntry,
+} from '../../src/services/accounting/journalEngine';
 import type {
   BusinessProfile,
   Expense,
@@ -118,6 +126,8 @@ export interface MobileSyncStore {
 
   listAccounts(businessId: string): Promise<Account[]>;
   listJournalEntries(businessId: string): Promise<JournalEntry[]>;
+  saveJournalEntry?(businessId: string, entry: JournalEntry): Promise<JournalEntry>;
+  deleteJournalBySource?(businessId: string, sourceId: string): Promise<void>;
   listStockMovements(businessId: string): Promise<StockMovement[]>;
   saveStockMovement(businessId: string, movement: StockMovement): Promise<StockMovement>;
   listBankAccounts(businessId: string): Promise<BankAccount[]>;
@@ -137,18 +147,31 @@ export interface MobileSyncStore {
   createSignedDocumentDownload?(businessId: string, storagePath: string): Promise<string>;
 }
 
+function isPurchaseDocumentType(type: InvoiceType | string): boolean {
+  return type === 'Purchase Invoice' || type === 'Purchase';
+}
+
 function docCodeFromInvoiceType(type: InvoiceType): DocSequenceCode {
-  switch (type) {
+  switch (type as string) {
     case 'Purchase Invoice':
+    case 'Purchase':
       return 'PB';
     case 'Credit Note':
       return 'CN';
     case 'Debit Note':
+    case 'Sales Debit Note':
+    case 'Purchase Credit Note':
       return 'DN';
     case 'Delivery Challan':
       return 'DC';
     case 'Proforma Invoice':
+    case 'Quotation':
       return 'QUO';
+    case 'Bill of Supply':
+      return 'BOS';
+    case 'Export Invoice':
+    case 'SEZ Invoice':
+      return 'EXP_INV';
     default:
       return 'INV';
   }
@@ -516,7 +539,7 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
 
   public async saveInvoiceWithItems(businessId: string, invoice: Invoice): Promise<Invoice> {
     const admin = getSupabaseAdmin();
-    const { error: invErr } = await admin.from('invoices').upsert({
+    const invRowBase = {
       id: invoice.id,
       business_id: businessId,
       invoice_number: invoice.invoiceNumber,
@@ -549,7 +572,33 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
       branch_id: invoice.branchId || null,
       gst_registration_id: invoice.gstRegistrationId || null,
       updated_at: new Date().toISOString(),
-    });
+    };
+    const extFields = {
+      ...invRowBase,
+      utgst: invoice.utgst ?? 0,
+      invoice_discount: invoice.invoiceDiscount ?? 0,
+      place_of_supply: invoice.placeOfSupply || null,
+      place_of_supply_code: invoice.placeOfSupplyCode || null,
+      supply_type: invoice.supplyType || null,
+      supply_category: invoice.supplyCategory || 'taxable',
+      is_reverse_charge: Boolean(invoice.isReverseCharge || invoice.reverseChargeApplicable),
+      reverse_charge_applicable: Boolean(invoice.isReverseCharge || invoice.reverseChargeApplicable),
+      is_composition: Boolean(invoice.isComposition),
+      tax_inclusive: Boolean(invoice.taxInclusive),
+      export_type: invoice.exportType || null,
+      lut_id: invoice.lutId || null,
+      lut_number: invoice.lutNumber || null,
+      itc_eligibility: invoice.itcEligibility || 'eligible',
+      original_invoice_id: invoice.originalInvoiceId || null,
+      original_invoice_number: invoice.originalInvoiceNumber || null,
+      original_invoice_date: invoice.originalInvoiceDate || null,
+      calculation_metadata: invoice.calculationMetadata || null,
+    };
+    let { error: invErr } = await admin.from('invoices').upsert(extFields);
+    if (invErr && (invErr.code === '42703' || invErr.code === 'PGRST204' || String(invErr.message || '').includes('column'))) {
+      const retry = await admin.from('invoices').upsert(invRowBase);
+      invErr = retry.error;
+    }
     if (invErr) throw new MobileSyncError(invErr.message, 'DB_ERROR', 500);
 
     await admin.from('invoice_items').delete().eq('invoice_id', invoice.id);
@@ -578,6 +627,11 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
         item_type: line.itemType === 'service' ? 'service' : 'goods',
         sac_code: line.sacCode || null,
         classification_description: line.classificationDescription || null,
+        utgst: line.utgst ?? 0,
+        cess: line.cess ?? 0,
+        supply_category: line.supplyCategory || 'taxable',
+        tax_inclusive: Boolean(line.taxInclusive),
+        itc_eligibility: line.itcEligibility || 'eligible',
       }));
       let { error: lineErr } = await admin.from('invoice_items').insert(extLines);
       if (lineErr && (lineErr.code === '42703' || String(lineErr.message || '').includes('column'))) {
@@ -781,6 +835,54 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
       createdAt: String(e.created_at || new Date().toISOString()),
       status: (e.status || 'posted') as JournalEntry['status'],
     }));
+  }
+
+  public async saveJournalEntry(businessId: string, entry: JournalEntry): Promise<JournalEntry> {
+    const admin = getSupabaseAdmin();
+    const rowBase = {
+      id: entry.id,
+      business_id: businessId,
+      entry_number: entry.entryNumber,
+      date: entry.date,
+      source_type: entry.sourceType,
+      source_id: entry.sourceId,
+      party_id: entry.partyId || null,
+      narration: entry.narration,
+      total_debit: entry.totalDebit,
+      total_credit: entry.totalCredit,
+      status: entry.status || 'posted',
+      created_at: entry.createdAt || new Date().toISOString(),
+    };
+    await admin.from('journal_entries').upsert(rowBase);
+    await admin.from('journal_lines').delete().eq('entry_id', entry.id);
+    if (entry.lines.length > 0) {
+      await admin.from('journal_lines').insert(
+        entry.lines.map((l) => ({
+          id: l.id,
+          entry_id: entry.id,
+          business_id: businessId,
+          account_id: l.accountId,
+          party_id: l.partyId || null,
+          description: l.description || null,
+          debit: Number(l.debit || 0),
+          credit: Number(l.credit || 0),
+        }))
+      );
+    }
+    return entry;
+  }
+
+  public async deleteJournalBySource(businessId: string, sourceId: string): Promise<void> {
+    const admin = getSupabaseAdmin();
+    const { data: entries } = await admin
+      .from('journal_entries')
+      .select('id')
+      .eq('business_id', businessId)
+      .eq('source_id', sourceId);
+    for (const e of entries || []) {
+      await admin.from('journal_lines').delete().eq('entry_id', e.id);
+    }
+    await admin.from('journal_entries').delete().eq('business_id', businessId).eq('source_id', sourceId);
   }
 
   public async listStockMovements(businessId: string): Promise<StockMovement[]> {
@@ -1078,9 +1180,15 @@ export class MobileSyncService {
   }): DashboardKpiSummary {
     const today = new Date().toISOString().slice(0, 10);
     const active = params.invoices.filter((i) => !i.deleted && i.status === 'Active');
-    const salesTypes = new Set<InvoiceType>(['Tax Invoice', 'Non-GST Invoice', 'Bill of Supply']);
+    const salesTypes = new Set<InvoiceType>([
+      'Tax Invoice',
+      'Non-GST Invoice',
+      'Bill of Supply',
+      'Export Invoice',
+      'SEZ Invoice',
+    ]);
     const sales = active.filter((i) => salesTypes.has(i.type));
-    const purchases = active.filter((i) => i.type === 'Purchase Invoice');
+    const purchases = active.filter((i) => isPurchaseDocumentType(i.type));
 
     const todaySales = round2(
       sales
@@ -1191,6 +1299,181 @@ export class MobileSyncService {
     return this.store.findItemByBarcode(businessId, clean);
   }
 
+  private async postJournalForDocument(businessId: string, invoice: Invoice, partyName: string): Promise<void> {
+    if (!this.store.saveJournalEntry) return;
+    if (
+      invoice.status === 'Draft' ||
+      (invoice.type as string) === 'Quotation' ||
+      invoice.type === 'Proforma Invoice' ||
+      invoice.type === 'Delivery Challan'
+    ) {
+      return;
+    }
+    let accounts = await this.store.listAccounts(businessId);
+    if (!accounts || accounts.length === 0) {
+      accounts = generateDefaultAccounts(businessId);
+    }
+    let entry: JournalEntry | null = null;
+    if (
+      invoice.type === 'Tax Invoice' ||
+      invoice.type === 'Bill of Supply' ||
+      invoice.type === 'Non-GST Invoice' ||
+      invoice.type === 'Export Invoice' ||
+      invoice.type === 'SEZ Invoice'
+    ) {
+      entry = createSalesInvoiceJournalEntry(invoice, accounts, partyName);
+    } else if (invoice.type === 'Credit Note') {
+      entry = createSalesReturnJournalEntry(invoice, accounts, partyName);
+    } else if (isPurchaseDocumentType(invoice.type)) {
+      entry = createPurchaseInvoiceJournalEntry(invoice, accounts, partyName);
+    } else if (invoice.type === 'Debit Note' || invoice.type === 'Purchase Credit Note') {
+      entry = createPurchaseReturnJournalEntry(invoice, accounts, partyName);
+    }
+    if (entry && entry.lines.length >= 2) {
+      await this.store.saveJournalEntry(businessId, entry);
+    }
+  }
+
+  private async reverseJournalForDocument(businessId: string, invoice: Invoice, reason: string): Promise<void> {
+    if (!this.store.saveJournalEntry) return;
+    const journals = await this.store.listJournalEntries(businessId);
+    const originals = journals.filter((j) => j.sourceId === invoice.id && j.status === 'posted');
+    for (const orig of originals) {
+      const rev = createReversalJournalEntry(orig, reason);
+      await this.store.saveJournalEntry(businessId, rev);
+    }
+  }
+
+  private async buildValidatedCalculatedDocument(params: {
+    businessId: string;
+    docType: InvoiceType;
+    party: Party;
+    rawLines: Partial<InvoiceItem>[];
+    payload: Partial<Invoice> & { items: Partial<InvoiceItem>[] };
+    checkStock: boolean;
+  }) {
+    const bizInfo = await this.store.getBusinessProfile(params.businessId);
+    const businessProfile = bizInfo?.profile;
+    const businessState = businessProfile?.state || 'Maharashtra';
+    const allowNegative = businessProfile?.inventoryConfig?.allowNegativeStock !== false;
+    const isSalesOut =
+      params.docType === 'Tax Invoice' ||
+      params.docType === 'Non-GST Invoice' ||
+      params.docType === 'Bill of Supply' ||
+      params.docType === 'Export Invoice' ||
+      params.docType === 'SEZ Invoice' ||
+      params.docType === 'Delivery Challan';
+    const isPurchaseIn = isPurchaseDocumentType(params.docType);
+
+    const preppedLines: any[] = [];
+    for (let idx = 0; idx < params.rawLines.length; idx++) {
+      const line = params.rawLines[idx];
+      const itemType = line.itemType === 'service' ? 'service' : 'goods';
+      const hsnCheck =
+        itemType === 'service'
+          ? this.hsnRepo.validateSACCode(String(line.sacCode || line.hsnCode || ''))
+          : this.hsnRepo.validateHSNCode(String(line.hsnCode || ''));
+
+      if (!hsnCheck.valid) {
+        throw new MobileSyncError(
+          `Line ${idx + 1} (${line.name || 'Item'}): ${hsnCheck.error}`,
+          'INVALID_HSN_CODE',
+          400
+        );
+      }
+
+      const qty = Number(line.qty || 0);
+      const rate = Number((line as any).rate ?? line.unitPrice ?? 0);
+      if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate < 0) {
+        throw new MobileSyncError(`Line ${idx + 1}: Quantity must be > 0 and rate >= 0.`, 'INVALID_LINE_VALUES', 400);
+      }
+
+      if (params.checkStock && isSalesOut && itemType === 'goods' && !allowNegative && line.itemId) {
+        const catalogItem = await this.store.getItem(params.businessId, line.itemId);
+        if (catalogItem && Number(catalogItem.stockQty || 0) < qty) {
+          throw new MobileSyncError(
+            `Insufficient stock for "${catalogItem.name}": available ${catalogItem.stockQty}, requested ${qty}.`,
+            'INSUFFICIENT_STOCK',
+            409
+          );
+        }
+      }
+
+      if (params.checkStock && isSalesOut && itemType === 'goods' && (line as any).batchNumber && this.store.listBatches) {
+        const batches = await this.store.listBatches(params.businessId);
+        const matchedBatch = batches.find(
+          (b) => b.productId === line.itemId && b.batchNumber === String((line as any).batchNumber)
+        );
+        if (matchedBatch && matchedBatch.expiryDate < (params.payload.date || new Date().toISOString().slice(0, 10))) {
+          throw new MobileSyncError(
+            `Batch "${matchedBatch.batchNumber}" for "${line.name}" expired on ${matchedBatch.expiryDate}. Sales from expired batches are blocked.`,
+            'BATCH_EXPIRED',
+            409
+          );
+        }
+      }
+
+      const lineExtra = line as {
+        discountAmount?: number;
+        discountPercent?: number;
+        cessAmount?: number;
+      };
+      const fixedDisc =
+        lineExtra.discountAmount !== undefined
+          ? Number(lineExtra.discountAmount)
+          : line.discountType === 'fixed'
+            ? Number(line.discount || 0)
+            : undefined;
+      const pctDisc = lineExtra.discountPercent ?? (line.discountType !== 'fixed' ? Number(line.discount || 0) : 0);
+
+      preppedLines.push({
+        id: line.id || `line_${crypto.randomUUID().slice(0, 10)}`,
+        itemId: String(line.itemId || ''),
+        name: String(line.name || 'Item'),
+        itemType,
+        hsnCode: itemType === 'goods' ? hsnCheck.code : '',
+        sacCode: itemType === 'service' ? hsnCheck.code : undefined,
+        classificationDescription: hsnCheck.description ?? null,
+        qty,
+        unit: String(line.unit || 'PCS'),
+        uqc: (line as any).uqc || String(line.unit || 'NOS'),
+        unitPrice: rate,
+        discount: fixedDisc !== undefined ? fixedDisc : pctDisc,
+        discountType: fixedDisc !== undefined ? 'fixed' : 'percentage',
+        gstRate: Number(line.gstRate || 0),
+        cessRate: Number((line as any).cessRate || lineExtra.cessAmount || 0),
+        cessType: lineExtra.cessAmount !== undefined ? 'fixed_per_unit' : ((line as any).cessType || 'percentage'),
+        cessFixedPerUnit: lineExtra.cessAmount !== undefined ? round2(Number(lineExtra.cessAmount) / Math.max(qty, 1)) : Number((line as any).cessFixedPerUnit || 0),
+        taxInclusive: (line as any).taxInclusive,
+        supplyCategory: (line as any).supplyCategory,
+        itcEligibility: (line as any).itcEligibility || params.payload.itcEligibility || 'eligible',
+        batchNumber: (line as any).batchNumber,
+        expiryDate: (line as any).expiryDate,
+        manufacturingDate: (line as any).manufacturingDate,
+      });
+    }
+
+    const calc = calculateGstDocument(preppedLines, {
+      businessState,
+      businessGstin: businessProfile?.gstin,
+      partyState: params.payload.placeOfSupply || params.party.state,
+      partyGstin: params.party.gstin,
+      documentType: params.docType,
+      supplyCategory: params.payload.supplyCategory,
+      isReverseCharge: Boolean(params.payload.isReverseCharge || params.payload.reverseChargeApplicable),
+      businessRegime:
+        params.payload.isComposition ?? businessProfile?.isComposition
+          ? 'composition'
+          : businessProfile?.gstRegime || 'regular',
+      taxInclusiveDefault: Boolean(params.payload.taxInclusive ?? businessProfile?.taxInclusiveDefault),
+      exportType: params.payload.exportType,
+      invoiceDiscount: Number(params.payload.invoiceDiscount || 0),
+      roundOffTaxMode: businessProfile?.roundOffTaxMode || 'total',
+    });
+
+    return { calc, bizInfo, isSalesOut, isPurchaseIn };
+  }
+
   public async createTransactionDocument(params: {
     businessId: string;
     userId: string;
@@ -1229,132 +1512,17 @@ export class MobileSyncService {
           }
         }
 
-        const bizInfo = await this.store.getBusinessProfile(params.businessId);
-        const businessState = bizInfo?.profile.state || 'Maharashtra';
-        const allowNegative = bizInfo?.profile.inventoryConfig?.allowNegativeStock !== false;
-        const isInterState =
-          Boolean(party.state) &&
-          party.state.trim().toLowerCase() !== businessState.trim().toLowerCase();
+        const { calc, bizInfo, isSalesOut, isPurchaseIn } = await this.buildValidatedCalculatedDocument({
+          businessId: params.businessId,
+          docType,
+          party,
+          rawLines,
+          payload: params.payload,
+          checkStock: true,
+        });
 
-        const isSalesOut =
-          docType === 'Tax Invoice' ||
-          docType === 'Non-GST Invoice' ||
-          docType === 'Bill of Supply' ||
-          docType === 'Delivery Challan';
-        const isPurchaseIn = docType === 'Purchase Invoice';
-
-        const validatedLines: InvoiceItem[] = [];
-        let subtotal = 0;
-        let totalDiscount = 0;
-        let taxableTotal = 0;
-        let totalCgst = 0;
-        let totalSgst = 0;
-        let totalIgst = 0;
-        let totalCess = 0;
-
-        for (let idx = 0; idx < rawLines.length; idx++) {
-          const line = rawLines[idx];
-          const itemType = line.itemType === 'service' ? 'service' : 'goods';
-          const hsnCheck =
-            itemType === 'service'
-              ? this.hsnRepo.validateSACCode(String(line.sacCode || line.hsnCode || ''))
-              : this.hsnRepo.validateHSNCode(String(line.hsnCode || ''));
-
-          if (!hsnCheck.valid) {
-            throw new MobileSyncError(
-              `Line ${idx + 1} (${line.name || 'Item'}): ${hsnCheck.error}`,
-              'INVALID_HSN_CODE',
-              400
-            );
-          }
-
-          const qty = Number(line.qty || 0);
-          const rate = Number((line as any).rate ?? line.unitPrice ?? 0);
-          if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate < 0) {
-            throw new MobileSyncError(`Line ${idx + 1}: Quantity must be > 0 and rate >= 0.`, 'INVALID_LINE_VALUES', 400);
-          }
-
-          if (isSalesOut && itemType === 'goods' && !allowNegative && line.itemId) {
-            const catalogItem = await this.store.getItem(params.businessId, line.itemId);
-            if (catalogItem && Number(catalogItem.stockQty || 0) < qty) {
-              throw new MobileSyncError(
-                `Insufficient stock for "${catalogItem.name}": available ${catalogItem.stockQty}, requested ${qty}.`,
-                'INSUFFICIENT_STOCK',
-                409
-              );
-            }
-          }
-
-          if (isSalesOut && itemType === 'goods' && (line as any).batchNumber && this.store.listBatches) {
-            const batches = await this.store.listBatches(params.businessId);
-            const matchedBatch = batches.find(
-              (b) => b.productId === line.itemId && b.batchNumber === String((line as any).batchNumber)
-            );
-            if (matchedBatch && matchedBatch.expiryDate < (params.payload.date || new Date().toISOString().slice(0, 10))) {
-              throw new MobileSyncError(
-                `Batch "${matchedBatch.batchNumber}" for "${line.name}" expired on ${matchedBatch.expiryDate}. Sales from expired batches are blocked.`,
-                'BATCH_EXPIRED',
-                409
-              );
-            }
-          }
-
-          const lineExtra = line as {
-            discountAmount?: number;
-            discountPercent?: number;
-            cessAmount?: number;
-          };
-          const lineGross = round2(qty * rate);
-          const discountAmt =
-            lineExtra.discountAmount !== undefined
-              ? round2(Number(lineExtra.discountAmount))
-              : line.discount !== undefined && line.discountType === 'fixed'
-              ? round2(Number(line.discount))
-              : round2((lineGross * Number(lineExtra.discountPercent ?? line.discount ?? 0)) / 100);
-          const taxable = safeSub(lineGross, discountAmt);
-          const gstRate = docType === 'Non-GST Invoice' || docType === 'Bill of Supply' ? 0 : Number(line.gstRate || 0);
-          const gstTotal = round2((taxable * gstRate) / 100);
-          const cgstAmount = isInterState ? 0 : round2(gstTotal / 2);
-          const sgstAmount = isInterState ? 0 : safeSub(gstTotal, cgstAmount);
-          const igstAmount = isInterState ? gstTotal : 0;
-          const cessAmount = round2(Number(lineExtra.cessAmount || 0));
-          const lineTotal = safeAdd(taxable, cgstAmount, sgstAmount, igstAmount, cessAmount);
-
-          subtotal = safeAdd(subtotal, lineGross);
-          totalDiscount = safeAdd(totalDiscount, discountAmt);
-          taxableTotal = safeAdd(taxableTotal, taxable);
-          totalCgst = safeAdd(totalCgst, cgstAmount);
-          totalSgst = safeAdd(totalSgst, sgstAmount);
-          totalIgst = safeAdd(totalIgst, igstAmount);
-          totalCess = safeAdd(totalCess, cessAmount);
-
-          validatedLines.push({
-            id: line.id || `line_${crypto.randomUUID().slice(0, 10)}`,
-            itemId: String(line.itemId || ''),
-            name: String(line.name || 'Item'),
-            itemType,
-            hsnCode: itemType === 'goods' ? hsnCheck.code : '',
-            sacCode: itemType === 'service' ? hsnCheck.code : undefined,
-            classificationDescription: hsnCheck.description ?? null,
-            qty,
-            unit: String(line.unit || 'PCS'),
-            unitPrice: rate,
-            discount: discountAmt,
-            discountType: 'fixed',
-            taxableValue: taxable,
-            gstRate,
-            cgst: cgstAmount,
-            sgst: sgstAmount,
-            igst: igstAmount,
-            total: lineTotal,
-          });
-        }
-
-        const rawGrand = safeAdd(taxableTotal, totalCgst, totalSgst, totalIgst, totalCess);
-        const roundedGrand = Math.round(rawGrand);
-        const roundOff = safeSub(roundedGrand, rawGrand);
         const amountReceived = round2(Number(params.payload.amountReceived || 0));
-        const balanceDue = Math.max(0, safeSub(roundedGrand, amountReceived));
+        const balanceDue = Math.max(0, safeSub(calc.grandTotal, amountReceived));
         const paymentStatus =
           balanceDue <= 0.01 ? 'Paid' : amountReceived > 0 ? 'Partial' : 'Unpaid';
 
@@ -1377,17 +1545,35 @@ export class MobileSyncService {
           dueDate: params.payload.dueDate || docDate,
           partyId: party.id,
           partyType: isPurchaseIn || docType === 'Debit Note' ? 'supplier' : 'customer',
-          items: validatedLines,
-          subtotal,
-          discount: totalDiscount,
-          taxableAmount: taxableTotal,
-          cgst: totalCgst,
-          sgst: totalSgst,
-          igst: totalIgst,
-          cess: totalCess,
-          roundOff,
-          grandTotal: roundedGrand,
-          amountInWords: numberToIndianWords(roundedGrand),
+          items: calc.items,
+          subtotal: calc.subtotal,
+          discount: calc.discount,
+          invoiceDiscount: Number(params.payload.invoiceDiscount || 0),
+          taxableAmount: calc.taxableAmount,
+          cgst: calc.cgst,
+          sgst: calc.sgst,
+          utgst: calc.utgst,
+          igst: calc.igst,
+          cess: calc.cess,
+          roundOff: calc.roundOff,
+          grandTotal: calc.grandTotal,
+          amountInWords: calc.amountInWords || numberToIndianWords(calc.grandTotal),
+          placeOfSupply: calc.placeOfSupplyState,
+          placeOfSupplyCode: calc.placeOfSupplyCode,
+          supplyType: calc.isInterstate ? 'INTER' : 'INTRA',
+          supplyCategory: params.payload.supplyCategory || 'taxable',
+          isReverseCharge: Boolean(params.payload.isReverseCharge || params.payload.reverseChargeApplicable),
+          reverseChargeApplicable: Boolean(params.payload.isReverseCharge || params.payload.reverseChargeApplicable),
+          isComposition: Boolean(params.payload.isComposition ?? bizInfo?.profile.isComposition),
+          taxInclusive: Boolean(params.payload.taxInclusive ?? bizInfo?.profile.taxInclusiveDefault),
+          exportType: params.payload.exportType,
+          lutId: params.payload.lutId,
+          lutNumber: params.payload.lutNumber,
+          itcEligibility: params.payload.itcEligibility || 'eligible',
+          originalInvoiceId: params.payload.originalInvoiceId,
+          originalInvoiceNumber: params.payload.originalInvoiceNumber,
+          originalInvoiceDate: params.payload.originalInvoiceDate,
+          calculationMetadata: calc.calculationMetadata,
           paymentMode: (params.payload.paymentMode || 'Cash') as any,
           amountReceived,
           balanceDue,
@@ -1406,7 +1592,6 @@ export class MobileSyncService {
 
         const saved = await this.store.saveInvoiceWithItems(params.businessId, invoice);
 
-        // Apply atomic stock movement per goods item on Sales Out / Purchase In
         if (isSalesOut || isPurchaseIn) {
           for (const line of saved.items) {
             if (line.itemType !== 'goods' || !line.itemId) continue;
@@ -1441,6 +1626,8 @@ export class MobileSyncService {
           }
         }
 
+        await this.postJournalForDocument(params.businessId, saved, party.name);
+
         return { status: 201, body: { invoice: saved } };
       },
     });
@@ -1471,44 +1658,12 @@ export class MobileSyncService {
       version: Number(existing.version || 1) + 1,
     });
 
-    const isSalesOut =
-      existing.type === 'Tax Invoice' ||
-      existing.type === 'Non-GST Invoice' ||
-      existing.type === 'Bill of Supply' ||
-      existing.type === 'Delivery Challan';
-    const isPurchaseIn = existing.type === 'Purchase Invoice';
-
-    if (isSalesOut || isPurchaseIn) {
-      for (const line of existing.items) {
-        if (line.itemType !== 'goods' || !line.itemId) continue;
-        const catalogItem = await this.store.getItem(params.businessId, line.itemId);
-        if (!catalogItem) continue;
-        const delta = isSalesOut ? line.qty : -line.qty;
-        await this.store.upsertItem(params.businessId, {
-          ...catalogItem,
-          stockQty: round2(Number(catalogItem.stockQty || 0) + delta),
-        });
-        const uCost = catalogItem.costPrice || catalogItem.purchasePrice || 0;
-        await this.store.saveStockMovement(params.businessId, {
-          id: `sm_${crypto.randomUUID().slice(0, 12)}`,
-          productId: catalogItem.id,
-          productName: catalogItem.name,
-          warehouseId: catalogItem.warehouseId || 'wh_default',
-          movementType: isSalesOut ? 'sales_return' : 'purchase_return',
-          quantityIn: isSalesOut ? line.qty : 0,
-          quantityOut: isSalesOut ? 0 : line.qty,
-          quantityChange: delta,
-          unitCost: uCost,
-          totalCost: round2(line.qty * uCost),
-          date: new Date().toISOString().slice(0, 10),
-          referenceType: isSalesOut ? 'credit_note' : 'debit_note',
-          referenceId: existing.id,
-          referenceNumber: existing.invoiceNumber,
-          notes: `Cancelled ${existing.type} #${existing.invoiceNumber}`,
-          createdAt: new Date().toISOString(),
-        });
-      }
-    }
+    await this.reverseDocumentInventory(params.businessId, existing, 'Cancelled');
+    await this.reverseJournalForDocument(
+      params.businessId,
+      existing,
+      params.reason || `Cancelled ${existing.type} #${existing.invoiceNumber}`
+    );
 
     return updated;
   }
@@ -1522,8 +1677,10 @@ export class MobileSyncService {
       existing.type === 'Tax Invoice' ||
       existing.type === 'Non-GST Invoice' ||
       existing.type === 'Bill of Supply' ||
+      existing.type === 'Export Invoice' ||
+      existing.type === 'SEZ Invoice' ||
       existing.type === 'Delivery Challan';
-    const isPurchaseIn = existing.type === 'Purchase Invoice';
+    const isPurchaseIn = isPurchaseDocumentType(existing.type);
     if (!isSalesOut && !isPurchaseIn) return;
 
     for (const line of existing.items) {
@@ -1568,9 +1725,11 @@ export class MobileSyncService {
     }
     this.concurrency.assertExpectedVersion(params.payload.version, existing.version);
 
-    // Reverse previous stock impact cleanly if document was active
     if (existing.status === 'Active') {
       await this.reverseDocumentInventory(params.businessId, existing, 'Edited reversal');
+      if (this.store.deleteJournalBySource) {
+        await this.store.deleteJournalBySource(params.businessId, existing.id);
+      }
     }
 
     const docType: InvoiceType = params.payload.type || existing.type;
@@ -1583,100 +1742,17 @@ export class MobileSyncService {
       throw new MobileSyncError('At least one line item is required.', 'EMPTY_ITEMS', 400);
     }
 
-    const bizInfo = await this.store.getBusinessProfile(params.businessId);
-    const businessState = bizInfo?.profile.state || 'Maharashtra';
-    const allowNegative = bizInfo?.profile.inventoryConfig?.allowNegativeStock !== false;
-    const isInterState =
-      Boolean(party.state) &&
-      party.state.trim().toLowerCase() !== businessState.trim().toLowerCase();
-    const isSalesOut =
-      docType === 'Tax Invoice' ||
-      docType === 'Non-GST Invoice' ||
-      docType === 'Bill of Supply' ||
-      docType === 'Delivery Challan';
-    const isPurchaseIn = docType === 'Purchase Invoice';
+    const { calc, bizInfo, isSalesOut, isPurchaseIn } = await this.buildValidatedCalculatedDocument({
+      businessId: params.businessId,
+      docType,
+      party,
+      rawLines,
+      payload: params.payload,
+      checkStock: true,
+    });
 
-    const validatedLines: InvoiceItem[] = [];
-    let subtotal = 0;
-    let totalDiscount = 0;
-    let taxableTotal = 0;
-    let totalCgst = 0;
-    let totalSgst = 0;
-    let totalIgst = 0;
-    let totalCess = 0;
-
-    for (let idx = 0; idx < rawLines.length; idx++) {
-      const line = rawLines[idx];
-      const itemType = line.itemType === 'service' ? 'service' : 'goods';
-      const hsnCheck =
-        itemType === 'service'
-          ? this.hsnRepo.validateSACCode(String(line.sacCode || line.hsnCode || ''))
-          : this.hsnRepo.validateHSNCode(String(line.hsnCode || ''));
-      if (!hsnCheck.valid) {
-        throw new MobileSyncError(`Line ${idx + 1} (${line.name || 'Item'}): ${hsnCheck.error}`, 'INVALID_HSN_CODE', 400);
-      }
-      const qty = Number(line.qty || 0);
-      const rate = Number((line as any).rate ?? line.unitPrice ?? 0);
-      if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate < 0) {
-        throw new MobileSyncError(`Line ${idx + 1}: Quantity must be > 0 and rate >= 0.`, 'INVALID_LINE_VALUES', 400);
-      }
-      if (isSalesOut && itemType === 'goods' && !allowNegative && line.itemId) {
-        const catalogItem = await this.store.getItem(params.businessId, line.itemId);
-        if (catalogItem && Number(catalogItem.stockQty || 0) < qty) {
-          throw new MobileSyncError(
-            `Insufficient stock for "${catalogItem.name}": available ${catalogItem.stockQty}, requested ${qty}.`,
-            'INSUFFICIENT_STOCK',
-            409
-          );
-        }
-      }
-      const lineGross = round2(qty * rate);
-      const discountAmt =
-        line.discount !== undefined && line.discountType === 'fixed'
-          ? round2(Number(line.discount))
-          : round2((lineGross * Number(line.discount ?? 0)) / 100);
-      const taxable = safeSub(lineGross, discountAmt);
-      const gstRate = docType === 'Non-GST Invoice' || docType === 'Bill of Supply' ? 0 : Number(line.gstRate || 0);
-      const gstTotal = round2((taxable * gstRate) / 100);
-      const cgstAmount = isInterState ? 0 : round2(gstTotal / 2);
-      const sgstAmount = isInterState ? 0 : safeSub(gstTotal, cgstAmount);
-      const igstAmount = isInterState ? gstTotal : 0;
-      const lineTotal = safeAdd(taxable, cgstAmount, sgstAmount, igstAmount);
-
-      subtotal = safeAdd(subtotal, lineGross);
-      totalDiscount = safeAdd(totalDiscount, discountAmt);
-      taxableTotal = safeAdd(taxableTotal, taxable);
-      totalCgst = safeAdd(totalCgst, cgstAmount);
-      totalSgst = safeAdd(totalSgst, sgstAmount);
-      totalIgst = safeAdd(totalIgst, igstAmount);
-
-      validatedLines.push({
-        id: line.id || `line_${crypto.randomUUID().slice(0, 10)}`,
-        itemId: String(line.itemId || ''),
-        name: String(line.name || 'Item'),
-        itemType,
-        hsnCode: itemType === 'goods' ? hsnCheck.code : '',
-        sacCode: itemType === 'service' ? hsnCheck.code : undefined,
-        classificationDescription: hsnCheck.description ?? null,
-        qty,
-        unit: String(line.unit || 'PCS'),
-        unitPrice: rate,
-        discount: discountAmt,
-        discountType: 'fixed',
-        taxableValue: taxable,
-        gstRate,
-        cgst: cgstAmount,
-        sgst: sgstAmount,
-        igst: igstAmount,
-        total: lineTotal,
-      });
-    }
-
-    const rawGrand = safeAdd(taxableTotal, totalCgst, totalSgst, totalIgst, totalCess);
-    const roundedGrand = Math.round(rawGrand);
-    const roundOff = safeSub(roundedGrand, rawGrand);
     const amountReceived = round2(Number(params.payload.amountReceived ?? existing.amountReceived ?? 0));
-    const balanceDue = Math.max(0, safeSub(roundedGrand, amountReceived));
+    const balanceDue = Math.max(0, safeSub(calc.grandTotal, amountReceived));
     const paymentStatus = balanceDue <= 0.01 ? 'Paid' : amountReceived > 0 ? 'Partial' : 'Unpaid';
 
     const saved = await this.store.saveInvoiceWithItems(params.businessId, {
@@ -1686,17 +1762,32 @@ export class MobileSyncService {
       dueDate: params.payload.dueDate || params.payload.date || existing.dueDate,
       partyId: party.id,
       partyType: isPurchaseIn || docType === 'Debit Note' ? 'supplier' : 'customer',
-      items: validatedLines,
-      subtotal,
-      discount: totalDiscount,
-      taxableAmount: taxableTotal,
-      cgst: totalCgst,
-      sgst: totalSgst,
-      igst: totalIgst,
-      cess: totalCess,
-      roundOff,
-      grandTotal: roundedGrand,
-      amountInWords: numberToIndianWords(roundedGrand),
+      items: calc.items,
+      subtotal: calc.subtotal,
+      discount: calc.discount,
+      invoiceDiscount: Number(params.payload.invoiceDiscount ?? existing.invoiceDiscount ?? 0),
+      taxableAmount: calc.taxableAmount,
+      cgst: calc.cgst,
+      sgst: calc.sgst,
+      utgst: calc.utgst,
+      igst: calc.igst,
+      cess: calc.cess,
+      roundOff: calc.roundOff,
+      grandTotal: calc.grandTotal,
+      amountInWords: calc.amountInWords || numberToIndianWords(calc.grandTotal),
+      placeOfSupply: calc.placeOfSupplyState,
+      placeOfSupplyCode: calc.placeOfSupplyCode,
+      supplyType: calc.isInterstate ? 'INTER' : 'INTRA',
+      supplyCategory: params.payload.supplyCategory ?? existing.supplyCategory,
+      isReverseCharge: params.payload.isReverseCharge ?? existing.isReverseCharge,
+      reverseChargeApplicable: params.payload.reverseChargeApplicable ?? params.payload.isReverseCharge ?? existing.reverseChargeApplicable,
+      isComposition: params.payload.isComposition ?? existing.isComposition ?? bizInfo?.profile.isComposition,
+      taxInclusive: params.payload.taxInclusive ?? existing.taxInclusive ?? bizInfo?.profile.taxInclusiveDefault,
+      exportType: params.payload.exportType ?? existing.exportType,
+      lutId: params.payload.lutId ?? existing.lutId,
+      lutNumber: params.payload.lutNumber ?? existing.lutNumber,
+      itcEligibility: params.payload.itcEligibility ?? existing.itcEligibility,
+      calculationMetadata: calc.calculationMetadata,
       paymentMode: (params.payload.paymentMode || existing.paymentMode || 'Cash') as any,
       amountReceived,
       balanceDue,
@@ -1739,6 +1830,8 @@ export class MobileSyncService {
         });
       }
     }
+
+    await this.postJournalForDocument(params.businessId, saved, party.name);
 
     return saved;
   }

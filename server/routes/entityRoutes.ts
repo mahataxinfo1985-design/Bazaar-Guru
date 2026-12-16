@@ -8,6 +8,7 @@ import {
   MembershipResolver,
 } from '../auth/authMiddleware';
 import { bulkImportProductsFromCSV } from '../../src/services/catalog/productCatalogService';
+import { calculateGstDocument } from '../../src/utils/gstEngine';
 import { getSupabaseAdmin } from '../lib/supabaseAdmin';
 import {
   ConcurrencyError,
@@ -349,6 +350,65 @@ export function createEntityRouter(options?: {
         };
       }
 
+      // Server-side authoritative GST recalculation (ignores tampered client totals)
+      let calculatedDocFields: Record<string, any> = { items: validatedItems };
+      if (!isHistoricalSnapshot) {
+        const docType =
+          docPayload.type ||
+          (kind === 'purchase'
+            ? 'Purchase'
+            : kind === 'credit_note'
+              ? 'Credit Note'
+              : kind === 'debit_note'
+                ? 'Debit Note'
+                : kind === 'quotation'
+                  ? 'Quotation'
+                  : 'Tax Invoice');
+        const gstCalc = calculateGstDocument(
+          validatedItems.map((line: any) => ({
+            ...line,
+            unitPrice: line.unitPrice ?? line.rate ?? 0,
+            gstRate: line.gstRate ?? 0,
+          })),
+          {
+            businessState: docPayload.sellerState || docPayload.businessState || 'Maharashtra',
+            partyState: docPayload.placeOfSupply || docPayload.buyerState || docPayload.partyState || docPayload.sellerState || 'Maharashtra',
+            businessGstin: docPayload.sellerGstin,
+            partyGstin: docPayload.buyerGstin,
+            documentType: docType,
+            supplyCategory: docPayload.supplyCategory,
+            isReverseCharge: Boolean(docPayload.isReverseCharge || docPayload.reverseChargeApplicable),
+            businessRegime: docPayload.isComposition ? 'composition' : 'regular',
+            taxInclusiveDefault: Boolean(docPayload.taxInclusive),
+            exportType: docPayload.exportType === 'with_payment' || docPayload.exportType === 'without_payment' ? docPayload.exportType : undefined,
+            invoiceDiscount: Number(docPayload.invoiceDiscount || 0),
+            roundOffTaxMode: docPayload.roundOffMode || 'total',
+          }
+        );
+        const amountReceived = Number(docPayload.amountReceived || 0);
+        const balanceDue = Math.max(0, Number((gstCalc.grandTotal - amountReceived).toFixed(2)));
+        calculatedDocFields = {
+          items: gstCalc.items,
+          subtotal: gstCalc.subtotal,
+          discount: gstCalc.discount,
+          invoiceDiscount: Number(docPayload.invoiceDiscount || 0),
+          taxableAmount: gstCalc.taxableAmount,
+          cgst: gstCalc.cgst,
+          sgst: gstCalc.sgst,
+          utgst: gstCalc.utgst,
+          igst: gstCalc.igst,
+          cess: gstCalc.cess,
+          roundOff: gstCalc.roundOff,
+          grandTotal: gstCalc.grandTotal,
+          amountInWords: gstCalc.amountInWords,
+          placeOfSupply: gstCalc.placeOfSupplyState,
+          placeOfSupplyCode: gstCalc.placeOfSupplyCode,
+          supplyType: gstCalc.isInterstate ? 'INTER' : 'INTRA',
+          calculationMetadata: gstCalc.calculationMetadata,
+          balanceDue,
+        };
+      }
+
       return {
         status: 201,
         body: {
@@ -357,7 +417,7 @@ export function createEntityRouter(options?: {
           businessId: req.businessId,
           invoice: {
             ...docPayload,
-            items: validatedItems,
+            ...calculatedDocFields,
             businessId: req.businessId,
             version: Number(docPayload.currentVersion || docPayload.version || 0) + 1,
           },

@@ -13,7 +13,10 @@ export type DocSequenceCode =
   | 'REC'
   | 'PAY'
   | 'EXP'
-  | 'JRN';
+  | 'JRN'
+  | 'BOS'
+  | 'EXP_INV'
+  | 'RCM';
 
 export interface SequenceRuleRecord {
   id: string;

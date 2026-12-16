@@ -16,6 +16,9 @@ export const DEFAULT_NUMBERING_CONFIG: BusinessNumberingConfig = {
     PB: { docType: 'PB', prefix: 'PB', separator: '-', currentNumber: 1, padding: 4, fyReset: true, financialYear: '2024-25' },
     CN: { docType: 'CN', prefix: 'CN', separator: '-', currentNumber: 1, padding: 4, fyReset: true, financialYear: '2024-25' },
     DN: { docType: 'DN', prefix: 'DN', separator: '-', currentNumber: 1, padding: 4, fyReset: true, financialYear: '2024-25' },
+    BOS: { docType: 'BOS' as any, prefix: 'BOS', separator: '-', currentNumber: 1, padding: 4, fyReset: true, financialYear: '2024-25' },
+    EXP_INV: { docType: 'EXP_INV' as any, prefix: 'EXP', separator: '-', currentNumber: 1, padding: 4, fyReset: true, financialYear: '2024-25' },
+    RCM: { docType: 'RCM' as any, prefix: 'RCM', separator: '-', currentNumber: 1, padding: 4, fyReset: true, financialYear: '2024-25' },
     REC: { docType: 'REC', prefix: 'REC', separator: '-', currentNumber: 1, padding: 4, fyReset: true, financialYear: '2024-25' },
     PAY: { docType: 'PAY', prefix: 'PAY', separator: '-', currentNumber: 1, padding: 4, fyReset: true, financialYear: '2024-25' }
   }

@@ -5,7 +5,8 @@ import {
   FundTransfer, ChequeRecord
 } from '../../types/accounting';
 import { round2, safeAdd, safeSub, isEqualZero } from '../../utils/decimal';
-import { findAccountBySubtype, findAccountByCode } from './chartOfAccounts';
+import { findAccountBySubtype, findAccountByCode, resolveGstAccount } from './chartOfAccounts';
+import { resolveGstState } from '../gst/gstConstants';
 
 /**
  * Validates that a journal entry conforms strictly to double-entry principles:
@@ -95,16 +96,23 @@ export function createSalesInvoiceJournalEntry(
 ): JournalEntry {
   const arAcc = findAccountBySubtype(accounts, 'accounts_receivable') || findAccountByCode(accounts, '1200')!;
   const salesAcc = findAccountBySubtype(accounts, 'sales') || findAccountByCode(accounts, '4010')!;
-  const cgstAcc = findAccountByCode(accounts, '2210')!;
-  const sgstAcc = findAccountByCode(accounts, '2220')!;
-  const igstAcc = findAccountByCode(accounts, '2230')!;
-  const cessAcc = findAccountByCode(accounts, '2240')!;
+  const cgstAcc = resolveGstAccount(accounts, '2210', '2200');
+  const sgstAcc = resolveGstAccount(accounts, '2220', '2200');
+  const utgstAcc = resolveGstAccount(accounts, '2225', '2220');
+  const igstAcc = resolveGstAccount(accounts, '2230', '2200');
+  const cessAcc = resolveGstAccount(accounts, '2240', '2200');
   const roundOffAcc = findAccountByCode(accounts, '6080') || findAccountByCode(accounts, '6020')!;
   const cashAcc = invoice.paymentMode !== 'Cash'
     ? (findAccountBySubtype(accounts, 'bank') || findAccountByCode(accounts, '1020')!)
     : (findAccountBySubtype(accounts, 'cash') || findAccountByCode(accounts, '1010')!);
 
-  const isFullCashSale = invoice.amountReceived >= invoice.grandTotal;
+  const isRcmOutward = Boolean(invoice.isReverseCharge || invoice.reverseChargeApplicable);
+  const utgstAmt = Number(invoice.utgst || 0);
+  // Under outward Reverse Charge, supplier collects only taxable value (tax is payable by buyer)
+  const customerCollectibleTotal = isRcmOutward
+    ? round2(safeAdd(invoice.taxableAmount, invoice.roundOff))
+    : invoice.grandTotal;
+  const isFullCashSale = invoice.amountReceived >= customerCollectibleTotal;
   const lines: JournalLine[] = [];
   const entryId = `je_sale_${invoice.id}`;
 
@@ -119,7 +127,7 @@ export function createSalesInvoiceJournalEntry(
       partyId: invoice.partyId,
       partyName,
       description: `Cash Sale ${invoice.invoiceNumber} to ${partyName}`,
-      debit: invoice.grandTotal,
+      debit: customerCollectibleTotal,
       credit: 0
     });
   } else {
@@ -132,7 +140,7 @@ export function createSalesInvoiceJournalEntry(
       partyId: invoice.partyId,
       partyName,
       description: `Sales Invoice ${invoice.invoiceNumber} to ${partyName}`,
-      debit: invoice.grandTotal,
+      debit: customerCollectibleTotal,
       credit: 0
     });
   }
@@ -149,57 +157,72 @@ export function createSalesInvoiceJournalEntry(
     credit: invoice.taxableAmount
   });
 
-  // 3. Credit Output Taxes
-  if (invoice.cgst > 0) {
-    lines.push({
-      id: `${entryId}_cgst`,
-      entryId,
-      accountId: cgstAcc.id,
-      accountCode: cgstAcc.code,
-      accountName: cgstAcc.name,
-      description: `CGST Output on ${invoice.invoiceNumber}`,
-      debit: 0,
-      credit: invoice.cgst
-    });
-  }
+  // 3. Credit Output Taxes (skipped for supplier when outward supply is under Reverse Charge)
+  if (!isRcmOutward) {
+    if (invoice.cgst > 0) {
+      lines.push({
+        id: `${entryId}_cgst`,
+        entryId,
+        accountId: cgstAcc.id,
+        accountCode: cgstAcc.code,
+        accountName: cgstAcc.name,
+        description: `CGST Output on ${invoice.invoiceNumber}`,
+        debit: 0,
+        credit: invoice.cgst
+      });
+    }
 
-  if (invoice.sgst > 0) {
-    lines.push({
-      id: `${entryId}_sgst`,
-      entryId,
-      accountId: sgstAcc.id,
-      accountCode: sgstAcc.code,
-      accountName: sgstAcc.name,
-      description: `SGST Output on ${invoice.invoiceNumber}`,
-      debit: 0,
-      credit: invoice.sgst
-    });
-  }
+    if (invoice.sgst > 0) {
+      lines.push({
+        id: `${entryId}_sgst`,
+        entryId,
+        accountId: sgstAcc.id,
+        accountCode: sgstAcc.code,
+        accountName: sgstAcc.name,
+        description: `SGST Output on ${invoice.invoiceNumber}`,
+        debit: 0,
+        credit: invoice.sgst
+      });
+    }
 
-  if (invoice.igst > 0) {
-    lines.push({
-      id: `${entryId}_igst`,
-      entryId,
-      accountId: igstAcc.id,
-      accountCode: igstAcc.code,
-      accountName: igstAcc.name,
-      description: `IGST Output on ${invoice.invoiceNumber}`,
-      debit: 0,
-      credit: invoice.igst
-    });
-  }
+    if (utgstAmt > 0) {
+      lines.push({
+        id: `${entryId}_utgst`,
+        entryId,
+        accountId: utgstAcc.id,
+        accountCode: utgstAcc.code,
+        accountName: utgstAcc.name,
+        description: `UTGST Output on ${invoice.invoiceNumber}`,
+        debit: 0,
+        credit: utgstAmt
+      });
+    }
 
-  if (invoice.cess > 0) {
-    lines.push({
-      id: `${entryId}_cess`,
-      entryId,
-      accountId: cessAcc.id,
-      accountCode: cessAcc.code,
-      accountName: cessAcc.name,
-      description: `Cess Output on ${invoice.invoiceNumber}`,
-      debit: 0,
-      credit: invoice.cess
-    });
+    if (invoice.igst > 0) {
+      lines.push({
+        id: `${entryId}_igst`,
+        entryId,
+        accountId: igstAcc.id,
+        accountCode: igstAcc.code,
+        accountName: igstAcc.name,
+        description: `IGST Output on ${invoice.invoiceNumber}`,
+        debit: 0,
+        credit: invoice.igst
+      });
+    }
+
+    if (invoice.cess > 0) {
+      lines.push({
+        id: `${entryId}_cess`,
+        entryId,
+        accountId: cessAcc.id,
+        accountCode: cessAcc.code,
+        accountName: cessAcc.name,
+        description: `Cess Output on ${invoice.invoiceNumber}`,
+        debit: 0,
+        credit: invoice.cess
+      });
+    }
   }
 
   // 4. Round off difference
@@ -298,11 +321,13 @@ export function createSalesReturnJournalEntry(
 ): JournalEntry {
   const arAcc = findAccountBySubtype(accounts, 'accounts_receivable') || findAccountByCode(accounts, '1200')!;
   const salesReturnAcc = findAccountBySubtype(accounts, 'sales_returns') || findAccountByCode(accounts, '4030')!;
-  const cgstAcc = findAccountByCode(accounts, '2210')!;
-  const sgstAcc = findAccountByCode(accounts, '2220')!;
-  const igstAcc = findAccountByCode(accounts, '2230')!;
-  const cessAcc = findAccountByCode(accounts, '2240')!;
+  const cgstAcc = resolveGstAccount(accounts, '2210', '2200');
+  const sgstAcc = resolveGstAccount(accounts, '2220', '2200');
+  const utgstAcc = resolveGstAccount(accounts, '2225', '2220');
+  const igstAcc = resolveGstAccount(accounts, '2230', '2200');
+  const cessAcc = resolveGstAccount(accounts, '2240', '2200');
   const roundOffAcc = findAccountByCode(accounts, '6080') || findAccountByCode(accounts, '6020')!;
+  const utgstAmt = Number(creditNote.utgst || 0);
 
   const lines: JournalLine[] = [];
   const entryId = `je_ret_${creditNote.id}`;
@@ -342,6 +367,19 @@ export function createSalesReturnJournalEntry(
       accountName: sgstAcc.name,
       description: `SGST reversal on Credit Note ${creditNote.invoiceNumber}`,
       debit: creditNote.sgst,
+      credit: 0
+    });
+  }
+
+  if (utgstAmt > 0) {
+    lines.push({
+      id: `${entryId}_utgst`,
+      entryId,
+      accountId: utgstAcc.id,
+      accountCode: utgstAcc.code,
+      accountName: utgstAcc.name,
+      description: `UTGST reversal on Credit Note ${creditNote.invoiceNumber}`,
+      debit: utgstAmt,
       credit: 0
     });
   }
@@ -456,67 +494,139 @@ export function createPurchaseInvoiceJournalEntry(
 ): JournalEntry {
   const apAcc = findAccountBySubtype(accounts, 'accounts_payable') || findAccountByCode(accounts, '2010')!;
   const purchaseAcc = findAccountBySubtype(accounts, 'purchases') || findAccountByCode(accounts, '5020')!;
-  const inputCgstAcc = findAccountByCode(accounts, '1510')!;
-  const inputSgstAcc = findAccountByCode(accounts, '1520')!;
-  const inputIgstAcc = findAccountByCode(accounts, '1530')!;
+  const inputCgstAcc = resolveGstAccount(accounts, '1510', '1500');
+  const inputSgstAcc = resolveGstAccount(accounts, '1520', '1500');
+  const inputUtgstAcc = resolveGstAccount(accounts, '1525', '1520');
+  const inputIgstAcc = resolveGstAccount(accounts, '1530', '1500');
+  const inputCessAcc = resolveGstAccount(accounts, '1540', '1510');
+  const rcmItcAcc = resolveGstAccount(accounts, '1550', '1510');
+  const rcmLiabAcc = resolveGstAccount(accounts, '2250', '2210');
   const roundOffAcc = findAccountByCode(accounts, '6080') || findAccountByCode(accounts, '6020')!;
   const cashAcc = invoice.paymentMode !== 'Cash'
     ? (findAccountBySubtype(accounts, 'bank') || findAccountByCode(accounts, '1020')!)
     : (findAccountBySubtype(accounts, 'cash') || findAccountByCode(accounts, '1010')!);
 
-  const isFullCashPurchase = invoice.amountReceived >= invoice.grandTotal;
+  const isRcmPurchase = Boolean(invoice.isReverseCharge || invoice.reverseChargeApplicable);
+  const isIneligibleItc = invoice.itcEligibility === 'ineligible';
+  const utgstAmt = Number(invoice.utgst || 0);
+  const cessAmt = Number(invoice.cess || 0);
+  const totalTaxAmt = round2(safeAdd(invoice.cgst, invoice.sgst, utgstAmt, invoice.igst, cessAmt));
+
+  // For RCM purchase, vendor is paid taxable value (+ roundoff if any); RCM GST goes to RCM Liability Payable
+  const vendorPayableAmount = isRcmPurchase
+    ? round2(safeAdd(invoice.taxableAmount, invoice.roundOff))
+    : invoice.grandTotal;
+  const isFullCashPurchase = invoice.amountReceived >= vendorPayableAmount;
   const lines: JournalLine[] = [];
   const entryId = `je_pur_${invoice.id}`;
 
-  // 1. Debit Purchase Expense for taxable value
+  // 1. Debit Purchase Expense (absorbs tax if ITC is ineligible)
+  const purchaseDebit = isIneligibleItc ? round2(safeAdd(invoice.taxableAmount, totalTaxAmt)) : invoice.taxableAmount;
   lines.push({
     id: `${entryId}_1`,
     entryId,
     accountId: purchaseAcc.id,
     accountCode: purchaseAcc.code,
     accountName: purchaseAcc.name,
-    description: `Purchase from ${partyName} (Bill: ${invoice.invoiceNumber})`,
-    debit: invoice.taxableAmount,
+    description: isIneligibleItc
+      ? `Purchase (Ineligible ITC absorbed) from ${partyName} (Bill: ${invoice.invoiceNumber})`
+      : `Purchase from ${partyName} (Bill: ${invoice.invoiceNumber})`,
+    debit: purchaseDebit,
     credit: 0
   });
 
-  // 2. Debit Input Tax Credits (ITC)
-  if (invoice.cgst > 0) {
-    lines.push({
-      id: `${entryId}_cgst`,
-      entryId,
-      accountId: inputCgstAcc.id,
-      accountCode: inputCgstAcc.code,
-      accountName: inputCgstAcc.name,
-      description: `CGST ITC on Bill ${invoice.invoiceNumber}`,
-      debit: invoice.cgst,
-      credit: 0
-    });
+  // 2. Debit Input Tax Credits (ITC) if eligible
+  if (!isIneligibleItc && totalTaxAmt > 0) {
+    if (isRcmPurchase) {
+      lines.push({
+        id: `${entryId}_rcm_itc`,
+        entryId,
+        accountId: rcmItcAcc.id,
+        accountCode: rcmItcAcc.code,
+        accountName: rcmItcAcc.name,
+        description: `Eligible RCM ITC on Bill ${invoice.invoiceNumber}`,
+        debit: totalTaxAmt,
+        credit: 0
+      });
+    } else {
+      if (invoice.cgst > 0) {
+        lines.push({
+          id: `${entryId}_cgst`,
+          entryId,
+          accountId: inputCgstAcc.id,
+          accountCode: inputCgstAcc.code,
+          accountName: inputCgstAcc.name,
+          description: `CGST ITC on Bill ${invoice.invoiceNumber}`,
+          debit: invoice.cgst,
+          credit: 0
+        });
+      }
+
+      if (invoice.sgst > 0) {
+        lines.push({
+          id: `${entryId}_sgst`,
+          entryId,
+          accountId: inputSgstAcc.id,
+          accountCode: inputSgstAcc.code,
+          accountName: inputSgstAcc.name,
+          description: `SGST ITC on Bill ${invoice.invoiceNumber}`,
+          debit: invoice.sgst,
+          credit: 0
+        });
+      }
+
+      if (utgstAmt > 0) {
+        lines.push({
+          id: `${entryId}_utgst`,
+          entryId,
+          accountId: inputUtgstAcc.id,
+          accountCode: inputUtgstAcc.code,
+          accountName: inputUtgstAcc.name,
+          description: `UTGST ITC on Bill ${invoice.invoiceNumber}`,
+          debit: utgstAmt,
+          credit: 0
+        });
+      }
+
+      if (invoice.igst > 0) {
+        lines.push({
+          id: `${entryId}_igst`,
+          entryId,
+          accountId: inputIgstAcc.id,
+          accountCode: inputIgstAcc.code,
+          accountName: inputIgstAcc.name,
+          description: `IGST ITC on Bill ${invoice.invoiceNumber}`,
+          debit: invoice.igst,
+          credit: 0
+        });
+      }
+
+      if (cessAmt > 0) {
+        lines.push({
+          id: `${entryId}_cess`,
+          entryId,
+          accountId: inputCessAcc.id,
+          accountCode: inputCessAcc.code,
+          accountName: inputCessAcc.name,
+          description: `Cess ITC on Bill ${invoice.invoiceNumber}`,
+          debit: cessAmt,
+          credit: 0
+        });
+      }
+    }
   }
 
-  if (invoice.sgst > 0) {
+  // 2b. Credit RCM GST Liability Payable when under Reverse Charge
+  if (isRcmPurchase && totalTaxAmt > 0) {
     lines.push({
-      id: `${entryId}_sgst`,
+      id: `${entryId}_rcm_liab`,
       entryId,
-      accountId: inputSgstAcc.id,
-      accountCode: inputSgstAcc.code,
-      accountName: inputSgstAcc.name,
-      description: `SGST ITC on Bill ${invoice.invoiceNumber}`,
-      debit: invoice.sgst,
-      credit: 0
-    });
-  }
-
-  if (invoice.igst > 0) {
-    lines.push({
-      id: `${entryId}_igst`,
-      entryId,
-      accountId: inputIgstAcc.id,
-      accountCode: inputIgstAcc.code,
-      accountName: inputIgstAcc.name,
-      description: `IGST ITC on Bill ${invoice.invoiceNumber}`,
-      debit: invoice.igst,
-      credit: 0
+      accountId: rcmLiabAcc.id,
+      accountCode: rcmLiabAcc.code,
+      accountName: rcmLiabAcc.name,
+      description: `RCM GST Payable (Cash-only) on Bill ${invoice.invoiceNumber}`,
+      debit: 0,
+      credit: totalTaxAmt
     });
   }
 
@@ -559,7 +669,7 @@ export function createPurchaseInvoiceJournalEntry(
       partyName,
       description: `Cash Purchase ${invoice.invoiceNumber} from ${partyName}`,
       debit: 0,
-      credit: invoice.grandTotal
+      credit: vendorPayableAmount
     });
   } else {
     lines.push({
@@ -572,7 +682,7 @@ export function createPurchaseInvoiceJournalEntry(
       partyName,
       description: `Accounts Payable for Bill ${invoice.invoiceNumber}`,
       debit: 0,
-      credit: invoice.grandTotal
+      credit: vendorPayableAmount
     });
   }
 
@@ -643,9 +753,14 @@ export function createPurchaseReturnJournalEntry(
 ): JournalEntry {
   const apAcc = findAccountBySubtype(accounts, 'accounts_payable') || findAccountByCode(accounts, '2010')!;
   const purchaseReturnAcc = findAccountBySubtype(accounts, 'purchase_returns') || findAccountByCode(accounts, '5030')!;
-  const inputCgstAcc = findAccountByCode(accounts, '1510')!;
-  const inputSgstAcc = findAccountByCode(accounts, '1520')!;
-  const inputIgstAcc = findAccountByCode(accounts, '1530')!;
+  const inputCgstAcc = resolveGstAccount(accounts, '1510', '1500');
+  const inputSgstAcc = resolveGstAccount(accounts, '1520', '1500');
+  const inputUtgstAcc = resolveGstAccount(accounts, '1525', '1520');
+  const inputIgstAcc = resolveGstAccount(accounts, '1530', '1500');
+  const inputCessAcc = resolveGstAccount(accounts, '1540', '1510');
+  const roundOffAcc = findAccountByCode(accounts, '6080') || findAccountByCode(accounts, '6020')!;
+  const utgstAmt = Number(debitNote.utgst || 0);
+  const cessAmt = Number(debitNote.cess || 0);
 
   const lines: JournalLine[] = [];
   const entryId = `je_dn_${debitNote.id}`;
@@ -703,6 +818,19 @@ export function createPurchaseReturnJournalEntry(
     });
   }
 
+  if (utgstAmt > 0) {
+    lines.push({
+      id: `${entryId}_utgst`,
+      entryId,
+      accountId: inputUtgstAcc.id,
+      accountCode: inputUtgstAcc.code,
+      accountName: inputUtgstAcc.name,
+      description: `UTGST ITC reversal on Debit Note ${debitNote.invoiceNumber}`,
+      debit: 0,
+      credit: utgstAmt
+    });
+  }
+
   if (debitNote.igst > 0) {
     lines.push({
       id: `${entryId}_igst`,
@@ -714,6 +842,46 @@ export function createPurchaseReturnJournalEntry(
       debit: 0,
       credit: debitNote.igst
     });
+  }
+
+  if (cessAmt > 0) {
+    lines.push({
+      id: `${entryId}_cess`,
+      entryId,
+      accountId: inputCessAcc.id,
+      accountCode: inputCessAcc.code,
+      accountName: inputCessAcc.name,
+      description: `Cess ITC reversal on Debit Note ${debitNote.invoiceNumber}`,
+      debit: 0,
+      credit: cessAmt
+    });
+  }
+
+  // 4. Round off difference
+  if (!isEqualZero(debitNote.roundOff)) {
+    if (debitNote.roundOff > 0) {
+      lines.push({
+        id: `${entryId}_ro`,
+        entryId,
+        accountId: roundOffAcc.id,
+        accountCode: roundOffAcc.code,
+        accountName: roundOffAcc.name,
+        description: `Rounding difference on ${debitNote.invoiceNumber}`,
+        debit: 0,
+        credit: debitNote.roundOff
+      });
+    } else {
+      lines.push({
+        id: `${entryId}_ro`,
+        entryId,
+        accountId: roundOffAcc.id,
+        accountCode: roundOffAcc.code,
+        accountName: roundOffAcc.name,
+        description: `Rounding difference on ${debitNote.invoiceNumber}`,
+        debit: Math.abs(debitNote.roundOff),
+        credit: 0
+      });
+    }
   }
 
   const totalDebit = lines.reduce((sum, l) => safeAdd(sum, l.debit), 0);
@@ -1331,13 +1499,19 @@ export function getExpenseAccountCode(category: string): string {
  */
 export function createExpenseJournalEntry(
   expense: Expense,
-  accounts: Account[]
+  accounts: Account[],
+  businessContext?: { businessState?: string; businessGstin?: string }
 ): JournalEntry {
   const code = getExpenseAccountCode(expense.category);
   const expAcc = findAccountByCode(accounts, code) || findAccountByCode(accounts, '6090')!;
-  const inputGstAcc = findAccountByCode(accounts, '1510')!;
-  
-  // If unpaid/credit expense, credit Accounts Payable / Other Current Liabilities
+  const inputCgstAcc = resolveGstAccount(accounts, '1510', '1500');
+  const inputSgstAcc = resolveGstAccount(accounts, '1520', '1500');
+  const inputUtgstAcc = resolveGstAccount(accounts, '1525', '1520');
+  const inputIgstAcc = resolveGstAccount(accounts, '1530', '1500');
+  const inputCessAcc = resolveGstAccount(accounts, '1540', '1510');
+  const rcmItcAcc = resolveGstAccount(accounts, '1550', '1510');
+  const rcmLiabAcc = resolveGstAccount(accounts, '2250', '2210');
+
   const isCredit = expense.paymentMode.toLowerCase() === 'credit' || expense.paymentMode.toLowerCase() === 'unpaid';
   const targetAcc = isCredit
     ? (findAccountByCode(accounts, '2300') || findAccountByCode(accounts, '2010')!)
@@ -1345,8 +1519,38 @@ export function createExpenseJournalEntry(
         ? findAccountByCode(accounts, '1010')!
         : findAccountByCode(accounts, '1020')!);
 
-  const gstAmount = expense.gstAmount || 0;
-  const netExpense = safeSub(expense.amount, gstAmount);
+  let cgst = Number(expense.cgst || 0);
+  let sgst = Number(expense.sgst || 0);
+  let utgst = Number(expense.utgst || 0);
+  let igst = Number(expense.igst || 0);
+  const cess = Number(expense.cess || 0);
+
+  const explicitHeadSum = round2(safeAdd(cgst, sgst, utgst, igst, cess));
+  const gstAmount = explicitHeadSum > 0 ? explicitHeadSum : Number(expense.gstAmount || 0);
+
+  // If caller supplied legacy total gstAmount without head split, derive IGST vs CGST+SGST/UTGST
+  if (gstAmount > 0 && explicitHeadSum === 0) {
+    const bizState = resolveGstState(businessContext?.businessState, businessContext?.businessGstin);
+    const posState = resolveGstState(expense.placeOfSupplyCode, expense.vendorGstin) || bizState;
+    const isInterstate = Boolean(bizState && posState && bizState.code !== posState.code);
+    if (isInterstate) {
+      igst = round2(gstAmount);
+    } else {
+      cgst = round2(gstAmount / 2);
+      const second = round2(safeSub(gstAmount, cgst));
+      if (posState?.isUtgstTerritory) {
+        utgst = second;
+      } else {
+        sgst = second;
+      }
+    }
+  }
+
+  const isIneligibleItc = expense.itcEligibility === 'ineligible';
+  const isRcm = Boolean(expense.reverseChargeApplicable);
+  const netExpense = isIneligibleItc
+    ? round2(expense.amount)
+    : Math.max(0, round2(safeSub(expense.amount, gstAmount)));
   const entryId = `je_exp_${expense.id}`;
 
   const lines: JournalLine[] = [];
@@ -1363,17 +1567,95 @@ export function createExpenseJournalEntry(
     credit: 0
   });
 
-  // Debit GST Input if applicable
-  if (gstAmount > 0) {
+  // Debit GST Input split accurately by CGST/SGST/UTGST/IGST/Cess unless ineligible
+  if (!isIneligibleItc && gstAmount > 0) {
+    if (isRcm) {
+      lines.push({
+        id: `${entryId}_rcm_itc`,
+        entryId,
+        accountId: rcmItcAcc.id,
+        accountCode: rcmItcAcc.code,
+        accountName: rcmItcAcc.name,
+        description: `RCM GST ITC on ${expense.category}`,
+        debit: gstAmount,
+        credit: 0
+      });
+    } else {
+      if (cgst > 0) {
+        lines.push({
+          id: `${entryId}_cgst`,
+          entryId,
+          accountId: inputCgstAcc.id,
+          accountCode: inputCgstAcc.code,
+          accountName: inputCgstAcc.name,
+          description: `CGST ITC on ${expense.category}`,
+          debit: cgst,
+          credit: 0
+        });
+      }
+      if (sgst > 0) {
+        lines.push({
+          id: `${entryId}_sgst`,
+          entryId,
+          accountId: inputSgstAcc.id,
+          accountCode: inputSgstAcc.code,
+          accountName: inputSgstAcc.name,
+          description: `SGST ITC on ${expense.category}`,
+          debit: sgst,
+          credit: 0
+        });
+      }
+      if (utgst > 0) {
+        lines.push({
+          id: `${entryId}_utgst`,
+          entryId,
+          accountId: inputUtgstAcc.id,
+          accountCode: inputUtgstAcc.code,
+          accountName: inputUtgstAcc.name,
+          description: `UTGST ITC on ${expense.category}`,
+          debit: utgst,
+          credit: 0
+        });
+      }
+      if (igst > 0) {
+        lines.push({
+          id: `${entryId}_igst`,
+          entryId,
+          accountId: inputIgstAcc.id,
+          accountCode: inputIgstAcc.code,
+          accountName: inputIgstAcc.name,
+          description: `IGST ITC on ${expense.category}`,
+          debit: igst,
+          credit: 0
+        });
+      }
+      if (cess > 0) {
+        lines.push({
+          id: `${entryId}_cess`,
+          entryId,
+          accountId: inputCessAcc.id,
+          accountCode: inputCessAcc.code,
+          accountName: inputCessAcc.name,
+          description: `Cess ITC on ${expense.category}`,
+          debit: cess,
+          credit: 0
+        });
+      }
+    }
+  }
+
+  // If RCM on expense, vendor is paid netExpense and RCM liability receives gstAmount
+  const vendorCredit = isRcm && gstAmount > 0 ? round2(safeSub(expense.amount, gstAmount)) : expense.amount;
+  if (isRcm && gstAmount > 0) {
     lines.push({
-      id: `${entryId}_gst`,
+      id: `${entryId}_rcm_liab`,
       entryId,
-      accountId: inputGstAcc.id,
-      accountCode: inputGstAcc.code,
-      accountName: inputGstAcc.name,
-      description: `GST ITC on ${expense.category}`,
-      debit: gstAmount,
-      credit: 0
+      accountId: rcmLiabAcc.id,
+      accountCode: rcmLiabAcc.code,
+      accountName: rcmLiabAcc.name,
+      description: `RCM Liability on ${expense.category}`,
+      debit: 0,
+      credit: gstAmount
     });
   }
 
@@ -1386,8 +1668,11 @@ export function createExpenseJournalEntry(
     accountName: targetAcc.name,
     description: `Disbursement for ${expense.category} via ${expense.paymentMode}`,
     debit: 0,
-    credit: expense.amount
+    credit: vendorCredit
   });
+
+  const totalDebit = lines.reduce((sum, l) => safeAdd(sum, l.debit), 0);
+  const totalCredit = lines.reduce((sum, l) => safeAdd(sum, l.credit), 0);
 
   return {
     id: entryId,
@@ -1396,11 +1681,66 @@ export function createExpenseJournalEntry(
     sourceType: 'expense',
     sourceId: expense.id,
     narration: `Expense: ${expense.category} paid to ${expense.vendorName}`,
-    totalDebit: expense.amount,
-    totalCredit: expense.amount,
+    totalDebit,
+    totalCredit,
     status: 'posted',
     lines,
     createdAt: new Date().toISOString()
+  };
+}
+
+/**
+ * Records internal bookkeeping journal entry when a user enters a GST Challan payment.
+ */
+export function createGstChallanJournalEntry(params: {
+  challanId: string;
+  challanReference: string;
+  date: string;
+  totalPaid: number;
+  paymentMode: string;
+  accounts: Account[];
+}): JournalEntry {
+  const cashLedgerAcc = resolveGstAccount(params.accounts, '1560', '2210');
+  const bankAcc = params.paymentMode === 'Cash'
+    ? (findAccountBySubtype(params.accounts, 'cash') || findAccountByCode(params.accounts, '1010')!)
+    : (findAccountBySubtype(params.accounts, 'bank') || findAccountByCode(params.accounts, '1020')!);
+
+  const entryId = `je_chl_${params.challanId}`;
+  const amt = round2(params.totalPaid);
+
+  return {
+    id: entryId,
+    entryNumber: `JE-GST-${params.challanReference.slice(-8)}`,
+    date: params.date,
+    sourceType: 'manual',
+    sourceId: params.challanId,
+    narration: `GST Challan Payment Ref ${params.challanReference}`,
+    totalDebit: amt,
+    totalCredit: amt,
+    status: 'posted',
+    lines: [
+      {
+        id: `${entryId}_dr`,
+        entryId,
+        accountId: cashLedgerAcc.id,
+        accountCode: cashLedgerAcc.code,
+        accountName: cashLedgerAcc.name,
+        description: `Challan deposit ${params.challanReference}`,
+        debit: amt,
+        credit: 0,
+      },
+      {
+        id: `${entryId}_cr`,
+        entryId,
+        accountId: bankAcc.id,
+        accountCode: bankAcc.code,
+        accountName: bankAcc.name,
+        description: `Payment for GST Challan ${params.challanReference}`,
+        debit: 0,
+        credit: amt,
+      },
+    ],
+    createdAt: new Date().toISOString(),
   };
 }
 

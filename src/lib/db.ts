@@ -1,23 +1,8 @@
 import { supabase } from './supabase';
-import { BusinessProfile, Party, Item, Invoice, InvoiceItem } from '../types';
+import { BusinessProfile, Party, Item, Invoice, InvoiceItem, Expense } from '../types';
 import { BusinessRole } from '../types/workspace';
 import { normalizeBusinessRole } from '../services/auth/rbacService';
-
-// Let's declare Expense interfaces locally as well in case they aren't fully compiled yet
-export interface Expense {
-  id: string;
-  businessId?: string;
-  date: string;
-  category: string;
-  amount: number;
-  paymentMode: string;
-  vendorName: string;
-  description?: string;
-  receiptUrl?: string;
-  gstAmount?: number;
-  vendorGstin?: string;
-  createdAt: string;
-}
+export type { Expense };
 
 export interface ActiveBusinessContext {
   businessId: string;
@@ -46,6 +31,40 @@ export class BusinessResolutionError extends Error {
 
 const businessContextCache = new Map<string, ActiveBusinessContext>();
 const MISSING_TABLE_CODES = new Set(['42P01', 'PGRST205']);
+
+function extractMissingColumn(error: any): string | null {
+  if (!error) return null;
+  const code = String(error.code || '');
+  const msg = String(error.message || '');
+  if (code !== 'PGRST204' && code !== '42703' && !msg.includes('Could not find the') && !msg.includes('column')) {
+    return null;
+  }
+  const pgrstMatch = msg.match(/Could not find the '([^']+)' column/);
+  if (pgrstMatch?.[1]) return pgrstMatch[1];
+  const pgMatch = msg.match(/column "([^"]+)" (?:of relation|does not exist)/);
+  if (pgMatch?.[1]) return pgMatch[1];
+  return null;
+}
+
+async function writeWithColumnFallback(
+  exec: (rows: Record<string, any>[]) => PromiseLike<{ error: any }>,
+  rows: Record<string, any>[]
+): Promise<{ error: any }> {
+  let current = rows.map((r) => ({ ...r }));
+  const maxRetries = Math.max(Object.keys(current[0] || {}).length, 1);
+  for (let i = 0; i < maxRetries; i++) {
+    const res = await exec(current);
+    if (!res.error) return res;
+    const missingCol = extractMissingColumn(res.error);
+    if (!missingCol || !(missingCol in (current[0] || {}))) return res;
+    current = current.map((r) => {
+      const next = { ...r };
+      delete next[missingCol];
+      return next;
+    });
+  }
+  return exec(current);
+}
 
 export function isMissingTableError(error: any): boolean {
   if (!error) return false;
@@ -361,6 +380,15 @@ function mapProfileToBusinessDb(profile: BusinessProfile, userId: string, bizId:
     bank_branch: profile.bankBranch || '',
     terms_template: profile.termsTemplate || null,
     upi_id: profile.upiId || null,
+    gst_registration_type: profile.registrationType || 'regular',
+    is_composition: Boolean(profile.isComposition || profile.registrationType === 'composition'),
+    composition_category: profile.compositionCategory || 'trader_manufacturer',
+    composition_rate: profile.compositionRate ?? null,
+    default_gst_rate: profile.defaultGstRate ?? 18,
+    tax_inclusive_default: Boolean(profile.taxInclusiveDefault),
+    gst_round_off_mode: profile.roundOffTaxMode || 'total',
+    eway_bill_threshold: profile.ewayBillThreshold ?? 50000,
+    qrmp_opted: Boolean(profile.qrmpOpted),
     updated_at: new Date().toISOString(),
   };
 }
@@ -381,6 +409,15 @@ function mapProfileFromDb(db: any): BusinessProfile {
     bankBranch: db.bank_branch || '',
     termsTemplate: db.terms_template || undefined,
     upiId: db.upi_id || undefined,
+    registrationType: db.gst_registration_type || undefined,
+    isComposition: db.is_composition !== undefined ? Boolean(db.is_composition) : undefined,
+    compositionCategory: db.composition_category || undefined,
+    compositionRate: db.composition_rate !== undefined && db.composition_rate !== null ? Number(db.composition_rate) : undefined,
+    defaultGstRate: db.default_gst_rate !== undefined && db.default_gst_rate !== null ? Number(db.default_gst_rate) : undefined,
+    taxInclusiveDefault: db.tax_inclusive_default !== undefined ? Boolean(db.tax_inclusive_default) : undefined,
+    roundOffTaxMode: db.gst_round_off_mode || undefined,
+    ewayBillThreshold: db.eway_bill_threshold !== undefined && db.eway_bill_threshold !== null ? Number(db.eway_bill_threshold) : undefined,
+    qrmpOpted: db.qrmp_opted !== undefined ? Boolean(db.qrmp_opted) : undefined,
   };
 }
 
@@ -434,6 +471,12 @@ function mapItemToDb(item: Item, bizId: string) {
     cost_price: Number((item as any).costPrice || (item as any).purchasePrice || 0),
     mrp: item.mrp !== undefined ? Number(item.mrp) : 0,
     gst_rate: Number(item.gstRate || 0),
+    cess: Number(item.cess || 0),
+    cess_type: item.cessType || 'percentage',
+    cess_fixed_per_unit: Number(item.cessFixedPerUnit || 0),
+    tax_inclusive: Boolean(item.taxInclusive),
+    supply_category: item.supplyCategory || 'taxable',
+    uqc: item.uqc || item.unit || 'NOS',
     stock_qty: Number(item.stockQty || 0),
   };
 }
@@ -452,6 +495,12 @@ function mapItemFromDb(db: any): Item {
     costPrice: Number(db.cost_price || 0),
     mrp: Number(db.mrp || 0),
     gstRate: Number(db.gst_rate || 0),
+    cess: db.cess !== undefined && db.cess !== null ? Number(db.cess) : undefined,
+    cessType: db.cess_type || undefined,
+    cessFixedPerUnit: db.cess_fixed_per_unit !== undefined && db.cess_fixed_per_unit !== null ? Number(db.cess_fixed_per_unit) : undefined,
+    taxInclusive: db.tax_inclusive !== undefined ? Boolean(db.tax_inclusive) : undefined,
+    supplyCategory: db.supply_category || undefined,
+    uqc: db.uqc || undefined,
     stockQty: Number(db.stock_qty || 0),
   };
 }
@@ -475,11 +524,15 @@ function mapInvoiceToDb(invoice: Invoice, bizId: string) {
     due_date: invoice.dueDate || safeDate,
     party_id: invoice.partyId ? toCloudScopedId(invoice.partyId, bizId) : 'cash_party',
     party_type: invoice.partyType || 'customer',
+    branch_id: invoice.branchId || null,
+    gst_registration_id: invoice.gstRegistrationId || null,
     subtotal: Number(invoice.subtotal || 0),
     discount: Number(invoice.discount || 0),
+    invoice_discount: Number(invoice.invoiceDiscount || 0),
     taxable_amount: Number(invoice.taxableAmount || 0),
     cgst: Number(invoice.cgst || 0),
     sgst: Number(invoice.sgst || 0),
+    utgst: Number(invoice.utgst || 0),
     igst: Number(invoice.igst || 0),
     cess: Number(invoice.cess || 0),
     round_off: Number(invoice.roundOff || 0),
@@ -494,6 +547,33 @@ function mapInvoiceToDb(invoice: Invoice, bizId: string) {
     status: invoice.status || 'Active',
     cancel_reason: invoice.cancelReason || null,
     deleted: Boolean(invoice.deleted),
+    place_of_supply: invoice.placeOfSupply || null,
+    place_of_supply_code: invoice.placeOfSupplyCode || null,
+    supply_type: invoice.supplyType || null,
+    supply_category: invoice.supplyCategory || 'taxable',
+    is_reverse_charge: Boolean(invoice.isReverseCharge || invoice.reverseChargeApplicable),
+    reverse_charge_applicable: Boolean(invoice.isReverseCharge || invoice.reverseChargeApplicable),
+    is_composition: Boolean(invoice.isComposition),
+    tax_inclusive: Boolean(invoice.taxInclusive),
+    export_type: invoice.exportType || 'none',
+    lut_id: invoice.lutId || null,
+    lut_number: invoice.lutNumber || null,
+    shipping_bill_number: invoice.shippingBillNumber || null,
+    shipping_bill_date: invoice.shippingBillDate || null,
+    port_code: invoice.portCode || null,
+    destination_country: invoice.destinationCountry || null,
+    currency_code: invoice.currencyCode || 'INR',
+    exchange_rate: invoice.exchangeRate !== undefined ? Number(invoice.exchangeRate) : 1,
+    original_invoice_id: invoice.originalInvoiceId ? toCloudScopedId(invoice.originalInvoiceId, bizId) : null,
+    original_invoice_number: invoice.originalInvoiceNumber || null,
+    original_invoice_date: invoice.originalInvoiceDate || null,
+    return_reason: invoice.returnReason || null,
+    itc_eligibility: invoice.itcEligibility || 'eligible',
+    bill_of_entry_number: invoice.billOfEntryNumber || null,
+    port_details: invoice.portDetails || null,
+    calculation_metadata: invoice.calculationMetadata || null,
+    seller_snapshot: invoice.sellerSnapshot || null,
+    buyer_snapshot: invoice.buyerSnapshot || null,
     created_at: invoice.createdAt || new Date().toISOString(),
     updated_at: invoice.updatedAt || new Date().toISOString(),
     audit_trail: invoice.auditTrail || [],
@@ -511,11 +591,15 @@ function mapInvoiceFromDb(db: any, dbItems: any[]): Invoice {
     dueDate: db.due_date,
     partyId: db.party_id,
     partyType: db.party_type as any,
+    branchId: db.branch_id || undefined,
+    gstRegistrationId: db.gst_registration_id || undefined,
     subtotal: Number(db.subtotal || 0),
     discount: Number(db.discount || 0),
+    invoiceDiscount: db.invoice_discount !== undefined && db.invoice_discount !== null ? Number(db.invoice_discount) : undefined,
     taxableAmount: Number(db.taxable_amount || 0),
     cgst: Number(db.cgst || 0),
     sgst: Number(db.sgst || 0),
+    utgst: db.utgst !== undefined && db.utgst !== null ? Number(db.utgst) : undefined,
     igst: Number(db.igst || 0),
     cess: Number(db.cess || 0),
     roundOff: Number(db.round_off || 0),
@@ -534,11 +618,35 @@ function mapInvoiceFromDb(db: any, dbItems: any[]): Invoice {
     updatedAt: db.updated_at,
     auditTrail: db.audit_trail || [],
     autoStockAddition: db.auto_stock_addition !== null ? db.auto_stock_addition : undefined,
-    
+    placeOfSupply: db.place_of_supply || undefined,
+    placeOfSupplyCode: db.place_of_supply_code || undefined,
+    supplyType: db.supply_type || undefined,
+    supplyCategory: db.supply_category || undefined,
+    isReverseCharge: db.is_reverse_charge !== undefined && db.is_reverse_charge !== null ? Boolean(db.is_reverse_charge) : undefined,
+    isComposition: db.is_composition !== undefined && db.is_composition !== null ? Boolean(db.is_composition) : undefined,
+    taxInclusive: db.tax_inclusive !== undefined && db.tax_inclusive !== null ? Boolean(db.tax_inclusive) : undefined,
+    exportType: db.export_type || undefined,
+    lutId: db.lut_id || undefined,
+    lutNumber: db.lut_number || undefined,
+    shippingBillNumber: db.shipping_bill_number || undefined,
+    shippingBillDate: db.shipping_bill_date || undefined,
+    portCode: db.port_code || undefined,
+    destinationCountry: db.destination_country || undefined,
+    currencyCode: db.currency_code || undefined,
+    exchangeRate: db.exchange_rate !== undefined && db.exchange_rate !== null ? Number(db.exchange_rate) : undefined,
+    originalInvoiceId: db.original_invoice_id || undefined,
+    originalInvoiceNumber: db.original_invoice_number || undefined,
+    originalInvoiceDate: db.original_invoice_date || undefined,
+    returnReason: db.return_reason || undefined,
+    itcEligibility: db.itc_eligibility || undefined,
+    calculationMetadata: db.calculation_metadata || undefined,
+    sellerSnapshot: db.seller_snapshot || undefined,
+    buyerSnapshot: db.buyer_snapshot || undefined,
+
     // Phase 1 specific fields
     billOfEntryNumber: db.bill_of_entry_number || undefined,
     portDetails: db.port_details || undefined,
-    reverseChargeApplicable: db.reverse_charge_applicable !== null ? db.reverse_charge_applicable : undefined,
+    reverseChargeApplicable: db.reverse_charge_applicable !== null ? db.reverse_charge_applicable : (db.is_reverse_charge ?? undefined),
     deliveryDate: db.delivery_date || undefined,
     expectedReturnDate: db.expected_return_date || undefined,
     challanStatus: db.challan_status || undefined,
@@ -560,15 +668,23 @@ function mapInvoiceItemToDb(item: InvoiceItem, invoiceId: string, bizId: string)
     classification_description: item.classificationDescription || null,
     qty: Number(item.qty || 0),
     unit: item.unit || 'PCS',
+    uqc: item.uqc || item.unit || 'NOS',
     unit_price: Number(item.unitPrice || 0),
     mrp: item.mrp !== undefined && item.mrp !== null ? Number(item.mrp) : null,
     discount: Number(item.discount || 0),
     discount_type: item.discountType || 'percentage',
     taxable_value: Number(item.taxableValue || 0),
     gst_rate: Number(item.gstRate || 0),
+    supply_category: item.supplyCategory || 'taxable',
+    tax_inclusive: Boolean(item.taxInclusive),
     cgst: Number(item.cgst || 0),
     sgst: Number(item.sgst || 0),
+    utgst: Number(item.utgst || 0),
     igst: Number(item.igst || 0),
+    cess: Number(item.cess || 0),
+    cess_type: item.cessType || 'percentage',
+    cess_rate: Number(item.cessRate || 0),
+    itc_eligibility: item.itcEligibility || 'eligible',
     total: Number(item.total || 0),
     batch_number: item.batchNumber || null,
     expiry_date: item.expiryDate || null,
@@ -587,15 +703,23 @@ function mapInvoiceItemFromDb(db: any): InvoiceItem {
     classificationDescription: db.classification_description || null,
     qty: Number(db.qty || 0),
     unit: db.unit,
+    uqc: db.uqc || undefined,
     unitPrice: Number(db.unit_price || 0),
     mrp: db.mrp ? Number(db.mrp) : undefined,
     discount: Number(db.discount || 0),
     discountType: db.discount_type as any,
     taxableValue: Number(db.taxable_value || 0),
     gstRate: Number(db.gst_rate || 0),
+    supplyCategory: db.supply_category || undefined,
+    taxInclusive: db.tax_inclusive !== undefined && db.tax_inclusive !== null ? Boolean(db.tax_inclusive) : undefined,
     cgst: Number(db.cgst || 0),
     sgst: Number(db.sgst || 0),
+    utgst: db.utgst !== undefined && db.utgst !== null ? Number(db.utgst) : undefined,
     igst: Number(db.igst || 0),
+    cess: db.cess !== undefined && db.cess !== null ? Number(db.cess) : undefined,
+    cessType: db.cess_type || undefined,
+    cessRate: db.cess_rate !== undefined && db.cess_rate !== null ? Number(db.cess_rate) : undefined,
+    itcEligibility: db.itc_eligibility || undefined,
     total: Number(db.total || 0),
     batchNumber: db.batch_number || undefined,
     expiryDate: db.expiry_date || undefined,
@@ -616,7 +740,19 @@ function mapExpenseToDb(expense: Expense, bizId: string) {
     description: expense.description || null,
     receipt_url: expense.receiptUrl || null,
     gst_amount: Number(expense.gstAmount || 0),
+    taxable_amount: expense.taxableAmount !== undefined ? Number(expense.taxableAmount) : null,
+    gst_rate: expense.gstRate !== undefined ? Number(expense.gstRate) : null,
+    cgst: Number(expense.cgst || 0),
+    sgst: Number(expense.sgst || 0),
+    utgst: Number(expense.utgst || 0),
+    igst: Number(expense.igst || 0),
+    cess: Number(expense.cess || 0),
     vendor_gstin: expense.vendorGstin || null,
+    vendor_state: expense.vendorState || null,
+    place_of_supply: expense.placeOfSupply || null,
+    hsn_sac_code: expense.hsnSacCode || null,
+    itc_eligibility: expense.itcEligibility || 'eligible',
+    reverse_charge_applicable: Boolean(expense.reverseChargeApplicable),
     created_at: expense.createdAt || new Date().toISOString(),
   };
 }
@@ -632,8 +768,20 @@ function mapExpenseFromDb(db: any): Expense {
     vendorName: db.vendor_name,
     description: db.description || undefined,
     receiptUrl: db.receipt_url || undefined,
-    gstAmount: db.gst_amount ? Number(db.gst_amount) : undefined,
+    gstAmount: db.gst_amount !== undefined && db.gst_amount !== null ? Number(db.gst_amount) : undefined,
+    taxableAmount: db.taxable_amount !== undefined && db.taxable_amount !== null ? Number(db.taxable_amount) : undefined,
+    gstRate: db.gst_rate !== undefined && db.gst_rate !== null ? Number(db.gst_rate) : undefined,
+    cgst: db.cgst !== undefined && db.cgst !== null ? Number(db.cgst) : undefined,
+    sgst: db.sgst !== undefined && db.sgst !== null ? Number(db.sgst) : undefined,
+    utgst: db.utgst !== undefined && db.utgst !== null ? Number(db.utgst) : undefined,
+    igst: db.igst !== undefined && db.igst !== null ? Number(db.igst) : undefined,
+    cess: db.cess !== undefined && db.cess !== null ? Number(db.cess) : undefined,
     vendorGstin: db.vendor_gstin || undefined,
+    vendorState: db.vendor_state || undefined,
+    placeOfSupply: db.place_of_supply || undefined,
+    hsnSacCode: db.hsn_sac_code || undefined,
+    itcEligibility: db.itc_eligibility || undefined,
+    reverseChargeApplicable: db.reverse_charge_applicable !== undefined && db.reverse_charge_applicable !== null ? Boolean(db.reverse_charge_applicable) : undefined,
     createdAt: db.created_at,
   };
 }
@@ -673,10 +821,10 @@ export async function upsertProfile(profile: BusinessProfile, userId: string): P
   const dbBiz = mapProfileToBusinessDb(profile, existingBiz?.owner_id || userId, bizId);
   const { owner_id: _omitOwnerOnUpdate, ...updatableBizFields } = dbBiz;
 
-  const { error: bizErr } = await supabase
-    .from('businesses')
-    .update(updatableBizFields)
-    .eq('id', bizId);
+  const { error: bizErr } = await writeWithColumnFallback(
+    (rows) => supabase.from('businesses').update(rows[0]).eq('id', bizId),
+    [updatableBizFields]
+  );
   if (bizErr) {
     if (isMissingTableError(bizErr)) return;
     throw bizErr;
@@ -733,9 +881,10 @@ export async function fetchItems(): Promise<Item[]> {
 export async function upsertItem(item: Item, userId: string): Promise<void> {
   const bizId = await resolveActiveBusinessId(userId);
   const dbItem = mapItemToDb(item, bizId);
-  const { error } = await supabase
-    .from('items')
-    .upsert(dbItem);
+  const { error } = await writeWithColumnFallback(
+    (rows) => supabase.from('items').upsert(rows[0]),
+    [dbItem]
+  );
 
   if (error && !isMissingTableError(error)) throw error;
 }
@@ -793,9 +942,10 @@ export async function upsertInvoice(invoice: Invoice, userId: string): Promise<v
   const scopedInvId = dbInvoice.id;
   
   // Upsert the main invoice
-  const { error: invError } = await supabase
-    .from('invoices')
-    .upsert(dbInvoice);
+  const { error: invError } = await writeWithColumnFallback(
+    (rows) => supabase.from('invoices').upsert(rows[0]),
+    [dbInvoice]
+  );
 
   if (invError) throw invError;
 
@@ -810,9 +960,10 @@ export async function upsertInvoice(invoice: Invoice, userId: string): Promise<v
   // Insert current items
   if (invoice.items && invoice.items.length > 0) {
     const dbItems = invoice.items.map(item => mapInvoiceItemToDb(item, invoice.id, bizId));
-    const { error: itemsError } = await supabase
-      .from('invoice_items')
-      .insert(dbItems);
+    const { error: itemsError } = await writeWithColumnFallback(
+      (rows) => supabase.from('invoice_items').insert(rows),
+      dbItems
+    );
 
     if (itemsError) throw itemsError;
   }
@@ -844,9 +995,10 @@ export async function fetchExpenses(): Promise<Expense[]> {
 export async function upsertExpense(expense: Expense, userId: string): Promise<void> {
   const bizId = await resolveActiveBusinessId(userId);
   const dbExpense = mapExpenseToDb(expense, bizId);
-  const { error } = await supabase
-    .from('expenses')
-    .upsert(dbExpense);
+  const { error } = await writeWithColumnFallback(
+    (rows) => supabase.from('expenses').upsert(rows[0]),
+    [dbExpense]
+  );
 
   if (error && !isMissingTableError(error)) throw error;
 }

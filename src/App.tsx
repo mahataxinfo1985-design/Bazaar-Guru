@@ -27,7 +27,7 @@ import {
   resolveActiveBusinessContext, BusinessResolutionError, createIntentionalBusiness,
   fetchCloudWorkspaceSnapshot, saveCloudWorkspaceSnapshot,
   upsertInvoice, upsertParty, upsertItem, upsertExpense, 
-  insertPaymentVoucher, softDeleteInvoice, deleteParty, deleteItem, deleteExpense,
+  insertPaymentVoucher, insertJournalEntry, softDeleteInvoice, deleteParty, deleteItem, deleteExpense,
   upsertProfile
 } from './lib/db';
 import { BusinessRole, ActionPermission, ResourceScope } from './types/workspace';
@@ -295,6 +295,7 @@ export default function App() {
 
   // Phase 6: Omnibar Search & Return Modals State
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [editingSalesInvoice, setEditingSalesInvoice] = useState<Invoice | null>(null);
   const [returnModalState, setReturnModalState] = useState<{
     isOpen: boolean;
     invoice: Invoice | null;
@@ -910,6 +911,10 @@ export default function App() {
       // G. Direct Cloud Persistence & Enqueue Sync
       if (user?.id) {
         upsertInvoice(finalInvoice, user.id).catch(err => console.error('Cloud invoice persist error:', err));
+        insertJournalEntry(journal, user.id).catch(() => {});
+        if (cogsJournal) {
+          insertJournalEntry(cogsJournal, user.id).catch(() => {});
+        }
         for (const it of updatedItems) {
           upsertItem(it, user.id).catch(() => {});
         }
@@ -1550,7 +1555,10 @@ export default function App() {
     try {
       if (!checkPeriodOpen(expense.date)) return;
       // Double entry journal for expense
-      const journal = createExpenseJournalEntry(expense, accounts);
+      const journal = createExpenseJournalEntry(expense, accounts, {
+        businessState: profile.state,
+        businessGstin: profile.gstin,
+      });
 
       await idbPut('expenses', expense);
       await idbPut('journal_entries', journal);
@@ -1562,6 +1570,9 @@ export default function App() {
 
       setExpenses(prev => [expense, ...prev.filter(e => e.id !== expense.id)]);
       setJournalEntries(prev => [journal, ...prev]);
+      if (user?.id) {
+        insertJournalEntry(journal, user.id).catch(() => {});
+      }
 
       setExpenseModal({ isOpen: false, expenseToEdit: null });
       await refreshPendingCount();
@@ -2668,10 +2679,11 @@ export default function App() {
               invoices={invoices}
               parties={parties}
               businessProfile={profile}
-              onCreateInvoice={() => setCurrentTab('sales-create')}
+              onCreateInvoice={() => { setEditingSalesInvoice(null); setCurrentTab('sales-create'); }}
               onViewInvoice={(inv) => setDocumentViewerModal({ isOpen: true, invoice: inv })}
-              onEditInvoice={(_inv) => {
-                alert('Invoice editing generates audit trail in GST mode.');
+              onEditInvoice={(inv) => {
+                setEditingSalesInvoice(inv);
+                setCurrentTab('sales-create');
               }}
               onDuplicateInvoice={(inv) => {
                 const duplicate: Invoice = {
@@ -2701,8 +2713,9 @@ export default function App() {
               businessProfile={profile}
               parties={parties}
               items={items}
-              onSave={handleSaveSalesInvoice}
-              onCancel={() => setCurrentTab('sales')}
+              editingInvoice={editingSalesInvoice}
+              onSave={(inv, st) => { setEditingSalesInvoice(null); return handleSaveSalesInvoice(inv, st); }}
+              onCancel={() => { setEditingSalesInvoice(null); setCurrentTab('sales'); }}
               onOpenPartyModal={() => setPartyModal({ isOpen: true, type: 'customer' })}
               onOpenItemModal={() => setItemModalOpen(true)}
             />
@@ -2837,6 +2850,7 @@ export default function App() {
 
           {currentTab === 'reports' && (
             <ReportsView
+              businessProfile={profile}
               invoices={invoices}
               parties={parties as HierarchicalParty[]}
               items={items}

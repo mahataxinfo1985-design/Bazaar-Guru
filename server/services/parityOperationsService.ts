@@ -20,6 +20,8 @@ import {
   validateJournalEntry,
 } from '../../src/services/accounting/journalEngine';
 import { generateDefaultAccounts } from '../../src/services/accounting/chartOfAccounts';
+import { buildGstr1Report } from '../../src/services/gst/gstr1Engine';
+import { buildGstr3bReport } from '../../src/services/gst/gstr3bEngine';
 import { generateStandardPeriods, canPostToDate, getFinancialYearName } from '../../src/services/accounting/periodService';
 import { canTransitionChequeStatus } from '../../src/services/banking/chequeService';
 import { validateFundTransfer } from '../../src/services/banking/fundTransferService';
@@ -2842,50 +2844,63 @@ export class ParityOperationsService {
       case 'profitability':
         return { category, dateRange: { dateFrom, dateTo }, data: generateItemProfitability(invoices) };
       case 'tax': {
-        const sales = invoices.filter((i) => i.type === 'Tax Invoice');
-        const purchases = invoices.filter((i) => i.type === 'Purchase Invoice');
-        const outputTax = sales.reduce((acc, i) => ({
-          taxable: safeAdd(acc.taxable, i.taxableAmount),
-          cgst: safeAdd(acc.cgst, i.cgst),
-          sgst: safeAdd(acc.sgst, i.sgst),
-          igst: safeAdd(acc.igst, i.igst),
-          cess: safeAdd(acc.cess, i.cess),
-        }), { taxable: 0, cgst: 0, sgst: 0, igst: 0, cess: 0 });
-        const inputTax = purchases.reduce((acc, i) => ({
-          taxable: safeAdd(acc.taxable, i.taxableAmount),
-          cgst: safeAdd(acc.cgst, i.cgst),
-          sgst: safeAdd(acc.sgst, i.sgst),
-          igst: safeAdd(acc.igst, i.igst),
-          cess: safeAdd(acc.cess, i.cess),
-        }), { taxable: 0, cgst: 0, sgst: 0, igst: 0, cess: 0 });
-
-        // HSN summary rows
-        const hsnMap = new Map<string, { hsn: string; description: string; taxable: number; cgst: number; sgst: number; igst: number; qty: number }>();
-        for (const inv of sales) {
-          for (const l of inv.items || []) {
-            const key = l.hsnCode || l.sacCode || 'UNSPECIFIED';
-            const prev = hsnMap.get(key) || { hsn: key, description: l.classificationDescription || l.name, taxable: 0, cgst: 0, sgst: 0, igst: 0, qty: 0 };
-            hsnMap.set(key, {
-              hsn: key,
-              description: prev.description,
-              taxable: round2(safeAdd(prev.taxable, l.taxableValue)),
-              cgst: round2(safeAdd(prev.cgst, l.cgst)),
-              sgst: round2(safeAdd(prev.sgst, l.sgst)),
-              igst: round2(safeAdd(prev.igst, l.igst)),
-              qty: round2(safeAdd(prev.qty, l.qty)),
-            });
-          }
-        }
+        const bizProfile = await (this.store as any).getBusinessProfile?.(businessId).catch(() => null);
+        const profile = (bizProfile as any)?.profile || bizProfile || { name: 'Business', gstin: '', state: 'Maharashtra' };
+        const g1 = buildGstr1Report({
+          profile,
+          invoices,
+          parties,
+          filter: { dateFrom, dateTo },
+        });
+        const g3 = buildGstr3bReport({
+          profile,
+          invoices,
+          expenses,
+          parties,
+          filter: { dateFrom, dateTo },
+        });
+        const outputTax = {
+          taxable: g1.totals.totalTaxableValue,
+          cgst: g1.totals.totalCgst,
+          sgst: round2(safeAdd(g1.totals.totalSgst, g1.totals.totalUtgst)),
+          utgst: g1.totals.totalUtgst,
+          igst: g1.totals.totalIgst,
+          cess: g1.totals.totalCess,
+        };
+        const inputTax = {
+          taxable: round2(
+            invoices
+              .filter((i) => (i.type as string) === 'Purchase' || i.type === 'Purchase Invoice')
+              .reduce((s, i) => safeAdd(s, i.taxableAmount), 0)
+          ),
+          cgst: g3.table4.netItcAvailable.cgst,
+          sgst: round2(safeAdd(g3.table4.netItcAvailable.sgst, g3.table4.netItcAvailable.utgst)),
+          utgst: g3.table4.netItcAvailable.utgst,
+          igst: g3.table4.netItcAvailable.igst,
+          cess: g3.table4.netItcAvailable.cess,
+        };
         return {
           category,
           dateRange: { dateFrom, dateTo },
           data: {
             outputTax,
             inputTax,
-            netPayable: round2(safeSub(safeAdd(outputTax.cgst, outputTax.sgst, outputTax.igst), safeAdd(inputTax.cgst, inputTax.sgst, inputTax.igst))),
-            hsnSummary: Array.from(hsnMap.values()),
-            gstr1Count: sales.length,
+            netPayable: g3.table6.totals.cashRequiredBeforeChallan,
+            hsnSummary: g1.hsn.map((h) => ({
+              hsn: h.hsnSacCode,
+              description: h.description,
+              taxable: h.taxableValue,
+              cgst: h.cgst,
+              sgst: round2(safeAdd(h.sgst, h.utgst)),
+              utgst: h.utgst,
+              igst: h.igst,
+              cess: h.cess,
+              qty: h.totalQty,
+            })),
+            gstr1Count: g1.totals.documentCount,
             gstr3bExpenseInputGst: round2(expenses.reduce((s, e) => safeAdd(s, e.gstAmount || 0), 0)),
+            gstr1: g1,
+            gstr3b: g3,
           },
         };
       }

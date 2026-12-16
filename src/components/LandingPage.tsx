@@ -85,8 +85,8 @@ export default function LandingPage({ onEnterApp, onLoginClick }: LandingPagePro
       a: "Your data is isolated per business account in our encrypted cloud database with authenticated access controls and one-click backup archives."
     },
     {
-      q: "Can I export invoices and reports to Excel and JSON?",
-      a: "Yes. Bazaar-Guru supports one-click exports of GSTR-1, GSTR-3B summaries, Sales registers, P&L statements, and Balance Sheets into formatted Excel (.xlsx) and JSON files."
+      q: "Can I export invoices and offline GST return packages?",
+      a: "Yes. Bazaar-Guru supports offline preparation and export of GSTR-1, GSTR-3B, GSTR-4, GSTR-9, NIC E-Way Bill prep files, Sales registers, P&L statements, and Balance Sheets into formatted Excel (.xlsx), CSV, and JSON files for manual portal upload."
     }
   ];
 
@@ -344,10 +344,10 @@ export default function LandingPage({ onEnterApp, onLoginClick }: LandingPagePro
               Designed Specifically for Indian Tax Regulations
             </h2>
             <p className="mt-3 text-[14px] text-[#3E5368] leading-relaxed">
-              Every sales and purchase transaction automatically generates compliant journal entries, computes intra-state (CGST + SGST) vs inter-state (IGST) breakdowns, and prepares GSTR-1 & GSTR-3B audit tables with HSN summary reporting.
+              Every sales and purchase transaction automatically generates compliant journal entries, computes intra-state (CGST + SGST/UTGST) vs inter-state (IGST) breakdowns, and prepares offline GSTR-1, GSTR-3B, GSTR-2B reconciliation & HSN summary files without external API dependencies.
             </p>
             <div className="mt-6 flex flex-wrap gap-4 text-[13px] font-medium text-[#12263A]">
-              <span className="flex items-center gap-1.5"><span className="text-[#1E8E5A]">✓</span> 15-Digit GSTIN Verification</span>
+              <span className="flex items-center gap-1.5"><span className="text-[#1E8E5A]">✓</span> Offline GSTIN Format & Checksum Validation</span>
               <span className="flex items-center gap-1.5"><span className="text-[#1E8E5A]">✓</span> State POS Determination</span>
               <span className="flex items-center gap-1.5"><span className="text-[#1E8E5A]">✓</span> Rounding Rule Offsets</span>
             </div>

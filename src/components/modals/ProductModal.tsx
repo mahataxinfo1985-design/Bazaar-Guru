@@ -52,6 +52,8 @@ export default function ProductModal({
   const [classificationDescription, setClassificationDescription] = useState<string | null>(null);
   const [gstRate, setGstRate] = useState<number>(18);
   const [cess, setCess] = useState<number>(0);
+  const [cessType, setCessType] = useState<'percentage' | 'fixed_per_unit'>('percentage');
+  const [supplyCategory, setSupplyCategory] = useState<'taxable' | 'nil_rated' | 'exempt' | 'non_gst'>('taxable');
 
   // Inventory
   const [openingStock, setOpeningStock] = useState<number>(0);
@@ -92,6 +94,8 @@ export default function ProductModal({
       setClassificationDescription(editingProduct.classificationDescription || null);
       setGstRate(editingProduct.gstRate ?? 18);
       setCess(editingProduct.cess || 0);
+      setCessType((editingProduct as any).cessType || 'percentage');
+      setSupplyCategory((editingProduct as any).supplyCategory || 'taxable');
       setOpeningStock(editingProduct.openingStock || 0);
       setOpeningStockDate(editingProduct.openingStockDate || new Date().toISOString().split('T')[0]);
       setMinStockLevel(editingProduct.minStockLevel || 5);
@@ -200,6 +204,9 @@ export default function ProductModal({
         classificationDescription: classCheck.description ?? classificationDescription ?? null,
         gstRate: Number(gstRate),
         cess: Number(cess),
+        cessType,
+        cessFixedPerUnit: cessType === 'fixed_per_unit' ? Number(cess) : 0,
+        supplyCategory: supplyCategory as any,
         openingStock: Number(openingStock),
         openingStockDate,
         minStockLevel: Number(minStockLevel),
@@ -222,7 +229,7 @@ export default function ProductModal({
     }
   };
 
-  const gstRates = [0, 5, 12, 18, 28];
+  const gstRates = [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 12, 18, 28];
   const unitOptions = ['PCS', 'BOX', 'LTR', 'KGS', 'NOS', 'MTR', 'BAG', 'HRS', 'SET', 'PAIR'];
   const categoryOptions = ['General', 'Groceries', 'Electronics', 'Apparel', 'Hardware', 'Pharmaceuticals', 'Raw Materials', 'Finished Goods', 'Services'];
 
@@ -522,6 +529,33 @@ export default function ProductModal({
                   placeholder="0.00"
                   className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 font-mono text-slate-900 focus:ring-2 focus:ring-blue-600 outline-none"
                 />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Supply Tax Category</label>
+                  <select
+                    value={supplyCategory}
+                    onChange={(e) => setSupplyCategory(e.target.value as any)}
+                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 bg-white text-slate-800 focus:ring-2 focus:ring-blue-600 outline-none"
+                  >
+                    <option value="taxable">Taxable Supply</option>
+                    <option value="nil_rated">Nil-Rated (0%)</option>
+                    <option value="exempt">Exempt Supply</option>
+                    <option value="non_gst">Non-GST Supply</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Cess Type</label>
+                  <select
+                    value={cessType}
+                    onChange={(e) => setCessType(e.target.value as any)}
+                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 bg-white text-slate-800 focus:ring-2 focus:ring-blue-600 outline-none"
+                  >
+                    <option value="percentage">Percentage (% on Taxable)</option>
+                    <option value="fixed_per_unit">Fixed ₹ Per Unit</option>
+                  </select>
+                </div>
               </div>
             </div>
           )}

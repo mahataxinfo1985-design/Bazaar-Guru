@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 
 // Services & Models
 import { clearMemoryStores, initializeLocalDatabase, idbPut, idbGetAll } from '../src/services/storage/idb';
-import { calculateInvoiceTotals } from '../src/utils/gstEngine';
+import { calculateGstDocument, calculateInvoiceTotals } from '../src/utils/gstEngine';
 import { validateProduct, bulkImportProductsFromCSV, exportProductsToCSV } from '../src/services/catalog/productCatalogService';
 import { validateGSTIN, extractPANFromGSTIN, validatePinCode, verifyCreditLimit } from '../src/services/parties/partyService';
 import { createQuotation, convertQuotationToSalesOrder, convertSalesOrderToInvoice } from '../src/services/workflows/documentWorkflowService';
@@ -188,14 +188,33 @@ describe('Bazaar-Guru: End-to-End Production Readiness & Security Test Suite', (
     });
 
     it('computes tax-inclusive pricing correctly (Reverse calculation)', () => {
-      const inclusivePrice = 118;
-      const gstRate = 18;
-      const taxable = Math.round((inclusivePrice / (1 + gstRate / 100)) * 100) / 100;
-      const tax = Math.round((inclusivePrice - taxable) * 100) / 100;
+      const res = calculateGstDocument(
+        [
+          {
+            id: 'tax-inc-1',
+            name: 'Inclusive Item',
+            hsnCode: '8471',
+            qty: 1,
+            unit: 'PCS',
+            unitPrice: 118,
+            discount: 0,
+            discountType: 'fixed',
+            gstRate: 18,
+            taxInclusive: true,
+          },
+        ],
+        {
+          businessState: 'Maharashtra',
+          partyState: 'Maharashtra',
+          documentType: 'Tax Invoice',
+          roundOffTaxMode: 'total',
+        }
+      );
 
-      assert.strictEqual(taxable, 100);
-      assert.strictEqual(tax, 18);
-      assert.strictEqual(taxable + tax, 118);
+      assert.strictEqual(res.taxableAmount, 100);
+      assert.strictEqual(res.cgst, 9);
+      assert.strictEqual(res.sgst, 9);
+      assert.strictEqual(res.grandTotal, 118);
     });
 
     it('calculates round-off within legal +/- 0.50 margin', () => {

@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { Invoice, BusinessProfile, Party } from '../types';
 import { NotoSansRegular, NotoSansBold } from './fonts';
+import { resolveGstState } from '../services/gst/gstConstants';
 import {
   InvoiceTheme,
   hasConfiguredBankDetails,
@@ -157,7 +158,8 @@ export async function generateInvoicePDF(
   business: BusinessProfile,
   party: Party,
   theme: InvoiceTheme = 'classic',
-  precomputedQrDataUrl?: string | null
+  precomputedQrDataUrl?: string | null,
+  options?: { copyMark?: string }
 ): Promise<void> {
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -418,9 +420,17 @@ export async function generateInvoicePDF(
   doc.text(`GSTIN: ${party.gstin || 'Unregistered / Consumer'}`, leftMargin + 4, cardY);
 
   cardY += 3.6;
+  const posRes = resolveGstState(
+    invoice.placeOfSupplyCode || invoice.placeOfSupplyState || invoice.placeOfSupply || party.state,
+    invoice.billedGstinSnapshot || party.gstin
+  );
+  const posStr = posRes ? `${posRes.code} - ${posRes.name}` : (party.state || business.state || '-');
+  const rcmLabel = invoice.isReverseCharge || invoice.reverseChargeApplicable ? 'Yes' : 'No';
+  const copyLabel = options?.copyMark || 'ORIGINAL FOR RECIPIENT';
   const partyContact = [
     party.phone ? `Phone: ${party.phone}` : '',
-    party.state ? `State: ${party.state}` : '',
+    `POS: ${posStr}`,
+    `RCM: ${rcmLabel}`,
   ]
     .filter(Boolean)
     .join('  |  ');
@@ -429,6 +439,8 @@ export async function generateInvoicePDF(
     cardY += 3.6;
   }
   doc.text(billAddrSplit, leftMargin + 4, cardY);
+  doc.setFontSize(6.8);
+  doc.text(copyLabel, rightMargin, y - 1.5, { align: 'right' });
 
   // Draw Ship To Box if present
   if (hasShipTo) {
@@ -523,7 +535,7 @@ export async function generateInvoicePDF(
     doc.text(itemDescSplit, leftMargin + 10, y + 4.5);
     doc.setFont(palette.fontFamily, 'normal');
     doc.setTextColor(71, 85, 105);
-    doc.text(item.hsnCode || '-', leftMargin + 68, y + 4.5);
+    doc.text((item.itemType === 'service' ? (item.sacCode || item.hsnCode) : (item.hsnCode || item.sacCode)) || '-', leftMargin + 68, y + 4.5);
     doc.setTextColor(18, 38, 58);
     doc.text(`${item.qty} ${item.unit || 'PCS'}`, leftMargin + 88, y + 4.5, { align: 'right' });
     doc.text(`₹${item.unitPrice.toFixed(2)}`, leftMargin + 107, y + 4.5, { align: 'right' });
@@ -630,7 +642,11 @@ export async function generateInvoicePDF(
 
   if (invoice.cgst > 0) {
     drawTotalLine('CGST (Centre Tax):', `₹${invoice.cgst.toFixed(2)}`);
-    drawTotalLine('SGST (State Tax):', `₹${invoice.sgst.toFixed(2)}`);
+    if ((invoice.utgst || 0) > 0) {
+      drawTotalLine('UTGST (Union Territory):', `₹${Number(invoice.utgst || 0).toFixed(2)}`);
+    } else {
+      drawTotalLine('SGST (State Tax):', `₹${invoice.sgst.toFixed(2)}`);
+    }
   } else if (invoice.igst > 0) {
     drawTotalLine('IGST (Integrated):', `₹${invoice.igst.toFixed(2)}`);
   }
@@ -674,7 +690,46 @@ export async function generateInvoicePDF(
   y += Math.max(6, wordsSplit.length * 3.8 + 2);
 
   drawDivider(y, [226, 232, 240], 0.35);
-  y += 6;
+  y += 5;
+
+  // ------------------------------------------------------------------
+  // 5B. HSN / SAC TAX SUMMARY BLOCK
+  // ------------------------------------------------------------------
+  const hsnSummaryMap = new Map<string, { code: string; rate: number; taxable: number; cgst: number; sgstUt: number; igst: number }>();
+  (invoice.items || []).forEach((it) => {
+    const c = (it.itemType === 'service' ? (it.sacCode || it.hsnCode) : (it.hsnCode || it.sacCode)) || '-';
+    const k = `${c}__${it.gstRate}`;
+    const prev = hsnSummaryMap.get(k) || { code: c, rate: it.gstRate, taxable: 0, cgst: 0, sgstUt: 0, igst: 0 };
+    prev.taxable += Number(it.taxableValue || 0);
+    prev.cgst += Number(it.cgst || 0);
+    prev.sgstUt += Number(it.sgst || 0) + Number(it.utgst || 0);
+    prev.igst += Number(it.igst || 0);
+    hsnSummaryMap.set(k, prev);
+  });
+  const hsnRows = Array.from(hsnSummaryMap.values());
+  if (hsnRows.length > 0) {
+    if (y > 230) {
+      doc.addPage();
+      y = 15;
+    }
+    doc.setFont(palette.fontFamily, 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(palette.primary[0], palette.primary[1], palette.primary[2]);
+    doc.text('HSN / SAC TAX SUMMARY', leftMargin, y);
+    y += 3.5;
+    doc.setFont(palette.fontFamily, 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(62, 83, 104);
+    hsnRows.slice(0, 8).forEach((hr) => {
+      doc.text(
+        `${hr.code} (${hr.rate}%)   Taxable: ₹${hr.taxable.toFixed(2)}   CGST: ₹${hr.cgst.toFixed(2)}   SGST/UT: ₹${hr.sgstUt.toFixed(2)}   IGST: ₹${hr.igst.toFixed(2)}`,
+        leftMargin,
+        y
+      );
+      y += 3.4;
+    });
+    y += 3;
+  }
 
   // ------------------------------------------------------------------
   // 6. TERMS & CONDITIONS + AUTHORIZED SIGNATURE BLOCK

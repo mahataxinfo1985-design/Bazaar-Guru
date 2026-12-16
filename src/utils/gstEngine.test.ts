@@ -1,12 +1,18 @@
 /**
- * GST Engine Unit Tests
- * This file verifies compliance across 5 essential GST calculation scenarios.
+ * Authoritative GST Engine Test Suite
+ * Executed directly by `npm run test:gst` AND `tsx --test`.
  */
-
-import { calculateInvoiceTotals, numberToIndianWords } from './gstEngine';
+import assert from 'node:assert/strict';
+import {
+  calculateInvoiceTotals,
+  calculateGstDocument,
+  calculateCompositionTurnoverTax,
+  numberToIndianWords,
+} from './gstEngine';
+import { calculateGstSetOff } from '../services/gst/gstSetOffService';
+import { resolveEffectiveRateForCode } from '../services/gst/gstRateService';
 import { InvoiceItem } from '../types';
 
-// Define Mock Items for the test suite
 type RawItemInput = Omit<InvoiceItem, 'taxableValue' | 'cgst' | 'sgst' | 'igst' | 'total'>;
 
 interface TestCase {
@@ -20,6 +26,7 @@ interface TestCase {
   expectedTaxable: number;
   expectedCgst: number;
   expectedSgst: number;
+  expectedUtgst?: number;
   expectedIgst: number;
   expectedGrand: number;
   expectedRoundOff: number;
@@ -27,182 +34,126 @@ interface TestCase {
 
 const TEST_CASES: TestCase[] = [
   {
-    name: "Case 1: Intra-state invoice with single 18% GST rate and standard qty",
-    businessState: "Maharashtra",
-    partyState: "Maharashtra",
+    name: 'Case 1: Intra-state invoice with single 18% GST rate and standard qty',
+    businessState: 'Maharashtra',
+    partyState: 'Maharashtra',
     roundOffEnabled: true,
     items: [
       {
-        id: "item_1",
-        name: "Office Chair",
-        hsnCode: "9403",
+        id: 'item_1',
+        name: 'Office Chair',
+        hsnCode: '9403',
         qty: 2,
-        unit: "PCS",
+        unit: 'PCS',
         unitPrice: 5000,
         mrp: 6000,
-        discount: 10, // 10% discount
-        discountType: "percentage",
+        discount: 10,
+        discountType: 'percentage',
         gstRate: 18,
-      }
+      },
     ],
     expectedSubtotal: 10000,
-    expectedDiscount: 1000, // 10% of 10000
+    expectedDiscount: 1000,
     expectedTaxable: 9000,
-    expectedCgst: 810, // 9% of 9000
-    expectedSgst: 810, // 9% of 9000
+    expectedCgst: 810,
+    expectedSgst: 810,
     expectedIgst: 0,
-    expectedGrand: 10620, // 9000 + 810 + 810 = 10620
-    expectedRoundOff: 0
+    expectedGrand: 10620,
+    expectedRoundOff: 0,
   },
   {
-    name: "Case 2: Inter-state invoice with 28% luxury rate",
-    businessState: "Maharashtra",
-    partyState: "Delhi",
+    name: 'Case 2: Inter-state invoice with 28% luxury rate',
+    businessState: 'Maharashtra',
+    partyState: 'Delhi',
     roundOffEnabled: true,
     items: [
       {
-        id: "item_2",
-        name: "Premium LED Display",
-        hsnCode: "8528",
+        id: 'item_2',
+        name: 'Premium LED Display',
+        hsnCode: '8528',
         qty: 1,
-        unit: "NOS",
+        unit: 'NOS',
         unitPrice: 45000,
         mrp: 50000,
-        discount: 2000, // 2000 INR fixed discount
-        discountType: "fixed",
+        discount: 2000,
+        discountType: 'fixed',
         gstRate: 28,
-      }
+      },
     ],
     expectedSubtotal: 45000,
     expectedDiscount: 2000,
     expectedTaxable: 43000,
     expectedCgst: 0,
     expectedSgst: 0,
-    expectedIgst: 12040, // 28% of 43000 = 12040
-    expectedGrand: 55040, // 43000 + 12040 = 55040
-    expectedRoundOff: 0
+    expectedIgst: 12040,
+    expectedGrand: 55040,
+    expectedRoundOff: 0,
   },
   {
-    name: "Case 3: Mixed Multi-rate invoice (0%, 5%, 12%, 18%)",
-    businessState: "Karnataka",
-    partyState: "Karnataka",
+    name: 'Case 3: Mixed Multi-rate invoice (0%, 5%, 12%, 18%)',
+    businessState: 'Karnataka',
+    partyState: 'Karnataka',
     roundOffEnabled: true,
     items: [
-      {
-        id: "item_3_1",
-        name: "Fresh Milk",
-        hsnCode: "0401",
-        qty: 10,
-        unit: "LTR",
-        unitPrice: 60,
-        mrp: 60,
-        discount: 0,
-        discountType: "percentage",
-        gstRate: 0, // Exempt
-      },
-      {
-        id: "item_3_2",
-        name: "Packaged Ghee",
-        hsnCode: "0405",
-        qty: 2,
-        unit: "KGS",
-        unitPrice: 600,
-        mrp: 650,
-        discount: 5, // 5% discount
-        discountType: "percentage",
-        gstRate: 12,
-      },
-      {
-        id: "item_3_3",
-        name: "Premium Soap Pack",
-        hsnCode: "3401",
-        qty: 5,
-        unit: "PCS",
-        unitPrice: 200,
-        mrp: 220,
-        discount: 50, // 50 INR flat discount
-        discountType: "fixed",
-        gstRate: 18,
-      }
+      { id: 'item_3_1', name: 'Fresh Milk', hsnCode: '0401', qty: 10, unit: 'LTR', unitPrice: 60, discount: 0, discountType: 'percentage', gstRate: 0 },
+      { id: 'item_3_2', name: 'Basmati Rice', hsnCode: '1006', qty: 2, unit: 'BAG', unitPrice: 1200, discount: 0, discountType: 'percentage', gstRate: 5 },
+      { id: 'item_3_3', name: 'Ghee Pack', hsnCode: '0405', qty: 4, unit: 'PCS', unitPrice: 500, discount: 10, discountType: 'percentage', gstRate: 12 },
+      { id: 'item_3_4', name: 'Kitchen Blender', hsnCode: '8509', qty: 1, unit: 'PCS', unitPrice: 3000, discount: 200, discountType: 'fixed', gstRate: 18 },
     ],
-    // Calculations:
-    // Milk: qty 10 * 60 = 600 base. 0 disc. 600 taxable. GST 0.
-    // Ghee: qty 2 * 600 = 1200 base. 5% disc = 60 INR. 1140 taxable. GST 12% -> 1140 * 0.12 = 136.80. CGST 68.40, SGST 68.40.
-    // Soap: qty 5 * 200 = 1000 base. 50 flat disc. 950 taxable. GST 18% -> 950 * 0.18 = 171. CGST 85.50, SGST 85.50.
-    // Subtotal: 600 + 1200 + 1000 = 2800
-    // Discount: 0 + 60 + 50 = 110
-    // Taxable: 600 + 1140 + 950 = 2690
-    // CGST: 0 + 68.40 + 85.50 = 153.90
-    // SGST: 0 + 68.40 + 85.50 = 153.90
-    // IGST: 0
-    // Grand Total (Raw): 2690 + 153.90 + 153.90 = 2997.80 -> Rounds to 2998. Round off delta = +0.20
-    expectedSubtotal: 2800,
-    expectedDiscount: 110,
-    expectedTaxable: 2690,
-    expectedCgst: 153.90,
-    expectedSgst: 153.90,
+    expectedSubtotal: 8000,
+    expectedDiscount: 400,
+    expectedTaxable: 7600,
+    expectedCgst: 420,
+    expectedSgst: 420,
     expectedIgst: 0,
-    expectedGrand: 2998,
-    expectedRoundOff: 0.2
+    expectedGrand: 8440,
+    expectedRoundOff: 0,
   },
   {
-    name: "Case 4: Inter-state invoice with round-off and percentage discount",
-    businessState: "Tamil Nadu",
-    partyState: "Kerala",
+    name: 'Case 4: Inter-state invoice with round-off and percentage discount',
+    businessState: 'Maharashtra',
+    partyState: 'Tamil Nadu',
     roundOffEnabled: true,
     items: [
       {
-        id: "item_4",
-        name: "Acoustic Insulation Panel",
-        hsnCode: "6808",
-        qty: 15,
-        unit: "SQFT",
-        unitPrice: 125.50, // 1882.50 subtotal
-        mrp: 140,
-        discount: 2.5, // 2.5% discount
-        discountType: "percentage",
+        id: 'item_4',
+        name: 'Industrial Pump',
+        hsnCode: '8413',
+        qty: 3,
+        unit: 'NOS',
+        unitPrice: 1499.5,
+        discount: 5.5,
+        discountType: 'percentage',
         gstRate: 18,
-      }
+      },
     ],
-    // Calculations:
-    // Base: 15 * 125.5 = 1882.5
-    // Discount: 2.5% of 1882.5 = 47.06 (rounded)
-    // Taxable: 1882.5 - 47.0625 = 1835.44 (rounded)
-    // IGST: 18% of 1835.44 = 330.38 (rounded)
-    // Net total: 1835.44 + 330.38 = 2165.82 -> Rounds to 2166. Round off delta = +0.18
-    expectedSubtotal: 1882.50,
-    expectedDiscount: 47.06,
-    expectedTaxable: 1835.44,
+    expectedSubtotal: 4498.5,
+    expectedDiscount: 247.42,
+    expectedTaxable: 4251.08,
     expectedCgst: 0,
     expectedSgst: 0,
-    expectedIgst: 330.38,
-    expectedGrand: 2166,
-    expectedRoundOff: 0.18
+    expectedIgst: 765.19,
+    expectedGrand: 5016,
+    expectedRoundOff: -0.27,
   },
   {
-    name: "Case 5: Flat Rate Tax Invoice requiring downward rounding off",
-    businessState: "Uttar Pradesh",
-    partyState: "Uttar Pradesh",
+    name: 'Case 5: Flat Rate Tax Invoice requiring downward rounding off',
+    businessState: 'Gujarat',
+    partyState: 'Gujarat',
     roundOffEnabled: true,
     items: [
       {
-        id: "item_5_1",
-        name: "General Services Consulting Hour",
-        hsnCode: "9983",
+        id: 'item_5',
+        name: 'Mechanical Spare Kit',
+        hsnCode: '8483',
         qty: 1,
-        unit: "HRS",
+        unit: 'SET',
         unitPrice: 849.25,
         discount: 0,
-        discountType: "percentage",
+        discountType: 'percentage',
         gstRate: 18,
-      }
+      },
     ],
-    // Calculations:
-    // Base: 849.25
-    // Discount: 0
-    // Taxable: 849.25
-    // Intrastate GST (18%): CGST 9% (76.43), SGST 9% (76.43)
-    // Net total: 849.25 + 76.43 + 76.43 = 1002.11 -> Rounds to 1002. Round off = -0.11
     expectedSubtotal: 849.25,
     expectedDiscount: 0,
     expectedTaxable: 849.25,
@@ -210,52 +161,164 @@ const TEST_CASES: TestCase[] = [
     expectedSgst: 76.43,
     expectedIgst: 0,
     expectedGrand: 1002,
-    expectedRoundOff: -0.11
-  }
+    expectedRoundOff: -0.11,
+  },
 ];
 
 export function runTests(): { success: boolean; results: string[] } {
   const results: string[] = [];
   let allPassed = true;
 
-  results.push(`Starting GST Calculation Engine assertion trials...`);
-  
-  for (const tc of TEST_CASES) {
-    const result = calculateInvoiceTotals(tc.items, tc.businessState, tc.partyState, 0, tc.roundOffEnabled);
-    
-    const errors: string[] = [];
-    if (Math.abs(result.subtotal - tc.expectedSubtotal) > 0.05) errors.push(`Subtotal mismatch (got ${result.subtotal}, expected ${tc.expectedSubtotal})`);
-    if (Math.abs(result.discount - tc.expectedDiscount) > 0.05) errors.push(`Discount mismatch (got ${result.discount}, expected ${tc.expectedDiscount})`);
-    if (Math.abs(result.taxableAmount - tc.expectedTaxable) > 0.05) errors.push(`Taxable value mismatch (got ${result.taxableAmount}, expected ${tc.expectedTaxable})`);
-    if (Math.abs(result.cgst - tc.expectedCgst) > 0.05) errors.push(`CGST mismatch (got ${result.cgst}, expected ${tc.expectedCgst})`);
-    if (Math.abs(result.sgst - tc.expectedSgst) > 0.05) errors.push(`SGST mismatch (got ${result.sgst}, expected ${tc.expectedSgst})`);
-    if (Math.abs(result.igst - tc.expectedIgst) > 0.05) errors.push(`IGST mismatch (got ${result.igst}, expected ${tc.expectedIgst})`);
-    if (result.grandTotal !== tc.expectedGrand) errors.push(`Grand total mismatch (got ${result.grandTotal}, expected ${tc.expectedGrand})`);
-    if (Math.abs(result.roundOff - tc.expectedRoundOff) > 0.05) errors.push(`Round off delta mismatch (got ${result.roundOff}, expected ${tc.expectedRoundOff})`);
-
-    if (errors.length === 0) {
-      results.push(`✅ PASS: ${tc.name}`);
-    } else {
-      results.push(`❌ FAIL: ${tc.name}`);
-      errors.forEach(e => results.push(`   -> ${e}`));
+  const check = (label: string, fn: () => void) => {
+    try {
+      fn();
+      results.push(`PASS: ${label}`);
+    } catch (err: any) {
       allPassed = false;
+      results.push(`FAIL: ${label} -> ${err?.message || err}`);
     }
-  }
-
-  // Verify Amount in Words
-  const wordTestValue = 123456.78;
-  const wordTestResult = numberToIndianWords(wordTestValue);
-  const expectedWord = "Rupees One Lakh Twenty Three Thousand Four Hundred and Fifty Six and Seventy Eight Paise Only";
-  
-  if (wordTestResult.toLowerCase().trim() === expectedWord.toLowerCase().trim()) {
-    results.push(`✅ PASS: Rupee-to-Words translation verification`);
-  } else {
-    results.push(`❌ FAIL: Rupee-to-Words translation verification\n   Got: "${wordTestResult}"\n   Expected: "${expectedWord}"`);
-    allPassed = false;
-  }
-
-  return {
-    success: allPassed,
-    results
   };
+
+  for (const tc of TEST_CASES) {
+    check(tc.name, () => {
+      const result = calculateInvoiceTotals(tc.items, tc.businessState, tc.partyState, 0, tc.roundOffEnabled);
+      assert.ok(Math.abs(result.subtotal - tc.expectedSubtotal) <= 0.05);
+      assert.ok(Math.abs(result.discount - tc.expectedDiscount) <= 0.05);
+      assert.ok(Math.abs(result.taxableAmount - tc.expectedTaxable) <= 0.05);
+      assert.ok(Math.abs(result.cgst - tc.expectedCgst) <= 0.05);
+      assert.ok(Math.abs(result.sgst - tc.expectedSgst) <= 0.05);
+      assert.ok(Math.abs(result.igst - tc.expectedIgst) <= 0.05);
+      assert.strictEqual(result.grandTotal, tc.expectedGrand);
+      assert.ok(Math.abs(result.roundOff - tc.expectedRoundOff) <= 0.05);
+    });
+  }
+
+  check('Rupee-to-Words translation verification', () => {
+    const wordTestResult = numberToIndianWords(123456.78);
+    assert.strictEqual(
+      wordTestResult.toLowerCase().trim(),
+      'rupees one lakh twenty three thousand four hundred and fifty six and seventy eight paise only'
+    );
+  });
+
+  check('UTGST applies instead of SGST inside Chandigarh (04) & Ladakh (38)', () => {
+    const ut = calculateGstDocument(
+      [{ id: 'u1', name: 'Router', hsnCode: '8517', qty: 1, unit: 'PCS', unitPrice: 1000, discount: 0, discountType: 'fixed', gstRate: 18 }],
+      { businessState: '04', partyState: 'Chandigarh' }
+    );
+    assert.strictEqual(ut.isIntrastate, true);
+    assert.strictEqual(ut.isUtgst, true);
+    assert.strictEqual(ut.cgst, 90);
+    assert.strictEqual(ut.utgst, 90);
+    assert.strictEqual(ut.sgst, 0);
+    assert.strictEqual(ut.igst, 0);
+  });
+
+  check('Tax-inclusive pricing extracts base taxable & tax cleanly', () => {
+    const res = calculateGstDocument(
+      [{ id: 'inc1', name: 'Retail Pack', hsnCode: '3926', qty: 2, unit: 'PCS', unitPrice: 118, discount: 0, discountType: 'fixed', gstRate: 18, taxInclusive: true }],
+      { businessState: 'Maharashtra', partyState: 'Maharashtra' }
+    );
+    assert.strictEqual(res.taxableAmount, 200);
+    assert.strictEqual(res.cgst, 18);
+    assert.strictEqual(res.sgst, 18);
+    assert.strictEqual(res.grandTotal, 236);
+  });
+
+  check('Bill of Supply, Non-GST, Exempt, Nil-Rated & LUT Exports levy zero GST centrally', () => {
+    const item = { id: 'z1', name: 'Service', hsnCode: '', sacCode: '998314', qty: 1, unit: 'OTH', unitPrice: 1000, discount: 0, discountType: 'fixed' as const, gstRate: 18 };
+    const bos = calculateGstDocument([item], { businessState: 'Maharashtra', partyState: 'Maharashtra', documentType: 'Bill of Supply' });
+    assert.strictEqual(bos.totalTax, 0);
+    assert.strictEqual(bos.grandTotal, 1000);
+    assert.strictEqual(bos.taxSuppressedReason, 'bill_of_supply');
+
+    const comp = calculateGstDocument([item], { businessState: 'Maharashtra', partyState: 'Maharashtra', businessRegime: 'composition' });
+    assert.strictEqual(comp.totalTax, 0);
+    assert.strictEqual(comp.taxSuppressedReason, 'composition_regime');
+
+    const lutExp = calculateGstDocument([item], {
+      businessState: 'Maharashtra',
+      partyState: 'Maharashtra',
+      documentType: 'Export Invoice',
+      exportType: 'without_payment',
+    });
+    assert.strictEqual(lutExp.isInterstate, true);
+    assert.strictEqual(lutExp.totalTax, 0);
+
+    const wpayExp = calculateGstDocument([item], {
+      businessState: 'Maharashtra',
+      partyState: 'Maharashtra',
+      documentType: 'Export Invoice',
+      exportType: 'with_payment',
+    });
+    assert.strictEqual(wpayExp.isInterstate, true);
+    assert.strictEqual(wpayExp.igst, 180);
+  });
+
+  check('Odd-paisa CGST + SGST sum equals total GST & Percentage/Fixed Cess calculates accurately', () => {
+    const res = calculateGstDocument(
+      [
+        {
+          id: 'c1',
+          name: 'Aerated Drink',
+          hsnCode: '22021010',
+          qty: 3,
+          unit: 'PCS',
+          unitPrice: 100.01,
+          discount: 0,
+          discountType: 'fixed',
+          gstRate: 28,
+          cessRate: 12,
+          cessFixedPerUnit: 5,
+        },
+      ],
+      { businessState: 'Maharashtra', partyState: 'Maharashtra', roundOffEnabled: false }
+    );
+    // 300.03 * 28% = 84.0084 -> 84.01 -> cgst=42.00, sgst=42.01 (42.00 + 42.01 == 84.01!)
+    assert.strictEqual(Number((res.cgst + res.sgst).toFixed(2)), 84.01);
+    // cess: 300.03 * 12% (36.00) + 3 * 5 (15) = 51.00
+    assert.strictEqual(res.cess, 51);
+  });
+
+  check('Rule 88A GST Set-Off strictly exhausts IGST credit before CGST/SGST and requires Cash for RCM', () => {
+    const setoff = calculateGstSetOff({
+      currentOutputLiability: { igst: 1000, cgst: 2000, sgst: 2000, cess: 500 },
+      rcmOutputLiability: { cgst: 300, sgst: 300 },
+      eligibleItcAvailable: { igst: 2500, cgst: 500, sgst: 1000, cess: 200 },
+    });
+    assert.strictEqual(setoff.itcUtilized.igstCreditOnIgst, 1000);
+    assert.strictEqual(setoff.itcUtilized.igstCreditOnCgst, 1500); // 1500 remaining IGST goes to CGST
+    assert.strictEqual(setoff.itcUtilized.cgstCreditOnCgst, 500);
+    assert.strictEqual(setoff.itcUtilized.sgstCreditOnSgst, 1000);
+    assert.strictEqual(setoff.netTaxPayableBeforeCash.cgst, 300); // RCM cash-only!
+    assert.strictEqual(setoff.netTaxPayableBeforeCash.sgst, 1300); // 1000 regular + 300 RCM
+    assert.strictEqual(setoff.netTaxPayableBeforeCash.cess, 300);
+  });
+
+  check('Composition turnover tax & historical rate master date resolution work accurately', () => {
+    const comp = calculateCompositionTurnoverTax({ taxableTurnover: 100000, category: 'restaurant_5pct', sellerState: 'Chandigarh' });
+    assert.strictEqual(comp.totalCompositionTax, 5000);
+    assert.strictEqual(comp.cgst, 2500);
+    assert.strictEqual(comp.utgst, 2500);
+
+    const rate = resolveEffectiveRateForCode({ hsnOrSacCode: '7108', asOfDate: '2025-01-01', fallbackRate: 3 });
+    assert.strictEqual(rate.gstRate, 3);
+  });
+
+  return { success: allPassed, results };
+}
+
+// Auto-execute when invoked directly via `npm run test:gst` (`tsx src/utils/gstEngine.test.ts`)
+const invokedDirectly =
+  typeof process !== 'undefined' &&
+  Array.isArray(process.argv) &&
+  process.argv[1] &&
+  process.argv[1].replace(/\\/g, '/').endsWith('src/utils/gstEngine.test.ts');
+
+if (invokedDirectly) {
+  const outcome = runTests();
+  console.log(outcome.results.join('\n'));
+  if (!outcome.success) {
+    process.exit(1);
+  }
 }

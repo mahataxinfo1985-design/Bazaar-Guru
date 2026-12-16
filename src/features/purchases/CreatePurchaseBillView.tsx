@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, Trash2, ArrowLeft, Save } from 'lucide-react';
 import { Invoice, InvoiceItem, Party, Item, BusinessProfile, PaymentMode, InvoiceStatus } from '../../types';
-import { calculateInvoiceTotals } from '../../utils/gstEngine';
+import { calculateGstDocument } from '../../utils/gstEngine';
+import { ALLOWED_GST_RATES, GstSupplyCategory } from '../../services/gst/gstConstants';
 import { safeSub } from '../../utils/decimal';
 import HsnSelector from '../../components/shared/HsnSelector';
 import { validateDocumentViaBackend } from '../../services/hsn/hsnClientService';
@@ -46,6 +47,11 @@ export default function CreatePurchaseBillView({
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('Cash');
   const [amountPaid, setAmountPaid] = useState<number>(0);
   const [autoStockAddition, setAutoStockAddition] = useState(true);
+  const [itcEligibility, setItcEligibility] = useState<'eligible' | 'ineligible' | 'partial'>('eligible');
+  const [isReverseCharge, setIsReverseCharge] = useState(false);
+  const [supplyCategory, setSupplyCategory] = useState<GstSupplyCategory>('taxable');
+  const [billOfEntryNumber, setBillOfEntryNumber] = useState('');
+  const [portDetails, setPortDetails] = useState('');
   const [notes, setNotes] = useState('');
 
   const [billItems, setBillItems] = useState<
@@ -55,13 +61,17 @@ export default function CreatePurchaseBillView({
   const selectedParty = parties.find((p) => p.id === partyId);
   const partyState = selectedParty?.state || businessProfile.state;
 
-  const calculationResults = calculateInvoiceTotals(
-    billItems,
-    businessProfile.state,
+  const calculationResults = calculateGstDocument(billItems, {
+    businessState: businessProfile.state,
+    businessGstin: businessProfile.gstin,
     partyState,
-    0,
-    true
-  );
+    partyGstin: selectedParty?.gstin,
+    documentType: 'Purchase Invoice',
+    supplyCategory,
+    isReverseCharge,
+    roundOffTaxMode: businessProfile.roundOffTaxMode || 'total',
+    roundOffEnabled: true,
+  });
 
   const balanceDue = Math.max(0, safeSub(calculationResults.grandTotal, amountPaid));
 
@@ -144,11 +154,23 @@ export default function CreatePurchaseBillView({
       taxableAmount: calculationResults.taxableAmount,
       cgst: calculationResults.cgst,
       sgst: calculationResults.sgst,
+      utgst: calculationResults.utgst,
       igst: calculationResults.igst,
-      cess: 0,
+      cess: calculationResults.cess,
       roundOff: calculationResults.roundOff,
       grandTotal: calculationResults.grandTotal,
       amountInWords: calculationResults.amountInWords,
+      placeOfSupplyCode: calculationResults.placeOfSupplyCode,
+      placeOfSupplyState: calculationResults.placeOfSupplyState,
+      placeOfSupply: calculationResults.placeOfSupplyState,
+      supplyType: calculationResults.isInterstate ? 'INTER' : 'INTRA',
+      supplyCategory,
+      itcEligibility,
+      isReverseCharge,
+      reverseChargeApplicable: isReverseCharge,
+      billOfEntryNumber: billOfEntryNumber.trim() || undefined,
+      portDetails: portDetails.trim() || undefined,
+      calculationMetadata: calculationResults.calculationMetadata,
       paymentMode,
       amountReceived: status === 'Draft' ? 0 : amountPaid,
       balanceDue: status === 'Draft' ? calculationResults.grandTotal : balanceDue,
@@ -294,6 +316,67 @@ export default function CreatePurchaseBillView({
                   />
                   <span>Auto-add items to stock</span>
                 </label>
+              </div>
+
+              <div>
+                <label className="block text-[13px] font-medium text-[#12263A] mb-1">ITC Eligibility</label>
+                <select
+                  value={itcEligibility}
+                  onChange={(e) => setItcEligibility(e.target.value as any)}
+                  className="w-full h-10 rounded-lg border border-[#E8DFCF] px-3 text-[13px] text-[#12263A] bg-white focus:border-[#1F86CC] focus:outline-hidden"
+                >
+                  <option value="eligible">Eligible Input Tax Credit</option>
+                  <option value="ineligible">Ineligible (Sec 17(5) Blocked)</option>
+                  <option value="partial">Partial / Proportionate ITC</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[13px] font-medium text-[#12263A] mb-1">Supply Tax Category</label>
+                <select
+                  value={supplyCategory}
+                  onChange={(e) => setSupplyCategory(e.target.value as any)}
+                  className="w-full h-10 rounded-lg border border-[#E8DFCF] px-3 text-[13px] text-[#12263A] bg-white focus:border-[#1F86CC] focus:outline-hidden"
+                >
+                  <option value="taxable">Taxable Purchase</option>
+                  <option value="exempt">Exempt Inward Supply</option>
+                  <option value="nil_rated">Nil-Rated (0%)</option>
+                  <option value="non_gst">Non-GST Inward Supply</option>
+                </select>
+              </div>
+
+              <div className="flex items-center pt-5">
+                <label className="flex items-center gap-2 cursor-pointer text-[13px] font-medium text-[#12263A]">
+                  <input
+                    type="checkbox"
+                    checked={isReverseCharge}
+                    onChange={(e) => setIsReverseCharge(e.target.checked)}
+                    className="w-4 h-4 rounded text-[#E0771A]"
+                  />
+                  <span>Reverse Charge (RCM)</span>
+                </label>
+              </div>
+
+              <div>
+                <label className="block text-[13px] font-medium text-[#12263A] mb-1">Bill of Entry No (Imports)</label>
+                <input
+                  type="text"
+                  value={billOfEntryNumber}
+                  onChange={(e) => setBillOfEntryNumber(e.target.value)}
+                  placeholder="Optional (Import Goods)"
+                  className="w-full h-10 rounded-lg border border-[#E8DFCF] px-3 text-[13px] text-[#12263A]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[13px] font-medium text-[#12263A] mb-1">Port Code / Details</label>
+                <input
+                  type="text"
+                  value={portDetails}
+                  onChange={(e) => setPortDetails(e.target.value)}
+                  placeholder="Optional (e.g. INNSA1)"
+                  className="w-full h-10 rounded-lg border border-[#E8DFCF] px-3 text-[13px] text-[#12263A]"
+                />
               </div>
             </div>
           </div>
@@ -469,17 +552,15 @@ export default function CreatePurchaseBillView({
                             }
                             className="w-full h-9 rounded-md border border-[#E8DFCF] bg-white px-2 text-[13px] cursor-pointer"
                           >
-                            <option value="0">0%</option>
-                            <option value="5">5%</option>
-                            <option value="12">12%</option>
-                            <option value="18">18%</option>
-                            <option value="28">28%</option>
+                            {ALLOWED_GST_RATES.map((r) => (
+                              <option key={r} value={r}>{r}%</option>
+                            ))}
                           </select>
                         </div>
                         <div>
                           <label className="block text-[12px] font-medium text-[#3E5368] mb-1 text-right">Line total</label>
                           <div className="pt-1.5 text-right font-semibold tabular-nums text-[#12263A]">
-                            ₹{((item.qty * item.unitPrice) * (1 - item.discount / 100) * (1 + item.gstRate / 100)).toFixed(2)}
+                            ₹{(calculationResults.items.find((ci) => ci.id === item.id)?.total ?? 0).toFixed(2)}
                           </div>
                         </div>
                       </div>
@@ -503,7 +584,7 @@ export default function CreatePurchaseBillView({
               </div>
               <div className="flex justify-between text-[#14689F]">
                 <span>Input Tax Credit (ITC)</span>
-                <span className="font-semibold tabular-nums">+₹{(calculationResults.cgst + calculationResults.sgst + calculationResults.igst).toFixed(2)}</span>
+                <span className="font-semibold tabular-nums">+₹{(calculationResults.cgst + calculationResults.sgst + calculationResults.utgst + calculationResults.igst + calculationResults.cess).toFixed(2)}</span>
               </div>
               <div className="flex justify-between pt-2 border-t border-[#E8DFCF] text-base font-bold text-[#12263A]">
                 <span>Total Bill Amount</span>

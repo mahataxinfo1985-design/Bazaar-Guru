@@ -134,6 +134,76 @@ export const STANDARD_CHART_OF_ACCOUNTS: AccountTemplate[] = [
     description: 'Integrated GST Input Credit from inter-state purchases and imports'
   },
   {
+    code: '1525',
+    name: 'Input UTGST',
+    type: 'asset',
+    subtype: 'tax_credit',
+    parentCode: '1500',
+    level: 3,
+    openingBalance: 0,
+    openingBalanceType: 'debit',
+    currentBalance: 0,
+    isSystem: true,
+    isActive: true,
+    description: 'Union Territory GST Input Credit from intra-UT purchases'
+  },
+  {
+    code: '1540',
+    name: 'Input Cess',
+    type: 'asset',
+    subtype: 'tax_credit',
+    parentCode: '1500',
+    level: 3,
+    openingBalance: 0,
+    openingBalanceType: 'debit',
+    currentBalance: 0,
+    isSystem: true,
+    isActive: true,
+    description: 'Compensation Cess Input Tax Credit on eligible inward supplies'
+  },
+  {
+    code: '1550',
+    name: 'RCM Input Tax Credit',
+    type: 'asset',
+    subtype: 'tax_credit',
+    parentCode: '1500',
+    level: 3,
+    openingBalance: 0,
+    openingBalanceType: 'debit',
+    currentBalance: 0,
+    isSystem: true,
+    isActive: true,
+    description: 'Input Tax Credit claimable against Reverse Charge tax discharged in cash'
+  },
+  {
+    code: '1560',
+    name: 'Electronic Cash Ledger (Bookkeeping)',
+    type: 'asset',
+    subtype: 'other_current_assets',
+    parentCode: '1000',
+    level: 2,
+    openingBalance: 0,
+    openingBalanceType: 'debit',
+    currentBalance: 0,
+    isSystem: true,
+    isActive: true,
+    description: 'Internal bookkeeping mirror of GST challan cash deposits (not live portal balance)'
+  },
+  {
+    code: '1565',
+    name: 'Electronic Credit Ledger (Bookkeeping)',
+    type: 'asset',
+    subtype: 'tax_credit',
+    parentCode: '1500',
+    level: 3,
+    openingBalance: 0,
+    openingBalanceType: 'debit',
+    currentBalance: 0,
+    isSystem: true,
+    isActive: true,
+    description: 'Internal bookkeeping mirror of available GST Input Tax Credit'
+  },
+  {
     code: '1600',
     name: 'Fixed Assets',
     type: 'asset',
@@ -273,6 +343,34 @@ export const STANDARD_CHART_OF_ACCOUNTS: AccountTemplate[] = [
     isSystem: true,
     isActive: true,
     description: 'Compensation Cess payable on notified goods'
+  },
+  {
+    code: '2225',
+    name: 'Output UTGST',
+    type: 'liability',
+    subtype: 'tax_payable',
+    parentCode: '2200',
+    level: 3,
+    openingBalance: 0,
+    openingBalanceType: 'credit',
+    currentBalance: 0,
+    isSystem: true,
+    isActive: true,
+    description: 'Union Territory GST collected on intra-UT outward supplies'
+  },
+  {
+    code: '2250',
+    name: 'RCM GST Liability Payable',
+    type: 'liability',
+    subtype: 'tax_payable',
+    parentCode: '2200',
+    level: 3,
+    openingBalance: 0,
+    openingBalanceType: 'credit',
+    currentBalance: 0,
+    isSystem: true,
+    isActive: true,
+    description: 'Reverse Charge GST payable strictly in cash on notified inward supplies'
   },
   {
     code: '2300',
@@ -657,6 +755,24 @@ export function findAccountBySubtype(accounts: Account[], subtype: string): Acco
 
 export function findAccountByCode(accounts: Account[], code: string): Account | undefined {
   return accounts.find((a) => a.code === code && a.isActive);
+}
+
+/**
+ * Resolves a GST ledger account cleanly from existing accounts, falling back
+ * to canonical SGST/CGST or system default template if a legacy COA lacks UTGST/Cess/RCM rows.
+ */
+export function resolveGstAccount(accounts: Account[], preferredCode: string, fallbackCode: string): Account {
+  const exact = findAccountByCode(accounts, preferredCode);
+  if (exact) return exact;
+  const fallback = findAccountByCode(accounts, fallbackCode);
+  if (fallback) return fallback;
+  const sysTemplate = STANDARD_CHART_OF_ACCOUNTS.find((t) => t.code === preferredCode) ||
+    STANDARD_CHART_OF_ACCOUNTS.find((t) => t.code === fallbackCode)!;
+  return {
+    ...sysTemplate,
+    id: `acc_${sysTemplate.code}`,
+    createdAt: new Date().toISOString(),
+  };
 }
 
 /**

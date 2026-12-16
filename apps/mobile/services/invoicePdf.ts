@@ -9,6 +9,7 @@ import {
   formatINRCurrency,
   hasConfiguredBankDetails,
   resolveEffectiveBusinessProfile,
+  resolveGstState,
   type InvoiceTheme,
 } from '@business-rules';
 import type { BankAccount, BusinessProfile, Invoice, Party } from '@shared-types';
@@ -86,6 +87,13 @@ export function renderMobileInvoiceHtml(params: {
   const subtotalVal = inv.subtotal ?? inv.taxableAmount;
   const discountVal = inv.discount ?? 0;
   const cessVal = inv.cess ?? 0;
+  const utgstVal = Number(inv.utgst || 0);
+  const posRes = resolveGstState(
+    inv.placeOfSupplyCode || inv.placeOfSupplyState || inv.placeOfSupply || params.party?.state,
+    inv.billedGstinSnapshot || params.party?.gstin
+  );
+  const posFormatted = posRes ? `${posRes.code} - ${posRes.name}` : (params.party?.state || effBiz.state || '-');
+  const isRcm = Boolean(inv.isReverseCharge || inv.reverseChargeApplicable);
   const hasShipping = Boolean(params.party?.shippingAddress?.trim());
 
   const rowsHtml = (inv.items || [])
@@ -179,6 +187,7 @@ export function renderMobileInvoiceHtml(params: {
       <div style="font-size:10px;opacity:0.9;">Ref / PO No: ${escapeHtml(refNo)}</div>
       <div style="font-size:10px;opacity:0.9;">Date of Issue: ${escapeHtml(inv.date)}</div>
       <div style="font-size:10px;opacity:0.9;">Due Date: ${escapeHtml(inv.dueDate || inv.date)}</div>
+      <div style="font-size:9.5px;opacity:0.9;margin-top:2px;">ORIGINAL FOR RECIPIENT | RCM: ${isRcm ? 'Yes' : 'No'}</div>
     </div>
   </div>
 
@@ -197,7 +206,7 @@ export function renderMobileInvoiceHtml(params: {
             <div style="font-size:9.5px;font-weight:800;color:${palette.accent};text-transform:uppercase;letter-spacing:0.5px;">Ship To (Delivery)</div>
             <div style="font-size:12.5px;font-weight:800;margin-top:3px;">${escapeHtml(params.party?.name || 'Walk-in Customer')}</div>
             <div style="font-size:10px;color:#475569;margin-top:2px;">${escapeHtml(hasShipping ? params.party?.shippingAddress : params.party?.billingAddress || 'Same as billing address')}</div>
-            ${params.party?.state ? `<div style="font-size:10px;color:#475569;margin-top:2px;">Place of Supply: ${escapeHtml(params.party.state)}</div>` : ''}
+            <div style="font-size:10px;color:#475569;margin-top:2px;">Place of Supply: <strong>${escapeHtml(posFormatted)}</strong></div>
           </div>`
         : ''
     }
@@ -252,6 +261,7 @@ export function renderMobileInvoiceHtml(params: {
       <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>Taxable Amount:</span><strong>${formatINRCurrency(inv.taxableAmount)}</strong></div>
       ${inv.cgst > 0 ? `<div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>CGST (Centre Tax):</span><strong>${formatINRCurrency(inv.cgst)}</strong></div>` : ''}
       ${inv.sgst > 0 ? `<div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>SGST (State Tax):</span><strong>${formatINRCurrency(inv.sgst)}</strong></div>` : ''}
+      ${utgstVal > 0 ? `<div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>UTGST (Union Territory):</span><strong>${formatINRCurrency(utgstVal)}</strong></div>` : ''}
       ${inv.igst > 0 ? `<div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>IGST (Integrated Tax):</span><strong>${formatINRCurrency(inv.igst)}</strong></div>` : ''}
       ${cessVal > 0 ? `<div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>Cess:</span><strong>${formatINRCurrency(cessVal)}</strong></div>` : ''}
       ${inv.roundOff !== 0 ? `<div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>Round Off:</span><strong>${formatINRCurrency(inv.roundOff)}</strong></div>` : ''}

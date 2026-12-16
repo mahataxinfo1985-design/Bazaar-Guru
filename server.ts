@@ -34,6 +34,8 @@ import { EmailProvider } from './server/services/emailProvider';
 import { SmsProvider } from './server/services/phoneOtpService';
 import { TokenVerifier, MembershipResolver } from './server/auth/authMiddleware';
 import { HsnRepository } from './server/hsn/hsnRepository';
+import { createGstRouter } from './server/routes/gstRoutes';
+import { GstComplianceService, GstComplianceStore } from './server/services/gstComplianceService';
 
 // Load environmental parameters
 dotenv.config();
@@ -55,6 +57,8 @@ export function createApp(options?: {
   parityService?: ParityOperationsService;
   backupAdapter?: BackupPersistenceAdapter;
   backupService?: BackupRestoreServerService;
+  gstStore?: GstComplianceStore;
+  gstService?: GstComplianceService;
   emailProvider?: EmailProvider;
   smsProvider?: SmsProvider;
 }) {
@@ -148,6 +152,9 @@ export function createApp(options?: {
   // Authoritative HSN & SAC Master Validation & Search Routes
   app.use('/api/hsn', createHsnRouter({ repo: options?.hsnRepo, tokenVerifier: options?.tokenVerifier }));
   app.use('/api/sac', createSacRouter({ repo: options?.hsnRepo }));
+
+  // Offline-first GST Compliance, Returns Preparation, GSTR-2B Recon & E-Way Bill Prep Routes
+  app.use('/api/gst', createGstRouter({ ...options, hsnRepo: options?.hsnRepo }));
 
   // Server-side HSN/SAC-enforced Entity Write Routes (Products, Services, Bulk Import, Invoices, Purchases, Quotations, Returns)
   app.use('/api', createEntityRouter(options));

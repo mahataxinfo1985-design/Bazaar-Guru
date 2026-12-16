@@ -187,12 +187,23 @@ export function LeftNavigationDrawer() {
       ],
     },
     {
-      key: 'reports',
+      key: 'reports_group',
       label: 'GST & Financial Reports',
       icon: BarChart3,
-      route: '/screens/accounting-reports',
-      params: { tab: 'tax' },
       visible: can('view', 'reports'),
+      children: [
+        {
+          key: 'reports_overview',
+          label: 'P&L, Balance Sheet & Tax',
+          route: '/screens/accounting-reports',
+          params: { tab: 'tax' },
+        },
+        {
+          key: 'gst_workbench',
+          label: 'GST Compliance Center (GSTR / EWB)',
+          route: '/screens/gst-workbench',
+        },
+      ],
     },
     {
       key: 'team',

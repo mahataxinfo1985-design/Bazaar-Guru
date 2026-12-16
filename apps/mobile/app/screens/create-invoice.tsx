@@ -13,7 +13,7 @@ import {
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { Plus, Save, ScanBarcode, Trash2, X } from 'lucide-react-native';
-import { formatINRCurrency, round2, safeAdd, safeSub } from '@business-rules';
+import { calculateGstDocument, formatINRCurrency, round2, safeAdd, safeSub } from '@business-rules';
 import { generateIdempotencyKey } from '@api-client';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
@@ -58,6 +58,8 @@ export default function CreateInvoiceScreen() {
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [paymentMode, setPaymentMode] = useState<'Cash' | 'Bank Transfer' | 'UPI' | 'Cheque' | 'Credit'>('Credit');
   const [amountReceived, setAmountReceived] = useState('');
+  const [isReverseCharge, setIsReverseCharge] = useState(false);
+  const [taxInclusive, setTaxInclusive] = useState(false);
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<Array<DraftLine & { batchNumber?: string }>>([]);
   const [batches, setBatches] = useState<any[]>([]);
@@ -203,19 +205,44 @@ export default function CreateInvoiceScreen() {
   const selectedParty = parties.find((p) => p.id === partyId);
 
   const totals = useMemo(() => {
-    let taxable = 0;
-    let gst = 0;
-    for (const l of lines) {
-      const amt = round2(l.qty * l.rate);
-      const lineGst = round2((amt * l.gstRate) / 100);
-      taxable = safeAdd(taxable, amt);
-      gst = safeAdd(gst, lineGst);
-    }
-    const rawGrand = safeAdd(taxable, gst);
-    const grand = Math.round(rawGrand);
-    const roundOff = safeSub(grand, rawGrand);
-    return { taxable, gst, grand, roundOff };
-  }, [lines]);
+    const calc = calculateGstDocument(
+      lines.map((l, idx) => ({
+        id: `m_line_${idx}`,
+        itemId: l.itemId,
+        name: l.name,
+        itemType: l.itemType,
+        hsnCode: l.hsnCode,
+        sacCode: l.sacCode,
+        qty: l.qty,
+        unit: l.unit,
+        unitPrice: l.rate,
+        discount: 0,
+        discountType: 'percentage' as const,
+        gstRate: l.gstRate,
+        taxInclusive,
+      })),
+      {
+        businessState: data?.profile?.state || 'Maharashtra',
+        businessGstin: data?.profile?.gstin,
+        partyState: selectedParty?.state || data?.profile?.state || 'Maharashtra',
+        partyGstin: selectedParty?.gstin,
+        documentType: docType,
+        isReverseCharge,
+        taxInclusiveDefault: taxInclusive,
+        roundOffTaxMode: 'total',
+      }
+    );
+    return {
+      taxable: calc.taxableAmount,
+      gst: calc.totalTax,
+      cgst: calc.cgst,
+      sgst: calc.sgst,
+      utgst: calc.utgst,
+      igst: calc.igst,
+      grand: calc.grandTotal,
+      roundOff: calc.roundOff,
+    };
+  }, [lines, data?.profile, selectedParty, docType, isReverseCharge, taxInclusive]);
 
   const addCatalogItem = (itemId: string) => {
     const item = data?.items.find((i) => i.id === itemId);
@@ -396,6 +423,9 @@ export default function CreateInvoiceScreen() {
         date,
         paymentMode,
         amountReceived: received,
+        isReverseCharge,
+        reverseChargeApplicable: isReverseCharge,
+        taxInclusive,
         notes: notes.trim() || undefined,
         version: editingInvoice ? (editingInvoice as any).version : undefined,
         items: lines.map((l) => ({
@@ -448,10 +478,14 @@ export default function CreateInvoiceScreen() {
           {(
             [
               { type: 'Tax Invoice', label: 'Sales Invoice' },
+              { type: 'Bill of Supply', label: 'Bill of Supply' },
+              { type: 'Non-GST Invoice', label: 'Non-GST' },
+              { type: 'Export Invoice', label: 'Export Invoice' },
+              { type: 'SEZ Invoice', label: 'SEZ Invoice' },
               { type: 'Proforma Invoice', label: 'Quotation' },
               { type: 'Delivery Challan', label: 'Challan' },
               { type: 'Credit Note', label: 'Credit Note' },
-              { type: 'Bill of Supply', label: 'Bill of Supply' },
+              { type: 'Sales Debit Note', label: 'Sales Debit Note' },
               { type: 'Purchase Invoice', label: 'Purchase Bill' },
               { type: 'Purchase Order', label: 'Purchase Order' },
               { type: 'Debit Note', label: 'Debit Note' },
@@ -474,6 +508,24 @@ export default function CreateInvoiceScreen() {
 
         {/* Party Picker */}
         <BgCard style={{ gap: 8 }}>
+          <View style={{ flexDirection: 'row', gap: 12, paddingBottom: 4 }}>
+            <TouchableOpacity
+              onPress={() => setIsReverseCharge((v) => !v)}
+              style={{ flex: 1, paddingVertical: 7, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: isReverseCharge ? BG_COLORS.orange : BG_COLORS.border, backgroundColor: isReverseCharge ? BG_COLORS.orangeSoft : BG_COLORS.white }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '700', color: isReverseCharge ? BG_COLORS.orangeDark : BG_COLORS.muted, textAlign: 'center' }}>
+                {isReverseCharge ? '✓ Reverse Charge (RCM)' : 'Reverse Charge (Off)'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setTaxInclusive((v) => !v)}
+              style={{ flex: 1, paddingVertical: 7, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: taxInclusive ? BG_COLORS.blue : BG_COLORS.border, backgroundColor: taxInclusive ? BG_COLORS.blueSoft : BG_COLORS.white }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '700', color: taxInclusive ? BG_COLORS.blue : BG_COLORS.muted, textAlign: 'center' }}>
+                {taxInclusive ? '✓ Tax Inclusive' : 'Tax Exclusive'}
+              </Text>
+            </TouchableOpacity>
+          </View>
           <Text style={styles.label}>
             Select {isSupplierDoc ? 'Supplier' : 'Customer'} *
           </Text>

@@ -3,6 +3,7 @@ import { X, Users } from 'lucide-react';
 import { Party, PartyType } from '../types';
 import { INDIAN_STATES } from '../utils/gstEngine';
 import { validateParty } from '../services/parties/partyService';
+import { validateGstinDetails } from '../../packages/validation/index';
 import { GSTRegistrationType } from '../types/workspace';
 import { HierarchicalParty, PartyHierarchyKind, PartyStatus } from '../types/hierarchy';
 
@@ -331,10 +332,31 @@ export default function PartyModal({
                 type="text"
                 maxLength={15}
                 value={gstin}
-                onChange={(e) => setGstin(e.target.value.toUpperCase())}
+                onChange={(e) => {
+                  const val = e.target.value.toUpperCase();
+                  setGstin(val);
+                  if (val.length >= 12) {
+                    setPan(val.substring(2, 12));
+                  }
+                  const det = validateGstinDetails(val, { required: false, strictChecksum: false });
+                  if (det.stateName) setState(det.stateName);
+                }}
                 placeholder="27AAAAA1111A1Z1"
                 className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-blue-500 focus:outline-hidden font-mono uppercase"
               />
+              {gstin.trim().length > 0 && (() => {
+                const det = validateGstinDetails(gstin, { required: false, strictChecksum: false });
+                if (!det.valid) {
+                  return <p className="mt-1 text-[11px] font-medium text-red-600">{det.error}</p>;
+                }
+                return (
+                  <p className={`mt-1 text-[11px] font-medium ${det.checksumValid ? 'text-[#1E8E5A]' : 'text-amber-600'}`}>
+                    {det.checksumValid
+                      ? `Offline format & Mod-36 checksum valid (${det.stateCode} - ${det.stateName})`
+                      : `Format valid (${det.stateCode} - ${det.stateName}); checksum expected '${det.expectedCheckDigit}'`}
+                  </p>
+                );
+              })()}
             </div>
 
             {/* PAN */}

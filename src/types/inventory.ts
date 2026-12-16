@@ -35,6 +35,9 @@ export interface Product {
   classificationDescription?: string | null;
   gstRate: number;
   cess?: number;
+  cessType?: 'percentage' | 'fixed_per_unit';
+  cessFixedPerUnit?: number;
+  supplyCategory?: string;
   openingStock: number;
   openingStockValue?: number;
   openingStockRate?: number;

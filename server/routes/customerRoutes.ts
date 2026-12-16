@@ -435,6 +435,24 @@ export function createCustomerRouter(options?: {
     }
   );
 
+  router.delete(
+    '/:id/gst-registrations/:regId',
+    requireAuth,
+    requirePermission('edit', 'customers'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const gstRegistration = await service.deactivateGstRegistration(
+          req.businessId!,
+          req.params.id,
+          req.params.regId
+        );
+        return res.status(200).json({ gstRegistration });
+      } catch (err) {
+        return handleCustomerError(res, err);
+      }
+    }
+  );
+
   // ---- Contacts ----
 
   router.get(

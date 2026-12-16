@@ -4,10 +4,11 @@ import {
   ArrowDownRight, Scale, Activity, BookOpen, Layers, CheckCircle2, 
   AlertCircle, IndianRupee, Calendar, TrendingUp, Download, ChevronDown 
 } from 'lucide-react';
-import { Invoice, Party, Item, Expense } from '../../types';
+import { Invoice, Party, Item, Expense, BusinessProfile } from '../../types';
 import { Account, JournalEntry } from '../../types/accounting';
 import ExportDropdown from '../../components/shared/ExportDropdown';
 import LucidTabBar from '../../components/shared/LucidTabBar';
+import GstWorkbenchView from '../gst/GstWorkbenchView';
 import { 
   generateTrialBalance, 
   generateProfitAndLoss, 
@@ -23,6 +24,7 @@ import { computeHierarchicalAgeingReport } from '../../services/accounting/hiera
 import { convertToCSV, downloadCSV } from '../../utils/exportHelpers';
 
 interface ReportsViewProps {
+  businessProfile?: Partial<BusinessProfile>;
   invoices: Invoice[];
   parties: HierarchicalParty[];
   items: Item[];
@@ -38,6 +40,7 @@ interface ReportsViewProps {
 }
 
 export default function ReportsView({
+  businessProfile,
   invoices,
   parties,
   items,
@@ -231,7 +234,7 @@ export default function ReportsView({
           { id: 'daybook', label: 'Daybook' },
           { id: 'general_ledger', label: 'General Ledger' },
           { id: 'profitability', label: 'Item Profitability' },
-          { id: 'tax', label: 'GST Registers' },
+          { id: 'tax', label: 'GST Compliance & Returns' },
           { id: 'hierarchy_ageing', label: 'Customer Hierarchy & Ageing' },
           { id: 'registers', label: 'Export Registers' },
         ]}
@@ -663,31 +666,16 @@ export default function ReportsView({
         </div>
       )}
 
-      {/* TAB 8: GST REGISTERS */}
+      {/* TAB 8: COMPLETE OFFLINE GST WORKBENCH (GSTR-1, GSTR-3B, GSTR-2B, GSTR-4/9, CHALLANS, LUT, EWB) */}
       {activeReportTab === 'tax' && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div className="rounded-xl border border-[#E8DFCF] bg-white p-4 shadow-2xs">
-              <p className="text-[11px] font-semibold text-[#3E5368]">Output Tax Collected (Sales)</p>
-              <h3 className="text-xl font-bold tabular-nums text-[#1F86CC] mt-1">{formatCurrency(totalCgst + totalSgst + totalIgst)}</h3>
-              <div className="mt-3 space-y-1 text-xs text-[#3E5368]">
-                <div className="flex justify-between"><span>CGST:</span><span className="tabular-nums font-semibold">{formatCurrency(totalCgst)}</span></div>
-                <div className="flex justify-between"><span>SGST:</span><span className="tabular-nums font-semibold">{formatCurrency(totalSgst)}</span></div>
-                <div className="flex justify-between"><span>IGST:</span><span className="tabular-nums font-semibold">{formatCurrency(totalIgst)}</span></div>
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-[#E8DFCF] bg-white p-4 shadow-2xs">
-              <p className="text-[11px] font-semibold text-[#3E5368]">Input Tax Credit Paid (Purchases)</p>
-              <h3 className="text-xl font-bold tabular-nums text-[#1E8E5A] mt-1">{formatCurrency(itcCgst + itcSgst + itcIgst)}</h3>
-              <div className="mt-3 space-y-1 text-xs text-[#3E5368]">
-                <div className="flex justify-between"><span>CGST:</span><span className="tabular-nums font-semibold">{formatCurrency(itcCgst)}</span></div>
-                <div className="flex justify-between"><span>SGST:</span><span className="tabular-nums font-semibold">{formatCurrency(itcSgst)}</span></div>
-                <div className="flex justify-between"><span>IGST:</span><span className="tabular-nums font-semibold">{formatCurrency(itcIgst)}</span></div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <GstWorkbenchView
+          businessProfile={businessProfile}
+          invoices={invoices}
+          expenses={expenses}
+          parties={parties as Party[]}
+          dateFrom={dateFrom || undefined}
+          dateTo={dateTo || undefined}
+        />
       )}
 
       {/* TAB 9: HIERARCHICAL CUSTOMER AGEING */}
