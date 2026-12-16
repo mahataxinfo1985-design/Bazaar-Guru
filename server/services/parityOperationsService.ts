@@ -1444,6 +1444,7 @@ export class SupabaseParityStore implements ParityStore {
 export class ParityOperationsService {
   private readonly store: ParityStore;
   private readonly concurrency: ConcurrencyService;
+  private readonly inFlightJournalReversals = new Set<string>();
 
   constructor(store?: ParityStore, concurrency?: ConcurrencyService) {
     this.store = store || new SupabaseParityStore();
@@ -2676,36 +2677,45 @@ export class ParityOperationsService {
   }
 
   public async reverseJournal(businessId: string, userId: string, journalId: string, reason: string) {
-    const entries = await this.store.listJournalEntries(businessId);
-    const existing = entries.find((j) => j.id === journalId);
-    if (!existing) throw new ParityError('Journal entry not found.', 'JOURNAL_NOT_FOUND', 404);
-    if (existing.status !== 'posted') {
-      throw new ParityError('Only posted journal entries can be reversed.', 'CANNOT_REVERSE_DRAFT', 409);
+    const lockKey = `${businessId}:${journalId}`;
+    if (this.inFlightJournalReversals.has(lockKey)) {
+      throw new ParityError('Journal reversal is already in progress.', 'REVERSAL_IN_PROGRESS', 409);
     }
-    if (existing.reversalEntryId || existing.reversalOf) {
-      throw new ParityError('Journal entry has already been reversed.', 'ALREADY_REVERSED', 409);
+    this.inFlightJournalReversals.add(lockKey);
+    try {
+      const entries = await this.store.listJournalEntries(businessId);
+      const existing = entries.find((j) => j.id === journalId);
+      if (!existing) throw new ParityError('Journal entry not found.', 'JOURNAL_NOT_FOUND', 404);
+      if (existing.status !== 'posted') {
+        throw new ParityError('Only posted journal entries can be reversed.', 'CANNOT_REVERSE_DRAFT', 409);
+      }
+      if (existing.reversalEntryId || existing.reversalOf || entries.some((j) => j.reversalOf === existing.id)) {
+        throw new ParityError('Journal entry has already been reversed.', 'ALREADY_REVERSED', 409);
+      }
+
+      const revDate = new Date().toISOString().slice(0, 10);
+      await this.assertPeriodOpen(businessId, revDate);
+
+      const reversal = createReversalJournalEntry(existing, reason || 'Manual reversal');
+      reversal.businessId = businessId;
+      reversal.date = revDate;
+      reversal.createdBy = userId;
+
+      await this.store.saveJournalEntry(businessId, reversal);
+      const updatedOrig = await this.store.saveJournalEntry(businessId, {
+        ...existing,
+        reversalEntryId: reversal.id,
+      });
+
+      await this.store.logAudit(businessId, userId, 'reverse_journal', 'journal_entry', existing.id, {
+        originalEntryNumber: existing.entryNumber,
+        reversalEntryNumber: reversal.entryNumber,
+        reason,
+      });
+      return { original: updatedOrig, reversal };
+    } finally {
+      this.inFlightJournalReversals.delete(lockKey);
     }
-
-    const revDate = new Date().toISOString().slice(0, 10);
-    await this.assertPeriodOpen(businessId, revDate);
-
-    const reversal = createReversalJournalEntry(existing, reason || 'Manual reversal');
-    reversal.businessId = businessId;
-    reversal.date = revDate;
-    reversal.createdBy = userId;
-
-    await this.store.saveJournalEntry(businessId, reversal);
-    const updatedOrig = await this.store.saveJournalEntry(businessId, {
-      ...existing,
-      reversalEntryId: reversal.id,
-    });
-
-    await this.store.logAudit(businessId, userId, 'reverse_journal', 'journal_entry', existing.id, {
-      originalEntryNumber: existing.entryNumber,
-      reversalEntryNumber: reversal.entryNumber,
-      reason,
-    });
-    return { original: updatedOrig, reversal };
   }
 
   public async listFinancialPeriods(businessId: string) {

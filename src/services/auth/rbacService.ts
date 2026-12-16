@@ -166,7 +166,7 @@ export const ROLE_PERMISSIONS: Readonly<
     audit: ['view', 'create'],
   },
   sales_manager: {
-    sales: ['view', 'create', 'edit', 'delete_draft', 'approve', 'post', 'export'],
+    sales: ['view', 'create', 'edit', 'delete_draft', 'approve', 'post', 'cancel', 'export'],
     parties: ['view', 'create', 'edit', 'export'],
     customers: ['view', 'create', 'edit', 'export'],
     inventory: ['view'],
@@ -182,7 +182,7 @@ export const ROLE_PERMISSIONS: Readonly<
     audit: ['create'],
   },
   purchase_manager: {
-    purchases: ['view', 'create', 'edit', 'delete_draft', 'approve', 'post', 'export'],
+    purchases: ['view', 'create', 'edit', 'delete_draft', 'approve', 'post', 'cancel', 'export'],
     parties: ['view', 'create', 'edit', 'export'],
     suppliers: ['view', 'create', 'edit', 'export'],
     inventory: ['view', 'create', 'edit'],
@@ -236,6 +236,30 @@ export function normalizeBusinessRole(rawRole?: string | null): BusinessRole | n
     return LEGACY_ROLE_ALIASES[cleaned];
   }
   return null;
+}
+
+const PURCHASE_SCOPE_DOCUMENT_TYPES = new Set([
+  'purchase invoice',
+  'purchase',
+  'purchase order',
+  'purchase return',
+  'debit note',
+  'purchase credit note',
+]);
+
+/**
+ * Returns true if the transaction document type belongs to the Purchase authorization domain.
+ */
+export function isPurchaseScopeDocumentType(docType?: string | null): boolean {
+  const cleaned = String(docType || '').trim().toLowerCase();
+  return PURCHASE_SCOPE_DOCUMENT_TYPES.has(cleaned);
+}
+
+/**
+ * Maps any invoice/purchase/return/order document type to its canonical RBAC resource scope.
+ */
+export function getDocumentPermissionScope(docType?: string | null): 'purchases' | 'sales' {
+  return isPurchaseScopeDocumentType(docType) ? 'purchases' : 'sales';
 }
 
 /**

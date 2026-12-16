@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
+import { getDocumentPermissionScope } from '@permissions';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { useAppStore } from '../../store/useAppStore';
@@ -382,97 +383,110 @@ export default function InvoicesTab() {
               #{menuInvoice?.invoiceNumber} • {menuInvoice?.type}
             </Text>
 
-            {menuInvoice?.status === 'Active' && can('edit', 'sales') ? (
-              <TouchableOpacity
-                style={styles.menuItem}
-                onPress={() => {
-                  const id = menuInvoice.id;
-                  setMenuInvoice(null);
-                  router.push({ pathname: '/screens/create-invoice', params: { editInvoiceId: id } });
-                }}
-              >
-                <Pencil size={16} color={BG_COLORS.blue} />
-                <Text style={styles.menuItemText}>Edit invoice</Text>
-              </TouchableOpacity>
-            ) : null}
+            {(() => {
+              const menuScope = getDocumentPermissionScope(menuInvoice?.type);
+              return (
+                <>
+                  {menuInvoice?.status === 'Active' && can('edit', menuScope) ? (
+                    <TouchableOpacity
+                      style={styles.menuItem}
+                      onPress={() => {
+                        const id = menuInvoice.id;
+                        setMenuInvoice(null);
+                        router.push({ pathname: '/screens/create-invoice', params: { editInvoiceId: id } });
+                      }}
+                    >
+                      <Pencil size={16} color={BG_COLORS.blue} />
+                      <Text style={styles.menuItemText}>Edit {menuScope === 'purchases' ? 'bill' : 'invoice'}</Text>
+                    </TouchableOpacity>
+                  ) : null}
 
-            {can('create', 'sales') ? (
-              <TouchableOpacity
-                style={styles.menuItem}
-                onPress={() => {
-                  const id = menuInvoice.id;
-                  setMenuInvoice(null);
-                  router.push({ pathname: '/screens/create-invoice', params: { duplicateInvoiceId: id } });
-                }}
-              >
-                <Copy size={16} color={BG_COLORS.green} />
-                <Text style={styles.menuItemText}>Duplicate</Text>
-              </TouchableOpacity>
-            ) : null}
+                  {can('create', menuScope) ? (
+                    <TouchableOpacity
+                      style={styles.menuItem}
+                      onPress={() => {
+                        const id = menuInvoice!.id;
+                        setMenuInvoice(null);
+                        router.push({ pathname: '/screens/create-invoice', params: { duplicateInvoiceId: id } });
+                      }}
+                    >
+                      <Copy size={16} color={BG_COLORS.green} />
+                      <Text style={styles.menuItemText}>Duplicate</Text>
+                    </TouchableOpacity>
+                  ) : null}
 
-            {menuInvoice?.status === 'Active' && can('cancel', 'sales') ? (
-              <TouchableOpacity
-                style={styles.menuItem}
-                onPress={() => {
-                  const target = menuInvoice;
-                  setMenuInvoice(null);
-                  Alert.alert('Cancel Invoice?', `Cancel #${target.invoiceNumber} and reverse inventory stock?`, [
-                    { text: 'Keep Active', style: 'cancel' },
-                    {
-                      text: 'Cancel Invoice',
-                      style: 'destructive',
-                      onPress: async () => {
-                        try {
-                          await mobileApi.cancelDocument(
-                            target.id,
-                            'Cancelled from mobile',
-                            target.version
-                          );
-                          await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
-                        } catch (err: any) {
-                          Alert.alert('Cancel Failed', err?.message || 'Unable to cancel invoice.');
-                        }
-                      },
-                    },
-                  ]);
-                }}
-              >
-                <X size={16} color="#B45309" />
-                <Text style={[styles.menuItemText, { color: '#B45309' }]}>Cancel invoice</Text>
-              </TouchableOpacity>
-            ) : null}
+                  {menuInvoice?.status === 'Active' && can('cancel', menuScope) ? (
+                    <TouchableOpacity
+                      style={styles.menuItem}
+                      onPress={() => {
+                        const target = menuInvoice!;
+                        setMenuInvoice(null);
+                        Alert.alert(
+                          menuScope === 'purchases' ? 'Cancel Purchase Document?' : 'Cancel Invoice?',
+                          `Cancel #${target.invoiceNumber} and reverse inventory stock?`,
+                          [
+                            { text: 'Keep Active', style: 'cancel' },
+                            {
+                              text: menuScope === 'purchases' ? 'Cancel Document' : 'Cancel Invoice',
+                              style: 'destructive',
+                              onPress: async () => {
+                                try {
+                                  await mobileApi.cancelDocument(
+                                    target.id,
+                                    'Cancelled from mobile',
+                                    target.version
+                                  );
+                                  await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+                                } catch (err: any) {
+                                  Alert.alert('Cancel Failed', err?.message || 'Unable to cancel document.');
+                                }
+                              },
+                            },
+                          ]
+                        );
+                      }}
+                    >
+                      <X size={16} color="#B45309" />
+                      <Text style={[styles.menuItemText, { color: '#B45309' }]}>
+                        Cancel {menuScope === 'purchases' ? 'document' : 'invoice'}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
 
-            {(can('delete_draft', 'sales') || can('delete_draft', 'purchases')) ? (
-              <TouchableOpacity
-                style={styles.menuItem}
-                onPress={() => {
-                  const target = menuInvoice;
-                  setMenuInvoice(null);
-                  Alert.alert(
-                    'Delete Invoice?',
-                    `Permanently remove #${target.invoiceNumber}? Stock and party balances will be reversed.`,
-                    [
-                      { text: 'Keep', style: 'cancel' },
-                      {
-                        text: 'Delete',
-                        style: 'destructive',
-                        onPress: async () => {
-                          try {
-                            await mobileApi.deleteDocument(target.id);
-                            await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
-                          } catch (err: any) {
-                            Alert.alert('Delete Failed', err?.message || 'Unable to delete document.');
-                          }
-                        },
-                      },
-                    ]
-                  );
-                }}
-              >
-                <Trash2 size={16} color={BG_COLORS.red} />
-                <Text style={[styles.menuItemText, { color: BG_COLORS.red }]}>Delete</Text>
-              </TouchableOpacity>
-            ) : null}
+                  {can('delete_draft', menuScope) ? (
+                    <TouchableOpacity
+                      style={styles.menuItem}
+                      onPress={() => {
+                        const target = menuInvoice!;
+                        setMenuInvoice(null);
+                        Alert.alert(
+                          menuScope === 'purchases' ? 'Delete Purchase Document?' : 'Delete Invoice?',
+                          `Permanently remove #${target.invoiceNumber}? Stock and party balances will be reversed.`,
+                          [
+                            { text: 'Keep', style: 'cancel' },
+                            {
+                              text: 'Delete',
+                              style: 'destructive',
+                              onPress: async () => {
+                                try {
+                                  await mobileApi.deleteDocument(target.id);
+                                  await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+                                } catch (err: any) {
+                                  Alert.alert('Delete Failed', err?.message || 'Unable to delete document.');
+                                }
+                              },
+                            },
+                          ]
+                        );
+                      }}
+                    >
+                      <Trash2 size={16} color={BG_COLORS.red} />
+                      <Text style={[styles.menuItemText, { color: BG_COLORS.red }]}>Delete</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </>
+              );
+            })()}
           </Pressable>
         </Pressable>
       </Modal>

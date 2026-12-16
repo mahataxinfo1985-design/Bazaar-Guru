@@ -213,7 +213,19 @@ export function createAccountingHierarchyRouter(options?: {
     async (req: AuthenticatedRequest, res) => {
       try {
         const bizId = req.businessId!;
-        const scope = (typeof req.query.scope === 'string' ? req.query.scope : 'entity') as LedgerScopeMode;
+        const rawScope =
+          typeof req.query.scope === 'string'
+            ? req.query.scope
+            : typeof req.query.mode === 'string'
+              ? req.query.mode
+              : 'entity';
+        const scope = (
+          rawScope === 'child_only'
+            ? 'entity'
+            : rawScope === 'branch_only'
+              ? 'branch'
+              : rawScope
+        ) as LedgerScopeMode;
         const branchId = typeof req.query.branchId === 'string' ? req.query.branchId : undefined;
         const financialYear = typeof req.query.fy === 'string' ? req.query.fy : undefined;
         const asOfDate = typeof req.query.asOfDate === 'string' ? req.query.asOfDate : undefined;

@@ -61,12 +61,18 @@ const THEME_ACCENTS: Record<InvoiceTheme, { headerBg: string; headerFg: string; 
   monochrome: { headerBg: '#FFFFFF', headerFg: '#000000', accent: '#000000', softBg: '#FFFFFF', border: '#000000' },
 };
 
+export type InvoiceCopyMark =
+  | 'ORIGINAL FOR RECIPIENT'
+  | 'DUPLICATE FOR TRANSPORTER'
+  | 'TRIPLICATE FOR SUPPLIER';
+
 export function renderMobileInvoiceHtml(params: {
   invoice: Invoice;
   party?: Party | null;
   business: BusinessProfile;
   bankAccounts?: BankAccount[];
   theme?: InvoiceTheme;
+  copyMark?: InvoiceCopyMark;
 }): string {
   const themeKey: InvoiceTheme = params.theme || 'classic';
   const palette = THEME_ACCENTS[themeKey] || THEME_ACCENTS.classic;
@@ -94,7 +100,34 @@ export function renderMobileInvoiceHtml(params: {
   );
   const posFormatted = posRes ? `${posRes.code} - ${posRes.name}` : (params.party?.state || effBiz.state || '-');
   const isRcm = Boolean(inv.isReverseCharge || inv.reverseChargeApplicable);
+  const copyLabel = params.copyMark || 'ORIGINAL FOR RECIPIENT';
   const hasShipping = Boolean(params.party?.shippingAddress?.trim());
+
+  const hsnSummaryMap = new Map<string, { code: string; rate: number; taxable: number; cgst: number; sgstUt: number; igst: number; cess: number }>();
+  for (const it of inv.items || []) {
+    const code = it.itemType === 'service' ? (it.sacCode || it.hsnCode || '-') : (it.hsnCode || '-');
+    const key = `${code}::${it.gstRate}`;
+    const prev = hsnSummaryMap.get(key) || { code, rate: it.gstRate, taxable: 0, cgst: 0, sgstUt: 0, igst: 0, cess: 0 };
+    prev.taxable += Number(it.taxableValue || 0);
+    prev.cgst += Number(it.cgst || 0);
+    prev.sgstUt += Number(it.sgst || 0) + Number(it.utgst || 0);
+    prev.igst += Number(it.igst || 0);
+    prev.cess += Number(it.cessAmount || 0);
+    hsnSummaryMap.set(key, prev);
+  }
+  const hsnSummaryRows = Array.from(hsnSummaryMap.values())
+    .map(
+      (hr) => `<tr>
+        <td style="padding:4px 6px;border-bottom:1px solid #E2E8F0;font-family:monospace;">${escapeHtml(hr.code)}</td>
+        <td style="padding:4px 6px;border-bottom:1px solid #E2E8F0;text-align:right;">${hr.rate}%</td>
+        <td style="padding:4px 6px;border-bottom:1px solid #E2E8F0;text-align:right;">${formatINRCurrency(hr.taxable)}</td>
+        <td style="padding:4px 6px;border-bottom:1px solid #E2E8F0;text-align:right;">${formatINRCurrency(hr.cgst)}</td>
+        <td style="padding:4px 6px;border-bottom:1px solid #E2E8F0;text-align:right;">${formatINRCurrency(hr.sgstUt)}</td>
+        <td style="padding:4px 6px;border-bottom:1px solid #E2E8F0;text-align:right;">${formatINRCurrency(hr.igst)}</td>
+        <td style="padding:4px 6px;border-bottom:1px solid #E2E8F0;text-align:right;">${formatINRCurrency(hr.cess)}</td>
+      </tr>`
+    )
+    .join('');
 
   const rowsHtml = (inv.items || [])
     .map((line, idx) => {
@@ -187,7 +220,8 @@ export function renderMobileInvoiceHtml(params: {
       <div style="font-size:10px;opacity:0.9;">Ref / PO No: ${escapeHtml(refNo)}</div>
       <div style="font-size:10px;opacity:0.9;">Date of Issue: ${escapeHtml(inv.date)}</div>
       <div style="font-size:10px;opacity:0.9;">Due Date: ${escapeHtml(inv.dueDate || inv.date)}</div>
-      <div style="font-size:9.5px;opacity:0.9;margin-top:2px;">ORIGINAL FOR RECIPIENT | RCM: ${isRcm ? 'Yes' : 'No'}</div>
+      <div style="font-size:9.5px;opacity:0.9;margin-top:2px;">${escapeHtml(copyLabel)} | RCM: ${isRcm ? 'Yes' : 'No'}</div>
+      ${inv.exportType || inv.lutNumber ? `<div style="font-size:9.5px;opacity:0.9;margin-top:2px;">${inv.exportType === 'without_payment' ? 'Export/SEZ without tax (LUT)' : 'Export/SEZ with payment'}${inv.lutNumber ? ` • LUT: ${escapeHtml(inv.lutNumber)}` : ''}</div>` : ''}
     </div>
   </div>
 
@@ -281,6 +315,28 @@ export function renderMobileInvoiceHtml(params: {
     <span style="font-style:italic;color:#334155;">${escapeHtml(inv.amountInWords || '')}</span>
   </div>
 
+  ${
+    hsnSummaryRows
+      ? `<div style="margin-top:10px;">
+          <div style="font-size:9px;font-weight:800;color:${palette.accent};text-transform:uppercase;margin-bottom:4px;">HSN / SAC Tax Summary</div>
+          <table style="margin-top:0;font-size:9.5px;">
+            <thead>
+              <tr>
+                <th>HSN/SAC</th>
+                <th style="text-align:right;">Rate</th>
+                <th style="text-align:right;">Taxable</th>
+                <th style="text-align:right;">CGST</th>
+                <th style="text-align:right;">SGST/UT</th>
+                <th style="text-align:right;">IGST</th>
+                <th style="text-align:right;">Cess</th>
+              </tr>
+            </thead>
+            <tbody>${hsnSummaryRows}</tbody>
+          </table>
+        </div>`
+      : ''
+  }
+
   <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:14px;gap:16px;">
     <div style="max-width:58%;">
       <div style="font-size:9.5px;font-weight:800;color:${palette.accent};text-transform:uppercase;margin-bottom:3px;">Terms & Conditions</div>
@@ -313,6 +369,7 @@ export async function generateInvoicePdfFile(params: {
   business: BusinessProfile;
   bankAccounts?: BankAccount[];
   theme?: InvoiceTheme;
+  copyMark?: InvoiceCopyMark;
 }): Promise<{ uri: string; fileName: string; numberOfPages: number }> {
   const html = renderMobileInvoiceHtml(params);
   const fileName = buildSafePdfFilename(params.invoice);
@@ -349,6 +406,7 @@ export async function generateAndShareInvoicePdf(params: {
   business: BusinessProfile;
   bankAccounts?: BankAccount[];
   theme?: InvoiceTheme;
+  copyMark?: InvoiceCopyMark;
 }): Promise<{ uri: string; fileName: string }> {
   const generated = await generateInvoicePdfFile(params);
   await shareInvoicePdfFile(generated.uri, params.invoice);
@@ -361,6 +419,7 @@ export async function printInvoiceDocument(params: {
   business: BusinessProfile;
   bankAccounts?: BankAccount[];
   theme?: InvoiceTheme;
+  copyMark?: InvoiceCopyMark;
 }): Promise<void> {
   const html = renderMobileInvoiceHtml(params);
   await Print.printAsync({ html });

@@ -1264,6 +1264,15 @@ export async function insertPaymentVoucher(voucher: PaymentVoucher, userId: stri
 }
 
 // Atomic Stored Procedure RPC Wrappers
+function isMissingRpcFunctionError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  return (
+    error.code === '42883' ||
+    error.code === 'PGRST202' ||
+    /could not find the function/i.test(error.message || '')
+  );
+}
+
 export async function dbCreateSalesInvoiceAtomic(
   invoice: Invoice,
   userId: string
@@ -1276,9 +1285,12 @@ export async function dbCreateSalesInvoiceAtomic(
   });
 
   if (error) {
-    // If RPC is missing in development database, fallback gracefully to standard upsert
-    console.warn('create_sales_invoice_atomic RPC unavailable, falling back to standard upsert:', error.message);
-    await upsertInvoice(invoice, userId);
+    if (isMissingRpcFunctionError(error)) {
+      console.warn('create_sales_invoice_atomic RPC unavailable, falling back to standard upsert:', error.message);
+      await upsertInvoice(invoice, userId);
+      return;
+    }
+    throw error;
   }
 }
 
@@ -1294,8 +1306,12 @@ export async function dbRecordPaymentVoucherAtomic(
   });
 
   if (error) {
-    console.warn('record_payment_voucher_atomic RPC unavailable, falling back to standard insert:', error.message);
-    await insertPaymentVoucher(voucher, userId);
+    if (isMissingRpcFunctionError(error)) {
+      console.warn('record_payment_voucher_atomic RPC unavailable, falling back to standard insert:', error.message);
+      await insertPaymentVoucher(voucher, userId);
+      return;
+    }
+    throw error;
   }
 }
 

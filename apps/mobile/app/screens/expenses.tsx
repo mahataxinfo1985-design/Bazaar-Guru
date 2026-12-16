@@ -52,6 +52,11 @@ export default function ExpensesScreen() {
   const [vendorName, setVendorName] = useState('');
   const [expDesc, setExpDesc] = useState('');
   const [expAmount, setExpAmount] = useState('');
+  const [gstRate, setGstRate] = useState<number>(0);
+  const [gstAmount, setGstAmount] = useState('');
+  const [vendorGstin, setVendorGstin] = useState('');
+  const [itcEligibility, setItcEligibility] = useState<'eligible' | 'ineligible'>('eligible');
+  const [reverseChargeApplicable, setReverseChargeApplicable] = useState(false);
   const [mode, setMode] = useState<'Cash' | 'UPI' | 'Bank Transfer' | 'Cheque'>('Cash');
   const [receiptPath, setReceiptPath] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -70,7 +75,14 @@ export default function ExpensesScreen() {
   }, [data?.expenses, query]);
 
   const totalSpent = useMemo(
-    () => expenses.reduce((sum: number, e: any) => sum + Number(e.amount || 0) + Number(e.gstAmount || 0), 0),
+    () =>
+      expenses.reduce((sum: number, e: any) => {
+        const amt = Number(e.amount || 0);
+        const gst = Number(e.gstAmount || 0);
+        const isAlreadyInclusive =
+          typeof e.taxableAmount === 'number' || (gst > 0 && amt > gst);
+        return sum + (isAlreadyInclusive ? amt : amt + gst);
+      }, 0),
     [expenses]
   );
 
@@ -80,6 +92,11 @@ export default function ExpensesScreen() {
     setVendorName('');
     setExpDesc('');
     setExpAmount('');
+    setGstRate(0);
+    setGstAmount('');
+    setVendorGstin('');
+    setItcEligibility('eligible');
+    setReverseChargeApplicable(false);
     setMode('Cash');
     setReceiptPath(null);
     setModalOpen(true);
@@ -91,16 +108,30 @@ export default function ExpensesScreen() {
     setVendorName(row.vendorName || '');
     setExpDesc(row.description || '');
     setExpAmount(String(row.amount || 0));
+    setGstRate(Number(row.gstRate || 0));
+    setGstAmount(row.gstAmount ? String(row.gstAmount) : '');
+    setVendorGstin(row.vendorGstin || '');
+    setItcEligibility(row.itcEligibility === 'ineligible' ? 'ineligible' : 'eligible');
+    setReverseChargeApplicable(Boolean(row.reverseChargeApplicable));
     setMode((row.paymentMode as any) || 'Cash');
     setReceiptPath(row.receiptUrl || null);
     setModalOpen(true);
   };
 
   const handleSaveExpense = async () => {
-    if (!expDesc.trim() || Number(expAmount) <= 0) {
-      Alert.alert('Invalid Expense', 'Enter a description and amount greater than 0.');
+    const totalNum = Number(expAmount);
+    if (!expDesc.trim() || !Number.isFinite(totalNum) || totalNum <= 0) {
+      Alert.alert('Invalid Expense', 'Enter a description and total amount greater than 0.');
       return;
     }
+    const manualGst = Number(gstAmount || 0);
+    const derivedGst =
+      manualGst > 0
+        ? manualGst
+        : gstRate > 0
+          ? Math.round(((totalNum * gstRate) / (100 + gstRate)) * 100) / 100
+          : 0;
+    const taxableVal = Math.max(0, Math.round((totalNum - derivedGst) * 100) / 100);
     setBusy(true);
     try {
       await mobileApi.saveExpense({
@@ -108,14 +139,20 @@ export default function ExpensesScreen() {
         category: expCategory,
         vendorName: vendorName.trim() || 'Vendor',
         description: expDesc.trim(),
-        amount: Number(expAmount),
+        amount: totalNum,
+        taxableAmount: taxableVal,
+        gstRate: gstRate > 0 ? gstRate : undefined,
+        gstAmount: derivedGst,
+        vendorGstin: vendorGstin.trim().toUpperCase() || undefined,
+        itcEligibility,
+        reverseChargeApplicable,
         paymentMode: mode as any,
         receiptUrl: receiptPath || undefined,
-      });
+      } as any);
       setModalOpen(false);
       setEditingExpenseId(null);
       await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
-      Alert.alert(editingExpenseId ? 'Expense Updated' : 'Expense Saved', 'Operating expense recorded.');
+      Alert.alert(editingExpenseId ? 'Expense Updated' : 'Expense Saved', 'Operating expense and ledger journal recorded.');
     } catch (err: any) {
       Alert.alert('Expense Error', err?.message || 'Unable to save expense.');
     } finally {
@@ -217,7 +254,11 @@ export default function ExpensesScreen() {
                 </Text>
               </View>
               <Text style={{ fontSize: 15, fontWeight: '800', color: BG_COLORS.navy }}>
-                {formatINRCurrency(Number(row.amount || 0) + Number(row.gstAmount || 0))}
+                {formatINRCurrency(
+                  typeof row.taxableAmount === 'number' || (Number(row.gstAmount || 0) > 0 && Number(row.amount || 0) > Number(row.gstAmount || 0))
+                    ? Number(row.amount || 0)
+                    : Number(row.amount || 0) + Number(row.gstAmount || 0)
+                )}
               </Text>
             </View>
             <View style={styles.cardActions}>
@@ -287,6 +328,57 @@ export default function ExpensesScreen() {
             <BgInput label="Vendor / Payee" value={vendorName} onChangeText={setVendorName} placeholder="e.g. MSEB / Landlord" />
             <BgInput label="Description *" value={expDesc} onChangeText={setExpDesc} placeholder="e.g. Electricity / Freight" />
             <BgInput label="Total Amount (₹) *" keyboardType="numeric" value={expAmount} onChangeText={setExpAmount} />
+
+            <Text style={styles.label}>GST Rate (Optional)</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+              {[0, 5, 12, 18, 28].map((r) => (
+                <TouchableOpacity
+                  key={r}
+                  onPress={() => {
+                    setGstRate(r);
+                    const amt = Number(expAmount || 0);
+                    if (r > 0 && amt > 0) {
+                      setGstAmount(String(Math.round(((amt * r) / (100 + r)) * 100) / 100));
+                    } else if (r === 0) {
+                      setGstAmount('');
+                    }
+                  }}
+                  style={[styles.chip, gstRate === r && styles.chipActive]}
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: gstRate === r ? '#FFF' : BG_COLORS.muted }}>
+                    {r}%
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <BgInput label="GST Amount (₹)" keyboardType="numeric" value={gstAmount} onChangeText={setGstAmount} placeholder="0" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <BgInput label="Vendor GSTIN" value={vendorGstin} onChangeText={setVendorGstin} placeholder="Optional" />
+              </View>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TouchableOpacity
+                onPress={() => setItcEligibility((prev) => (prev === 'eligible' ? 'ineligible' : 'eligible'))}
+                style={[styles.chip, itcEligibility === 'ineligible' && { backgroundColor: '#FEF2F2', borderColor: '#FCA5A5' }]}
+              >
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: itcEligibility === 'ineligible' ? BG_COLORS.red : BG_COLORS.navy }}>
+                  ITC: {itcEligibility === 'eligible' ? 'Eligible' : 'Ineligible'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setReverseChargeApplicable((prev) => !prev)}
+                style={[styles.chip, reverseChargeApplicable && styles.chipActive]}
+              >
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: reverseChargeApplicable ? '#FFF' : BG_COLORS.muted }}>
+                  RCM: {reverseChargeApplicable ? 'Yes' : 'No'}
+                </Text>
+              </TouchableOpacity>
+            </View>
 
             <Text style={styles.label}>Payment Mode</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>

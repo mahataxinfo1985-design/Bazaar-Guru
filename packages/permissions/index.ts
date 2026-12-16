@@ -5,6 +5,8 @@ export {
   ROLE_PERMISSIONS,
   AuthorizationError,
   normalizeBusinessRole,
+  isPurchaseScopeDocumentType,
+  getDocumentPermissionScope,
   hasPermission,
   assertPermission,
   canManageRole,

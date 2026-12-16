@@ -1,3 +1,4 @@
+import type { Account, JournalEntry } from '../../types/accounting';
 import { round2, safeAdd, safeSub } from '../../utils/decimal';
 
 export interface TaxBucket {
@@ -280,5 +281,107 @@ export function calculateGstSetOff(input: GstSetOffInput): GstSetOffResult {
     },
     disclaimer:
       'Internal application bookkeeping calculation per CGST Sec 49/Rule 88A. Not fetched from or synced with government GSTN Electronic Credit/Cash Ledgers.',
+  };
+}
+
+export interface GstLedgerReconciliationResult {
+  outputTaxPerSummary: TaxBucket;
+  outputTaxPerJournals: TaxBucket & { rcmLiability: number; total: number };
+  inputItcPerSummary: TaxBucket;
+  inputItcPerJournals: TaxBucket & { rcmItc: number; total: number };
+  outputVariance: number;
+  inputVariance: number;
+  isReconciled: boolean;
+}
+
+/**
+ * Reconciles GST return summary tax buckets against posted double-entry GST ledger accounts
+ * (Output: 2210 CGST, 2220 SGST, 2225 UTGST, 2230 IGST, 2240 Cess, 2250 RCM;
+ *  Input: 1510 CGST, 1520 SGST, 1525 UTGST, 1530 IGST, 1540 Cess, 1550 RCM ITC).
+ */
+export function reconcileGstLedgersWithJournals(params: {
+  accounts: Account[];
+  journalEntries: JournalEntry[];
+  outputSummary: Partial<TaxBucket>;
+  inputSummary: Partial<TaxBucket>;
+  dateFrom?: string;
+  dateTo?: string;
+}): GstLedgerReconciliationResult {
+  const outputSum = normalizeBucket(params.outputSummary);
+  const inputSum = normalizeBucket(params.inputSummary);
+
+  const codeByAccountId = new Map<string, string>();
+  for (const acc of params.accounts) {
+    codeByAccountId.set(acc.id, acc.code);
+  }
+
+  const netCr = new Map<string, number>(); // credit - debit for 22xx liabilities
+  const netDr = new Map<string, number>(); // debit - credit for 15xx ITC assets
+
+  for (const entry of params.journalEntries) {
+    if (entry.status !== 'posted') continue;
+    if (params.dateFrom && entry.date < params.dateFrom) continue;
+    if (params.dateTo && entry.date > params.dateTo) continue;
+    for (const line of entry.lines) {
+      const code = line.accountCode || codeByAccountId.get(line.accountId) || '';
+      if (code.startsWith('22')) {
+        netCr.set(code, round2(safeAdd(netCr.get(code) || 0, safeSub(line.credit, line.debit))));
+      } else if (code.startsWith('15')) {
+        netDr.set(code, round2(safeAdd(netDr.get(code) || 0, safeSub(line.debit, line.credit))));
+      }
+    }
+  }
+
+  const outputJournals = {
+    cgst: round2(netCr.get('2210') || 0),
+    sgst: round2(netCr.get('2220') || 0),
+    utgst: round2(netCr.get('2225') || 0),
+    igst: round2(netCr.get('2230') || 0),
+    cess: round2(netCr.get('2240') || 0),
+    rcmLiability: round2(netCr.get('2250') || 0),
+    total: 0,
+  };
+  outputJournals.total = round2(
+    safeAdd(
+      outputJournals.cgst,
+      outputJournals.sgst,
+      outputJournals.utgst,
+      outputJournals.igst,
+      outputJournals.cess,
+      outputJournals.rcmLiability
+    )
+  );
+
+  const inputJournals = {
+    cgst: round2(netDr.get('1510') || 0),
+    sgst: round2(netDr.get('1520') || 0),
+    utgst: round2(netDr.get('1525') || 0),
+    igst: round2(netDr.get('1530') || 0),
+    cess: round2(netDr.get('1540') || 0),
+    rcmItc: round2(netDr.get('1550') || 0),
+    total: 0,
+  };
+  inputJournals.total = round2(
+    safeAdd(
+      inputJournals.cgst,
+      inputJournals.sgst,
+      inputJournals.utgst,
+      inputJournals.igst,
+      inputJournals.cess,
+      inputJournals.rcmItc
+    )
+  );
+
+  const outputVariance = round2(Math.abs(safeSub(sumBucket(outputSum), outputJournals.total)));
+  const inputVariance = round2(Math.abs(safeSub(sumBucket(inputSum), inputJournals.total)));
+
+  return {
+    outputTaxPerSummary: outputSum,
+    outputTaxPerJournals: outputJournals,
+    inputItcPerSummary: inputSum,
+    inputItcPerJournals: inputJournals,
+    outputVariance,
+    inputVariance,
+    isReconciled: outputVariance <= 0.1 && inputVariance <= 0.1,
   };
 }

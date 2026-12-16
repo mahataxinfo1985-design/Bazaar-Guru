@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { Plus, RefreshCw, X } from 'lucide-react-native';
-import { ROLE_METADATA } from '@permissions';
+import { canManageRole, ROLE_METADATA } from '@permissions';
 import { validateTeamInviteInput } from '@validation';
 import { mobileApi, TeamOverviewPayload } from '../../lib/api';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
@@ -37,7 +37,7 @@ const INVITE_ROLES: BusinessRole[] = [
 ];
 
 export default function TeamMembersScreen() {
-  const { activeBusinessId, isOnline, can } = useAuthBusiness();
+  const { activeBusinessId, activeBusinessRole, user, refreshBusinesses, isOnline, can } = useAuthBusiness();
   const [overview, setOverview] = useState<TeamOverviewPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -48,6 +48,10 @@ export default function TeamMembersScreen() {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<BusinessRole>('accountant');
+
+  // Role editor modal
+  const [roleModalMember, setRoleModalMember] = useState<TeamOverviewPayload['members'][number] | null>(null);
+  const [pendingRole, setPendingRole] = useState<BusinessRole>('accountant');
 
   const canManage = can('manage_users', 'team');
 
@@ -175,18 +179,15 @@ export default function TeamMembersScreen() {
                     {ROLE_METADATA[m.role]?.label || m.role}
                   </Text>
                 </View>
-                {canManage && m.role !== 'owner' ? (
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                {canManage && canManageRole(activeBusinessRole, m.role, m.userId === user?.id) ? (
+                  <View style={{ flexDirection: 'row', gap: 10 }}>
                     <TouchableOpacity
                       onPress={() => {
-                        const nextRole: BusinessRole = m.role === 'accountant' ? 'viewer' : 'accountant';
-                        mobileApi
-                          .changeMemberRole(activeBusinessId!, m.id, nextRole)
-                          .then(load)
-                          .catch((e: any) => Alert.alert('Role Update Failed', e?.message));
+                        setRoleModalMember(m);
+                        setPendingRole(m.role);
                       }}
                     >
-                      <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.blue }}>Change Role</Text>
+                      <Text style={{ fontSize: 11.5, fontWeight: '700', color: BG_COLORS.blue }}>Change Role</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       onPress={() => {
@@ -198,17 +199,19 @@ export default function TeamMembersScreen() {
                             onPress: () =>
                               mobileApi
                                 .revokeMember(activeBusinessId!, m.id)
-                                .then(load)
+                                .then(async () => {
+                                  await Promise.all([load(), refreshBusinesses()]);
+                                })
                                 .catch((e: any) => Alert.alert('Revoke Failed', e?.message)),
                           },
                         ]);
                       }}
                     >
-                      <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.red }}>Revoke</Text>
+                      <Text style={{ fontSize: 11.5, fontWeight: '700', color: BG_COLORS.red }}>Revoke</Text>
                     </TouchableOpacity>
                   </View>
                 ) : (
-                  <Badge label={m.role === 'owner' ? 'Owner' : 'Active'} tone="green" />
+                  <Badge label={m.role === 'owner' ? 'Owner' : m.userId === user?.id ? 'You' : 'Active'} tone="green" />
                 )}
               </View>
             ))}
@@ -284,7 +287,7 @@ export default function TeamMembersScreen() {
 
             <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.muted }}>Role *</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-              {INVITE_ROLES.map((r) => (
+              {INVITE_ROLES.filter((r) => canManageRole(activeBusinessRole, r, false)).map((r) => (
                 <TouchableOpacity
                   key={r}
                   onPress={() => setRole(r)}
@@ -303,6 +306,76 @@ export default function TeamMembersScreen() {
               </View>
               <View style={{ flex: 1 }}>
                 <PrimaryButton title="Send Invitation" loading={busy} onPress={handleSendInvite} />
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Change Member Role Selector Modal */}
+      <Modal
+        visible={Boolean(roleModalMember)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setRoleModalMember(null)}
+      >
+        <View style={styles.backdrop}>
+          <View style={styles.sheet}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>
+                Assign Role • {roleModalMember?.name || roleModalMember?.email || 'Member'}
+              </Text>
+              <TouchableOpacity onPress={() => setRoleModalMember(null)}>
+                <X size={20} color={BG_COLORS.muted} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ gap: 6 }}>
+              {INVITE_ROLES.filter((r) =>
+                canManageRole(activeBusinessRole, r, roleModalMember?.userId === user?.id)
+              ).map((r) => (
+                <TouchableOpacity
+                  key={r}
+                  onPress={() => setPendingRole(r)}
+                  style={[
+                    styles.roleChip,
+                    { paddingVertical: 9, paddingHorizontal: 12 },
+                    pendingRole === r && { backgroundColor: BG_COLORS.blueSoft, borderColor: BG_COLORS.blue },
+                  ]}
+                >
+                  <Text style={{ fontSize: 12.5, fontWeight: '800', color: pendingRole === r ? BG_COLORS.blue : BG_COLORS.navy }}>
+                    {ROLE_METADATA[r]?.label || r}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
+                    {ROLE_METADATA[r]?.description}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
+              <View style={{ flex: 1 }}>
+                <OutlineButton title="Cancel" onPress={() => setRoleModalMember(null)} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <PrimaryButton
+                  title="Update Role"
+                  loading={busy}
+                  onPress={async () => {
+                    if (!activeBusinessId || !roleModalMember) return;
+                    setBusy(true);
+                    try {
+                      await mobileApi.changeMemberRole(activeBusinessId, roleModalMember.id, pendingRole);
+                      setRoleModalMember(null);
+                      await Promise.all([load(), refreshBusinesses()]);
+                      Alert.alert('Role Updated', `Member assigned to ${ROLE_METADATA[pendingRole]?.label || pendingRole}.`);
+                    } catch (e: any) {
+                      Alert.alert('Role Update Failed', e?.message || 'Unable to update role.');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                />
               </View>
             </View>
           </View>

@@ -67,8 +67,10 @@ export default function CreatePurchaseBillView({
     partyState,
     partyGstin: selectedParty?.gstin,
     documentType: 'Purchase Invoice',
+    businessRegime: businessProfile.gstRegime || (businessProfile.isComposition ? 'composition' : 'regular'),
     supplyCategory,
     isReverseCharge,
+    taxInclusiveDefault: Boolean(businessProfile.taxInclusiveDefault),
     roundOffTaxMode: businessProfile.roundOffTaxMode || 'total',
     roundOffEnabled: true,
   });

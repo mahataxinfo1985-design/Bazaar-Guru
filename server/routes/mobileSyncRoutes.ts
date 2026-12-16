@@ -13,6 +13,7 @@ import {
   MobileSyncStore,
 } from '../services/mobileSyncService';
 import { HsnRepository } from '../hsn/hsnRepository';
+import { getDocumentPermissionScope, hasPermission } from '../../src/services/auth/rbacService';
 
 function handleMobileError(res: Response, err: any) {
   if (err instanceof MobileSyncError || err instanceof ConcurrencyError) {
@@ -290,7 +291,7 @@ export function createMobileSyncRouter(options?: {
     requirePermission('edit', 'inventory'),
     async (req: AuthenticatedRequest, res) => {
       try {
-        const result = await service.recordStockAdjustment(req.businessId!, req.body || {});
+        const result = await service.recordStockAdjustmentWithAudit(req.businessId!, req.userId!, req.body || {});
         return res.status(201).json({ success: true, ...result });
       } catch (err) {
         return handleMobileError(res, err);
@@ -348,13 +349,10 @@ export function createMobileSyncRouter(options?: {
   router.post('/invoices', requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const docType = String(req.body?.type || 'Tax Invoice');
-      const scope =
-        docType === 'Purchase Invoice' || docType === 'Debit Note' ? 'purchases' : 'sales';
-      // Enforce exact RBAC permission via pre-imported check via authMiddleware style
-      const { hasPermission } = await import('../../src/services/auth/rbacService');
+      const scope = getDocumentPermissionScope(docType);
       if (!hasPermission(req.businessRole, 'create', scope)) {
         return res.status(403).json({
-          error: `Role '${req.businessRole}' lacks permission to create '${scope}' documents.`,
+          error: `Role '${req.businessRole || 'unknown'}' lacks permission to create '${scope}' documents (${docType}).`,
           code: 'PERMISSION_DENIED',
         });
       }
@@ -380,12 +378,23 @@ export function createMobileSyncRouter(options?: {
   router.post(
     '/invoices/:id/cancel',
     requireAuth,
-    requirePermission('cancel', 'sales'),
     async (req: AuthenticatedRequest, res) => {
       try {
+        const existing = await service.getTransactionDocument(req.businessId!, req.params.id);
+        if (!existing) {
+          return res.status(404).json({ error: 'Invoice not found in this business.', code: 'INVOICE_NOT_FOUND' });
+        }
+        const scope = getDocumentPermissionScope(existing.type);
+        if (!hasPermission(req.businessRole, 'cancel', scope)) {
+          return res.status(403).json({
+            error: `Role '${req.businessRole || 'unknown'}' lacks permission to cancel '${scope}' documents (${existing.type}).`,
+            code: 'PERMISSION_DENIED',
+          });
+        }
         const invoice = await service.cancelTransactionDocument({
           businessId: req.businessId!,
           invoiceId: req.params.id,
+          userId: req.userId!,
           reason: req.body?.reason,
           expectedVersion: req.body?.version,
         });
@@ -402,19 +411,30 @@ export function createMobileSyncRouter(options?: {
     requireAuth,
     async (req: AuthenticatedRequest, res) => {
       try {
-        const docType = String(req.body?.type || 'Tax Invoice');
-        const scope =
-          docType === 'Purchase Invoice' || docType === 'Debit Note' ? 'purchases' : 'sales';
-        const { hasPermission } = await import('../../src/services/auth/rbacService');
-        if (!hasPermission(req.businessRole, 'edit', scope)) {
+        const existing = await service.getTransactionDocument(req.businessId!, req.params.id);
+        if (!existing) {
+          return res.status(404).json({ error: 'Document not found in this business.', code: 'INVOICE_NOT_FOUND' });
+        }
+        const existingScope = getDocumentPermissionScope(existing.type);
+        if (!hasPermission(req.businessRole, 'edit', existingScope)) {
           return res.status(403).json({
-            error: `Role '${req.businessRole}' lacks permission to edit '${scope}' documents.`,
+            error: `Role '${req.businessRole || 'unknown'}' lacks permission to edit '${existingScope}' documents (${existing.type}).`,
             code: 'PERMISSION_DENIED',
           });
+        }
+        if (req.body?.type) {
+          const targetScope = getDocumentPermissionScope(String(req.body.type));
+          if (targetScope !== existingScope) {
+            return res.status(400).json({
+              error: 'Cannot convert a document across sales and purchases scopes during update.',
+              code: 'CROSS_SCOPE_TYPE_CHANGE',
+            });
+          }
         }
         const invoice = await service.updateTransactionDocument({
           businessId: req.businessId!,
           invoiceId: req.params.id,
+          userId: req.userId!,
           payload: req.body || {},
         });
         return res.status(200).json({ success: true, invoice });
@@ -430,14 +450,18 @@ export function createMobileSyncRouter(options?: {
     requireAuth,
     async (req: AuthenticatedRequest, res) => {
       try {
-        const { hasPermission } = await import('../../src/services/auth/rbacService');
-        if (!hasPermission(req.businessRole, 'delete_draft', 'sales') && !hasPermission(req.businessRole, 'delete_draft', 'purchases')) {
+        const existing = await service.getTransactionDocument(req.businessId!, req.params.id);
+        if (!existing) {
+          return res.status(404).json({ error: 'Document not found in this business.', code: 'INVOICE_NOT_FOUND' });
+        }
+        const scope = getDocumentPermissionScope(existing.type);
+        if (!hasPermission(req.businessRole, 'delete_draft', scope)) {
           return res.status(403).json({
-            error: `Role '${req.businessRole}' lacks permission to delete documents.`,
+            error: `Role '${req.businessRole || 'unknown'}' lacks permission to delete '${scope}' documents (${existing.type}).`,
             code: 'PERMISSION_DENIED',
           });
         }
-        await service.deleteTransactionDocument(req.businessId!, req.params.id);
+        await service.deleteTransactionDocument(req.businessId!, req.params.id, req.userId!);
         return res.status(200).json({ success: true });
       } catch (err) {
         return handleMobileError(res, err);
@@ -476,7 +500,7 @@ export function createMobileSyncRouter(options?: {
     requirePermission('delete_draft', 'banking'),
     async (req: AuthenticatedRequest, res) => {
       try {
-        await service.deletePaymentVoucher(req.businessId!, req.params.id);
+        await service.deletePaymentVoucher(req.businessId!, req.params.id, req.userId!);
         return res.status(200).json({ success: true });
       } catch (err) {
         return handleMobileError(res, err);
@@ -491,7 +515,7 @@ export function createMobileSyncRouter(options?: {
     requirePermission('create', 'expenses'),
     async (req: AuthenticatedRequest, res) => {
       try {
-        const expense = await service.upsertExpense(req.businessId!, req.body || {});
+        const expense = await service.upsertExpense(req.businessId!, req.body || {}, req.userId!);
         return res.status(201).json({ success: true, expense });
       } catch (err) {
         return handleMobileError(res, err);
@@ -506,10 +530,14 @@ export function createMobileSyncRouter(options?: {
     requirePermission('edit', 'expenses'),
     async (req: AuthenticatedRequest, res) => {
       try {
-        const expense = await service.upsertExpense(req.businessId!, {
-          ...(req.body || {}),
-          id: req.params.id,
-        });
+        const expense = await service.upsertExpense(
+          req.businessId!,
+          {
+            ...(req.body || {}),
+            id: req.params.id,
+          },
+          req.userId!
+        );
         return res.status(200).json({ success: true, expense });
       } catch (err) {
         return handleMobileError(res, err);
@@ -524,7 +552,7 @@ export function createMobileSyncRouter(options?: {
     requirePermission('delete_draft', 'expenses'),
     async (req: AuthenticatedRequest, res) => {
       try {
-        await service.deleteExpense(req.businessId!, req.params.id);
+        await service.deleteExpense(req.businessId!, req.params.id, req.userId!);
         return res.status(200).json({ success: true });
       } catch (err) {
         return handleMobileError(res, err);

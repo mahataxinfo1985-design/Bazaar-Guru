@@ -1,6 +1,14 @@
 import { Party, Invoice } from '../../types';
 import { PartyLedgerEntry, PaymentVoucher, PaymentAllocation, JournalEntry } from '../../types/accounting';
 import { round2, safeAdd, safeSub } from '../../utils/decimal';
+import { isPurchaseScopeDocumentType } from '../auth/rbacService';
+
+const NON_POSTING_INVOICE_TYPES = new Set<string>([
+  'Quotation',
+  'Proforma Invoice',
+  'Delivery Challan',
+  'Purchase Order',
+]);
 
 /**
  * Builds a chronological party ledger statement with running balances.
@@ -44,12 +52,26 @@ export function buildPartyLedger(
     credit: number;
   }> = [];
 
+  // Standalone Payment Vouchers (resolved first so invoice allocations are never double-counted)
+  const partyVouchers = vouchers.filter(
+    (v) => v.partyId === party.id && v.status === 'completed'
+  );
+  const allocatedByInvoiceId = new Map<string, number>();
+  for (const v of partyVouchers) {
+    for (const alloc of v.allocations || []) {
+      allocatedByInvoiceId.set(
+        alloc.invoiceId,
+        round2(safeAdd(allocatedByInvoiceId.get(alloc.invoiceId) || 0, alloc.amount || 0))
+      );
+    }
+  }
+
   // 1. Initial Master Opening Balance
   const opBal = party.openingBalance || 0;
   if (opBal > 0) {
     const isDr = party.openingBalanceType ? party.openingBalanceType === 'debit' : isCustomer;
     rawEvents.push({
-      date: party.state ? '2024-04-01' : '2024-04-01',
+      date: '2024-04-01',
       type: 'Opening Balance',
       ref: 'OP-BAL',
       narration: `Opening balance brought forward`,
@@ -58,13 +80,22 @@ export function buildPartyLedger(
     });
   }
 
-  // 2. Party Invoices
+  // 2. Party Invoices (strictly excluding Deleted, Cancelled, Draft, and non-posting types)
   const partyInvoices = invoices.filter(
-    (inv) => inv.partyId === party.id && !inv.deleted && inv.status !== 'Cancelled'
+    (inv) =>
+      inv.partyId === party.id &&
+      !inv.deleted &&
+      inv.status !== 'Cancelled' &&
+      inv.status !== 'Draft' &&
+      !NON_POSTING_INVOICE_TYPES.has(inv.type)
   );
 
   for (const inv of partyInvoices) {
-    const isSales = !inv.type.includes('Purchase') && inv.type !== 'Purchase Return';
+    const isSales = !isPurchaseScopeDocumentType(inv.type);
+    const initialPaidAtCreation = Math.max(
+      0,
+      round2(safeSub(inv.amountReceived || 0, allocatedByInvoiceId.get(inv.id) || 0))
+    );
     if (isSales) {
       if (inv.type === 'Credit Note') {
         rawEvents.push({
@@ -78,25 +109,25 @@ export function buildPartyLedger(
       } else {
         rawEvents.push({
           date: inv.date,
-          type: 'Invoice',
+          type: inv.type === 'Sales Debit Note' ? 'Debit Note' : 'Invoice',
           ref: inv.invoiceNumber,
           narration: `${inv.type}: ${inv.invoiceNumber}`,
           debit: inv.grandTotal,
           credit: 0
         });
-        if (inv.amountReceived > 0) {
+        if (initialPaidAtCreation > 0) {
           rawEvents.push({
             date: inv.date,
             type: 'Payment',
             ref: `REC-${inv.invoiceNumber}`,
             narration: `Payment received at invoice generation (${inv.paymentMode})`,
             debit: 0,
-            credit: inv.amountReceived
+            credit: initialPaidAtCreation
           });
         }
       }
     } else {
-      if (inv.type === 'Purchase Return' || inv.type === 'Debit Note') {
+      if (inv.type === 'Purchase Return' || inv.type === 'Debit Note' || inv.type === 'Purchase Credit Note') {
         rawEvents.push({
           date: inv.date,
           type: 'Debit Note',
@@ -114,13 +145,13 @@ export function buildPartyLedger(
           debit: 0,
           credit: inv.grandTotal
         });
-        if (inv.amountReceived > 0) {
+        if (initialPaidAtCreation > 0) {
           rawEvents.push({
             date: inv.date,
             type: 'Payment',
             ref: `PAY-${inv.invoiceNumber}`,
             narration: `Payment disbursed at bill entry (${inv.paymentMode})`,
-            debit: inv.amountReceived,
+            debit: initialPaidAtCreation,
             credit: 0
           });
         }
@@ -129,9 +160,6 @@ export function buildPartyLedger(
   }
 
   // 3. Standalone Payment Vouchers
-  const partyVouchers = vouchers.filter(
-    (v) => v.partyId === party.id && v.status === 'completed'
-  );
 
   for (const v of partyVouchers) {
     if (v.type === 'payment_in') {
@@ -177,15 +205,19 @@ export function buildPartyLedger(
     }
   }
 
-  // Sort chronologically by date
-  rawEvents.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+  // Sort chronologically by date (Opening Balance always precedes same-day entries)
+  rawEvents.sort((a, b) => {
+    if (a.type === 'Opening Balance' && b.type !== 'Opening Balance') return -1;
+    if (b.type === 'Opening Balance' && a.type !== 'Opening Balance') return 1;
+    return new Date(a.date).getTime() - new Date(b.date).getTime();
+  });
 
-  // Split events before startDate into opening balance
+  // Split events before startDate (or Opening Balance when filtered) into opening balance
   let preRunningBal = 0;
   const inRangeEvents: typeof rawEvents = [];
 
   for (const evt of rawEvents) {
-    if (startDate && evt.date < startDate) {
+    if (startDate && (evt.date < startDate || evt.type === 'Opening Balance')) {
       if (isCustomer) {
         preRunningBal = safeAdd(preRunningBal, evt.debit);
         preRunningBal = safeSub(preRunningBal, evt.credit);

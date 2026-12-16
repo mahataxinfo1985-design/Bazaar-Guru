@@ -949,7 +949,7 @@ export function createPaymentInJournalEntry(
     }
   ];
 
-  return {
+  const entry: JournalEntry = {
     id: entryId,
     entryNumber: `JE-REC-${voucher.voucherNumber}`,
     date: voucher.date,
@@ -963,6 +963,12 @@ export function createPaymentInJournalEntry(
     lines,
     createdAt: new Date().toISOString()
   };
+
+  const validation = validateJournalEntry(entry, accounts);
+  if (!validation.valid) {
+    throw new Error(`Invalid payment in journal: ${validation.error}`);
+  }
+  return entry;
 }
 
 /**
@@ -1548,9 +1554,21 @@ export function createExpenseJournalEntry(
 
   const isIneligibleItc = expense.itcEligibility === 'ineligible';
   const isRcm = Boolean(expense.reverseChargeApplicable);
+  // Normalize total outlay vs base amount so both desktop (amount = total outlay)
+  // and pre-tax (amount = taxableAmount, gstAmount = separate tax) callers balance identically.
+  const hasExplicitTaxable = typeof expense.taxableAmount === 'number' && Number.isFinite(expense.taxableAmount);
+  const amountEqualsTaxable =
+    hasExplicitTaxable &&
+    gstAmount > 0 &&
+    Math.abs(safeSub(expense.amount, expense.taxableAmount!)) <= 0.02;
+  const totalOutlay = round2(
+    amountEqualsTaxable ? safeAdd(expense.amount, gstAmount) : expense.amount
+  );
   const netExpense = isIneligibleItc
-    ? round2(expense.amount)
-    : Math.max(0, round2(safeSub(expense.amount, gstAmount)));
+    ? totalOutlay
+    : amountEqualsTaxable
+      ? round2(expense.amount)
+      : Math.max(0, round2(safeSub(totalOutlay, gstAmount)));
   const entryId = `je_exp_${expense.id}`;
 
   const lines: JournalLine[] = [];
@@ -1644,8 +1662,9 @@ export function createExpenseJournalEntry(
     }
   }
 
-  // If RCM on expense, vendor is paid netExpense and RCM liability receives gstAmount
-  const vendorCredit = isRcm && gstAmount > 0 ? round2(safeSub(expense.amount, gstAmount)) : expense.amount;
+  // If RCM on expense, vendor is paid net taxable amount and RCM liability receives gstAmount
+  const basePayableToVendor = Math.max(0, round2(safeSub(totalOutlay, gstAmount)));
+  const vendorCredit = isRcm && gstAmount > 0 ? basePayableToVendor : totalOutlay;
   if (isRcm && gstAmount > 0) {
     lines.push({
       id: `${entryId}_rcm_liab`,
@@ -1674,7 +1693,7 @@ export function createExpenseJournalEntry(
   const totalDebit = lines.reduce((sum, l) => safeAdd(sum, l.debit), 0);
   const totalCredit = lines.reduce((sum, l) => safeAdd(sum, l.credit), 0);
 
-  return {
+  const entry: JournalEntry = {
     id: entryId,
     entryNumber: `JE-EXP-${expense.id.slice(-6)}`,
     date: expense.date,
@@ -1687,6 +1706,12 @@ export function createExpenseJournalEntry(
     lines,
     createdAt: new Date().toISOString()
   };
+
+  const validation = validateJournalEntry(entry, accounts);
+  if (!validation.valid) {
+    throw new Error(`Invalid expense journal: ${validation.error}`);
+  }
+  return entry;
 }
 
 /**

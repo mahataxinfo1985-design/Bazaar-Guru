@@ -169,8 +169,16 @@ export async function validateProductViaBackend(product: any): Promise<{ valid: 
 
 export async function validateDocumentViaBackend(
   kind: 'sales' | 'purchase' | 'quotation' | 'return',
-  invoice: any
-): Promise<{ valid: boolean; error?: string }> {
+  invoice: any,
+  gstContext?: {
+    sellerState?: string;
+    sellerGstin?: string | null;
+    buyerState?: string;
+    buyerGstin?: string | null;
+    isComposition?: boolean;
+    roundOffMode?: 'item' | 'total';
+  }
+): Promise<{ valid: boolean; error?: string; authoritativeInvoice?: any }> {
   const headers = await authHeaders();
   if (!headers['Authorization']) {
     for (const line of invoice.items || []) {
@@ -200,7 +208,15 @@ export async function validateDocumentViaBackend(
   const res = await fetch(endpoint, {
     method: 'POST',
     headers,
-    body: JSON.stringify(invoice),
+    body: JSON.stringify({
+      ...invoice,
+      sellerState: invoice.sellerState || gstContext?.sellerState,
+      sellerGstin: invoice.sellerGstin ?? gstContext?.sellerGstin,
+      buyerState: invoice.buyerState || gstContext?.buyerState,
+      buyerGstin: invoice.buyerGstin ?? gstContext?.buyerGstin,
+      isComposition: invoice.isComposition ?? gstContext?.isComposition,
+      roundOffMode: invoice.roundOffMode || gstContext?.roundOffMode || 'total',
+    }),
   });
   const data = await res.json();
   if (!res.ok) {
@@ -209,5 +225,5 @@ export async function validateDocumentViaBackend(
       error: data.error || 'HSN/SAC validation failed on backend.',
     };
   }
-  return { valid: true };
+  return { valid: true, authoritativeInvoice: data.invoice };
 }

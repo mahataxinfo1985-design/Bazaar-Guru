@@ -176,16 +176,23 @@ export function generateProfitAndLoss(
 
   for (const acc of updatedAccounts) {
     if (acc.type === 'income') {
-      const amt = Math.max(0, acc.currentBalance);
-      if (amt > 0) {
+      const amt = round2(acc.currentBalance);
+      if (Math.abs(amt) > 0.001) {
         revenueLines.push({ accountName: acc.name, amount: amt });
         totalRevenue = safeAdd(totalRevenue, amt);
       }
     } else if (acc.type === 'expense') {
-      const amt = Math.max(0, acc.currentBalance);
-      if (amt > 0) {
+      const amt = round2(acc.currentBalance);
+      if (Math.abs(amt) > 0.001) {
         expenseLines.push({ accountName: acc.name, amount: amt });
-        if (acc.subtype === 'cogs' || acc.subtype === 'purchases' || acc.code === '5010' || acc.code === '5020') {
+        if (
+          acc.subtype === 'cogs' ||
+          acc.subtype === 'purchases' ||
+          acc.subtype === 'purchase_returns' ||
+          acc.code === '5010' ||
+          acc.code === '5020' ||
+          acc.code === '5030'
+        ) {
           cogs = safeAdd(cogs, amt);
         } else {
           operatingExpenses = safeAdd(operatingExpenses, amt);
@@ -259,7 +266,11 @@ export function generateBalanceSheet(
   const inventory = helper('asset', ['inventory'], ['1400']);
   inventory.title = 'Inventory / Stock-in-Hand';
 
-  const otherCurrentAssets = helper('asset', ['other_current_asset', 'gst_input'], ['1500', '1510', '1520', '1530', '1540', '1300']);
+  const otherCurrentAssets = helper(
+    'asset',
+    ['other_current_asset', 'other_current_assets', 'tax_credit', 'gst_input'],
+    ['1500', '1510', '1520', '1525', '1530', '1540', '1550', '1560', '1565', '1300']
+  );
   otherCurrentAssets.title = 'Other Current Assets & GST Input Credits';
 
   const fixedAssets = helper('asset', ['fixed_asset'], ['1800']);
@@ -279,7 +290,7 @@ export function generateBalanceSheet(
   const accountsPayable = helper('liability', ['accounts_payable'], ['2010']);
   accountsPayable.title = 'Accounts Payable (Creditors)';
 
-  const gstLiabilities = helper('liability', ['gst_output'], ['2210', '2220', '2230', '2240']);
+  const gstLiabilities = helper('liability', ['gst_output', 'tax_payable'], ['2210', '2220', '2225', '2230', '2240', '2250']);
   gstLiabilities.title = 'GST Output Liabilities';
 
   const loans = helper('liability', ['loans'], ['2100']);
@@ -595,9 +606,19 @@ export function generateItemProfitability(
     costOfGoodsSold: number;
   }>();
 
+  const SALES_POSTING_TYPES = new Set([
+    'Tax Invoice',
+    'Bill of Supply',
+    'Non-GST Invoice',
+    'Export Invoice',
+    'SEZ Invoice',
+    'Credit Note',
+    'Sales Debit Note',
+  ]);
+
   for (const inv of invoices) {
-    if (inv.status === 'Cancelled' || inv.deleted) continue;
-    if (inv.type.includes('Purchase')) continue;
+    if (inv.status === 'Cancelled' || inv.status === 'Draft' || inv.deleted) continue;
+    if (!SALES_POSTING_TYPES.has(inv.type)) continue;
 
     const isReturn = inv.type === 'Credit Note';
 
@@ -623,8 +644,11 @@ export function generateItemProfitability(
       row.quantitySold = round2(safeAdd(row.quantitySold, qty));
       row.salesRevenue = round2(safeAdd(row.salesRevenue, rev));
 
-      // COGS if available from tracking or estimated from unitPrice * 0.7
-      const itemCost = cogsByInvoiceId?.[inv.id]?.[pid] ?? safeMul(rev, 0.65);
+      // Authoritative COGS from stock/batch tracking map; never fabricate arbitrary margins.
+      const trackedCost = cogsByInvoiceId?.[inv.id]?.[pid];
+      const itemCost = trackedCost !== undefined
+        ? (isReturn ? -Math.abs(trackedCost) : trackedCost)
+        : 0;
       row.costOfGoodsSold = round2(safeAdd(row.costOfGoodsSold, itemCost));
     }
   }

@@ -52,6 +52,29 @@ export default function InviteAcceptanceScreen() {
     }
   };
 
+  const handleDecline = () => {
+    Alert.alert('Decline Invitation?', `Decline the invitation to join ${preview?.businessName || 'this business'}?`, [
+      { text: 'Keep', style: 'cancel' },
+      {
+        text: 'Decline',
+        style: 'destructive',
+        onPress: async () => {
+          setBusy(true);
+          try {
+            await mobileApi.declineInvitation(rawToken);
+            Alert.alert('Invitation Declined', 'You declined this team invitation.', [
+              { text: 'OK', onPress: () => router.replace('/') },
+            ]);
+          } catch (err: any) {
+            Alert.alert('Decline Failed', err?.message || 'Unable to decline invitation.');
+          } finally {
+            setBusy(false);
+          }
+        },
+      },
+    ]);
+  };
+
   return (
     <ScreenShell>
       {loading ? (
@@ -109,6 +132,7 @@ export default function InviteAcceptanceScreen() {
                 Signed in as: {user?.email || 'Authenticated User'}
               </Text>
               <PrimaryButton title="Accept & Join Business" loading={busy} onPress={handleAccept} />
+              <OutlineButton title="Decline Invitation" onPress={handleDecline} />
             </View>
           )}
         </BgCard>

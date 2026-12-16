@@ -243,14 +243,18 @@ export function calculateGstDocument(
     const effectiveFixedCessPerUnit = isNonTaxLine ? 0 : Math.max(0, Number(item.cessFixedPerUnit || 0));
     const explicitFixedLineCess = isNonTaxLine ? 0 : Math.max(0, Number(item.cessAmount || 0));
     const lineInclusive = Boolean(item.taxInclusive ?? taxInclusiveDefault);
+    const fixedCessTotal =
+      isNonTaxLine
+        ? 0
+        : explicitFixedLineCess > 0
+          ? round2(explicitFixedLineCess)
+          : round2(qty * effectiveFixedCessPerUnit);
 
     let taxableValue = netLineAmount;
     let cessAmount = 0;
     let unroundedTax = 0;
 
-    if (lineInclusive && (effectiveGstRate > 0 || effectiveCessRate > 0)) {
-      const fixedCessTotal =
-        explicitFixedLineCess > 0 ? explicitFixedLineCess : round2(qty * effectiveFixedCessPerUnit);
+    if (lineInclusive && (effectiveGstRate > 0 || effectiveCessRate > 0 || fixedCessTotal > 0)) {
       const portionForPct = Math.max(0, safeSub(netLineAmount, fixedCessTotal));
       const multiplier = 1 + (effectiveGstRate + effectiveCessRate) / 100;
       taxableValue = round2(portionForPct / multiplier);
@@ -298,12 +302,13 @@ export function calculateGstDocument(
 
     const itemTotal = round2(safeAdd(taxableValue, cgst, sgst, utgst, igst, cessAmount));
 
-    const lineGrossTaxableEquiv = lineInclusive && effectiveGstRate > 0 ? taxableValue : grossAmount;
-    const effectiveLineDiscount = lineInclusive && effectiveGstRate > 0
-      ? round2(safeAdd(itemDiscount, invDiscShare))
-      : round2(safeAdd(itemDiscount, invDiscShare));
+    const effectiveLineDiscount = round2(safeAdd(itemDiscount, invDiscShare));
+    const lineGrossTaxableEquiv =
+      lineInclusive && (effectiveGstRate > 0 || effectiveCessRate > 0 || fixedCessTotal > 0)
+        ? round2(safeAdd(taxableValue, effectiveLineDiscount))
+        : grossAmount;
 
-    totalSubtotal = safeAdd(totalSubtotal, lineGrossTaxableEquiv === taxableValue ? taxableValue : grossAmount);
+    totalSubtotal = safeAdd(totalSubtotal, lineGrossTaxableEquiv);
     totalDiscount = safeAdd(totalDiscount, effectiveLineDiscount);
     totalTaxableAmount = safeAdd(totalTaxableAmount, taxableValue);
     totalCgst = safeAdd(totalCgst, cgst);

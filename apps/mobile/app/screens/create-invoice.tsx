@@ -14,6 +14,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { Plus, Save, ScanBarcode, Trash2, X } from 'lucide-react-native';
 import { calculateGstDocument, formatINRCurrency, round2, safeAdd, safeSub } from '@business-rules';
+import { getDocumentPermissionScope } from '@permissions';
 import { generateIdempotencyKey } from '@api-client';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
@@ -48,7 +49,7 @@ export default function CreateInvoiceScreen() {
     duplicateInvoiceId?: string;
   }>();
 
-  const { activeBusinessId, isOnline } = useAuthBusiness();
+  const { activeBusinessId, isOnline, can } = useAuthBusiness();
   const { data } = useWorkspaceData();
 
   const [docType, setDocType] = useState<InvoiceType>(
@@ -227,9 +228,10 @@ export default function CreateInvoiceScreen() {
         partyState: selectedParty?.state || data?.profile?.state || 'Maharashtra',
         partyGstin: selectedParty?.gstin,
         documentType: docType,
+        businessRegime: data?.profile?.gstRegime || (data?.profile?.isComposition ? 'composition' : 'regular'),
         isReverseCharge,
         taxInclusiveDefault: taxInclusive,
-        roundOffTaxMode: 'total',
+        roundOffTaxMode: data?.profile?.roundOffTaxMode || 'total',
       }
     );
     return {
@@ -396,6 +398,15 @@ export default function CreateInvoiceScreen() {
   };
 
   const handleSubmitConfirmed = async () => {
+    const requiredAction = editingInvoice ? 'edit' : 'create';
+    const requiredScope = getDocumentPermissionScope(docType);
+    if (!can(requiredAction, requiredScope)) {
+      Alert.alert(
+        'Permission Denied',
+        `Your current role cannot ${requiredAction} ${requiredScope} documents.`
+      );
+      return;
+    }
     if (!isOnline) {
       Alert.alert(
         'Offline',
@@ -490,7 +501,12 @@ export default function CreateInvoiceScreen() {
               { type: 'Purchase Order', label: 'Purchase Order' },
               { type: 'Debit Note', label: 'Debit Note' },
             ] as const
-          ).map((entry) => (
+          )
+            .filter((entry) => {
+              const action = editingInvoice ? 'edit' : 'create';
+              return can(action, getDocumentPermissionScope(entry.type));
+            })
+            .map((entry) => (
             <TouchableOpacity
               key={entry.type}
               onPress={() => {

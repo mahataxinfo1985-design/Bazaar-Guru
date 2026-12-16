@@ -53,7 +53,10 @@ export function createGstRouter(options?: {
 
   router.get('/master/rates', requireAuth, requirePermission('view', 'reports'), async (req: AuthenticatedRequest, res) => {
     try {
-      const rates = await service.listRates(req.businessId!);
+      const includeInactive = req.query.includeInactive === 'true';
+      const asOfDate = typeof req.query.asOfDate === 'string' ? req.query.asOfDate : undefined;
+      const codeType = req.query.codeType === 'HSN' || req.query.codeType === 'SAC' ? req.query.codeType : undefined;
+      const rates = await service.listRates(req.businessId!, { includeInactive, asOfDate, codeType });
       return res.status(200).json({ rates });
     } catch (err) {
       return handleGstError(res, err);
@@ -62,8 +65,36 @@ export function createGstRouter(options?: {
 
   router.post('/master/rates', requireAuth, requirePermission('edit', 'accounting'), async (req: AuthenticatedRequest, res) => {
     try {
-      const rate = await service.saveRate(req.businessId!, req.body || {});
+      const rate = await service.saveRate(req.businessId!, req.body || {}, req.userId!);
       return res.status(201).json({ rate });
+    } catch (err) {
+      return handleGstError(res, err);
+    }
+  });
+
+  router.patch('/master/rates/:id/deactivate', requireAuth, requirePermission('edit', 'accounting'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const rate = await service.deactivateRate(req.businessId!, req.params.id, req.userId!);
+      return res.status(200).json({ rate });
+    } catch (err) {
+      return handleGstError(res, err);
+    }
+  });
+
+  router.get('/master/rates/history', requireAuth, requirePermission('view', 'reports'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const rateMasterId = typeof req.query.rateMasterId === 'string' ? req.query.rateMasterId : undefined;
+      const history = await service.listRateHistory(req.businessId!, rateMasterId);
+      return res.status(200).json({ history });
+    } catch (err) {
+      return handleGstError(res, err);
+    }
+  });
+
+  router.post('/calculate', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const calculation = service.calculateAuthoritativePreview(req.body || {});
+      return res.status(200).json({ success: true, calculation });
     } catch (err) {
       return handleGstError(res, err);
     }
@@ -75,8 +106,13 @@ export function createGstRouter(options?: {
     return res.status(200).json(result);
   });
 
-  router.get('/master/hsn-sac/stats', requireAuth, requirePermission('view', 'reports'), (_req, res) => {
-    return res.status(200).json({ stats: service.getHsnSacStats() });
+  router.get('/master/hsn-sac/stats', requireAuth, requirePermission('view', 'reports'), async (_req, res) => {
+    try {
+      const stats = await service.getHsnSacStats();
+      return res.status(200).json({ stats });
+    } catch (err) {
+      return handleGstError(res, err);
+    }
   });
 
   router.post('/master/hsn-sac/import', requireAuth, requirePermission('manage_settings', 'settings'), async (_req, res) => {

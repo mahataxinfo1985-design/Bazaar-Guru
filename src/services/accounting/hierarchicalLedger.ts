@@ -249,9 +249,25 @@ export function buildHierarchicalLedger(params: {
     return true;
   };
 
+  // Pre-compute voucher allocations per invoice so partial/full vouchers are never double-counted with inv.amountReceived
+  const allocatedByInvoiceId = new Map<string, number>();
+  for (const v of vouchers) {
+    if (!v.partyId || !includedPartySet.has(v.partyId)) continue;
+    const status = String(v.status || '').toLowerCase();
+    if (status === 'cancelled' || status === 'voided' || status === 'draft') continue;
+    if (filter.scope === 'branch' && v.branchId !== filter.branchId) continue;
+    if (!matchesDateBounds(v.date)) continue;
+    for (const alloc of v.allocations || []) {
+      allocatedByInvoiceId.set(
+        alloc.invoiceId,
+        round2(safeAdd(allocatedByInvoiceId.get(alloc.invoiceId) || 0, alloc.amount || 0))
+      );
+    }
+  }
+
   // Invoices (strictly deduplicated by `inv:${inv.id}`)
   for (const inv of invoices) {
-    if (inv.deleted || inv.status === 'Cancelled') continue;
+    if (inv.deleted || inv.status === 'Cancelled' || inv.status === 'Draft') continue;
     if (NON_POSTING_INVOICE_TYPES.has(inv.type)) continue;
     if (!includedPartySet.has(inv.partyId)) continue;
     if (filter.scope === 'branch' && inv.branchId !== filter.branchId) continue;
@@ -261,7 +277,11 @@ export function buildHierarchicalLedger(params: {
     if (seenCanonicalIds.has(invKey)) continue;
     seenCanonicalIds.add(invKey);
 
-    const isSales = !inv.type.includes('Purchase') && inv.type !== 'Purchase Return';
+    const initialPaidAtCreation = Math.max(
+      0,
+      round2(safeSub(inv.amountReceived || 0, allocatedByInvoiceId.get(inv.id) || 0))
+    );
+    const isSales = !inv.type.includes('Purchase') && inv.type !== 'Purchase Return' && inv.type !== 'Debit Note' && inv.type !== 'Purchase Credit Note';
     if (isSales) {
       if (inv.type === 'Credit Note') {
         rawEvents.push({
@@ -287,7 +307,7 @@ export function buildHierarchicalLedger(params: {
           branchId: inv.branchId || null,
           entityPartyId: inv.partyId,
         });
-        if (inv.amountReceived > 0) {
+        if (initialPaidAtCreation > 0) {
           const recKey = `inv_rec:${inv.id}`;
           seenCanonicalIds.add(recKey);
           rawEvents.push({
@@ -297,14 +317,14 @@ export function buildHierarchicalLedger(params: {
             ref: `REC-${inv.invoiceNumber}`,
             narration: `Payment received on invoice (${inv.paymentMode})`,
             debit: 0,
-            credit: round2(inv.amountReceived),
+            credit: round2(initialPaidAtCreation),
             branchId: inv.branchId || null,
             entityPartyId: inv.partyId,
           });
         }
       }
     } else {
-      if (inv.type === 'Purchase Return' || inv.type === 'Debit Note') {
+      if (inv.type === 'Purchase Return' || inv.type === 'Debit Note' || inv.type === 'Purchase Credit Note') {
         rawEvents.push({
           canonicalId: invKey,
           date: inv.date,
@@ -328,7 +348,7 @@ export function buildHierarchicalLedger(params: {
           branchId: inv.branchId || null,
           entityPartyId: inv.partyId,
         });
-        if (inv.amountReceived > 0) {
+        if (initialPaidAtCreation > 0) {
           const payKey = `inv_pay:${inv.id}`;
           seenCanonicalIds.add(payKey);
           rawEvents.push({
@@ -337,7 +357,7 @@ export function buildHierarchicalLedger(params: {
             type: 'Payment',
             ref: `PAY-${inv.invoiceNumber}`,
             narration: `Payment made on bill (${inv.paymentMode})`,
-            debit: round2(inv.amountReceived),
+            debit: round2(initialPaidAtCreation),
             credit: 0,
             branchId: inv.branchId || null,
             entityPartyId: inv.partyId,

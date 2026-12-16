@@ -31,7 +31,7 @@ import {
   upsertProfile
 } from './lib/db';
 import { BusinessRole, ActionPermission, ResourceScope } from './types/workspace';
-import { hasPermission, ROLE_METADATA } from './services/auth/rbacService';
+import { getDocumentPermissionScope, hasPermission, isPurchaseScopeDocumentType, ROLE_METADATA } from './services/auth/rbacService';
 
 // Inventory & Stock Tracking
 import { 
@@ -793,14 +793,51 @@ export default function App() {
         return;
       }
       if (!checkPeriodOpen(invoice.date)) return;
-      const hsnCheck = await validateDocumentViaBackend('sales', invoice);
+      const customer = parties.find(p => p.id === invoice.partyId);
+      const customerName = customer?.name || 'Customer';
+      const hsnCheck = await validateDocumentViaBackend('sales', invoice, {
+        sellerState: profile.state,
+        sellerGstin: profile.gstin,
+        buyerState: invoice.billedStateSnapshot || customer?.state || profile.state,
+        buyerGstin: invoice.billedGstinSnapshot || customer?.gstin,
+        isComposition: Boolean(profile.isComposition || profile.gstRegime === 'composition'),
+        roundOffMode: profile.roundOffTaxMode || 'total',
+      });
       if (!hsnCheck.valid) {
         alert(hsnCheck.error || 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.');
         return;
       }
-      const finalInvoice: Invoice = { ...invoice, status };
-      const customer = parties.find(p => p.id === invoice.partyId);
-      const customerName = customer?.name || 'Customer';
+      const srv = hsnCheck.authoritativeInvoice;
+      const finalInvoice: Invoice = srv
+        ? {
+            ...invoice,
+            items: srv.items || invoice.items,
+            subtotal: srv.subtotal ?? invoice.subtotal,
+            discount: srv.discount ?? invoice.discount,
+            taxableAmount: srv.taxableAmount ?? invoice.taxableAmount,
+            cgst: srv.cgst ?? invoice.cgst,
+            sgst: srv.sgst ?? invoice.sgst,
+            utgst: srv.utgst ?? invoice.utgst,
+            igst: srv.igst ?? invoice.igst,
+            cess: srv.cess ?? invoice.cess,
+            roundOff: srv.roundOff ?? invoice.roundOff,
+            grandTotal: srv.grandTotal ?? invoice.grandTotal,
+            amountInWords: srv.amountInWords ?? invoice.amountInWords,
+            placeOfSupply: srv.placeOfSupply ?? invoice.placeOfSupply,
+            placeOfSupplyCode: srv.placeOfSupplyCode ?? invoice.placeOfSupplyCode,
+            supplyType: srv.supplyType ?? invoice.supplyType,
+            calculationMetadata: srv.calculationMetadata ?? invoice.calculationMetadata,
+            balanceDue: srv.balanceDue ?? invoice.balanceDue,
+            billedGstinSnapshot: invoice.billedGstinSnapshot ?? customer?.gstin,
+            billedStateSnapshot: invoice.billedStateSnapshot ?? customer?.state,
+            status,
+          }
+        : {
+            ...invoice,
+            billedGstinSnapshot: invoice.billedGstinSnapshot ?? customer?.gstin,
+            billedStateSnapshot: invoice.billedStateSnapshot ?? customer?.state,
+            status,
+          };
 
       // Stock availability check if negative stock is disallowed
       const allowNegative = profile.inventoryConfig?.allowNegativeStock ?? false;
@@ -909,20 +946,17 @@ export default function App() {
       }
 
       // G. Direct Cloud Persistence & Enqueue Sync
-      if (user?.id) {
-        upsertInvoice(finalInvoice, user.id).catch(err => console.error('Cloud invoice persist error:', err));
-        insertJournalEntry(journal, user.id).catch(() => {});
-        if (cogsJournal) {
-          insertJournalEntry(cogsJournal, user.id).catch(() => {});
-        }
-        for (const it of updatedItems) {
-          upsertItem(it, user.id).catch(() => {});
-        }
-        for (const p of updatedParties) {
-          upsertParty(p, user.id).catch(() => {});
-        }
+      if (user?.id && isOnline) {
+        await Promise.all([
+          upsertInvoice(finalInvoice, user.id),
+          insertJournalEntry(journal, user.id),
+          ...(cogsJournal ? [insertJournalEntry(cogsJournal, user.id)] : []),
+          ...updatedItems.map((it) => upsertItem(it, user.id)),
+          ...updatedParties.map((p) => upsertParty(p, user.id)),
+        ]);
+      } else {
+        await enqueueMutation('upsert_invoice', finalInvoice.id, finalInvoice);
       }
-      await enqueueMutation('upsert_invoice', finalInvoice.id, finalInvoice);
 
       // H. Update in-memory state
       setInvoices(prev => [finalInvoice, ...prev.filter(inv => inv.id !== finalInvoice.id)]);
@@ -948,14 +982,51 @@ export default function App() {
         return;
       }
       if (!checkPeriodOpen(bill.date)) return;
-      const hsnCheck = await validateDocumentViaBackend('purchase', bill);
+      const supplier = parties.find(p => p.id === bill.partyId);
+      const supplierName = supplier?.name || 'Supplier';
+      const hsnCheck = await validateDocumentViaBackend('purchase', bill, {
+        sellerState: supplier?.state || profile.state,
+        sellerGstin: supplier?.gstin,
+        buyerState: profile.state,
+        buyerGstin: profile.gstin,
+        isComposition: Boolean(profile.isComposition || profile.gstRegime === 'composition'),
+        roundOffMode: profile.roundOffTaxMode || 'total',
+      });
       if (!hsnCheck.valid) {
         alert(hsnCheck.error || 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.');
         return;
       }
-      const finalBill: Invoice = { ...bill, status };
-      const supplier = parties.find(p => p.id === bill.partyId);
-      const supplierName = supplier?.name || 'Supplier';
+      const srv = hsnCheck.authoritativeInvoice;
+      const finalBill: Invoice = srv
+        ? {
+            ...bill,
+            items: srv.items || bill.items,
+            subtotal: srv.subtotal ?? bill.subtotal,
+            discount: srv.discount ?? bill.discount,
+            taxableAmount: srv.taxableAmount ?? bill.taxableAmount,
+            cgst: srv.cgst ?? bill.cgst,
+            sgst: srv.sgst ?? bill.sgst,
+            utgst: srv.utgst ?? bill.utgst,
+            igst: srv.igst ?? bill.igst,
+            cess: srv.cess ?? bill.cess,
+            roundOff: srv.roundOff ?? bill.roundOff,
+            grandTotal: srv.grandTotal ?? bill.grandTotal,
+            amountInWords: srv.amountInWords ?? bill.amountInWords,
+            placeOfSupply: srv.placeOfSupply ?? bill.placeOfSupply,
+            placeOfSupplyCode: srv.placeOfSupplyCode ?? bill.placeOfSupplyCode,
+            supplyType: srv.supplyType ?? bill.supplyType,
+            calculationMetadata: srv.calculationMetadata ?? bill.calculationMetadata,
+            balanceDue: srv.balanceDue ?? bill.balanceDue,
+            billedGstinSnapshot: bill.billedGstinSnapshot ?? supplier?.gstin,
+            billedStateSnapshot: bill.billedStateSnapshot ?? supplier?.state,
+            status,
+          }
+        : {
+            ...bill,
+            billedGstinSnapshot: bill.billedGstinSnapshot ?? supplier?.gstin,
+            billedStateSnapshot: bill.billedStateSnapshot ?? supplier?.state,
+            status,
+          };
 
       // A. Generate Double Entry Journal
       const journal = createPurchaseInvoiceJournalEntry(finalBill, accounts, supplierName);
@@ -1038,16 +1109,16 @@ export default function App() {
       }
 
       // F. Direct Cloud Persistence & Enqueue Sync
-      if (user?.id) {
-        upsertInvoice(finalBill, user.id).catch(err => console.error('Cloud purchase bill persist error:', err));
-        for (const it of updatedItems) {
-          upsertItem(it, user.id).catch(() => {});
-        }
-        for (const p of updatedParties) {
-          upsertParty(p, user.id).catch(() => {});
-        }
+      if (user?.id && isOnline) {
+        await Promise.all([
+          upsertInvoice(finalBill, user.id),
+          insertJournalEntry(journal, user.id),
+          ...updatedItems.map((it) => upsertItem(it, user.id)),
+          ...updatedParties.map((p) => upsertParty(p, user.id)),
+        ]);
+      } else {
+        await enqueueMutation('upsert_invoice', finalBill.id, finalBill);
       }
-      await enqueueMutation('upsert_invoice', finalBill.id, finalBill);
 
       // G. Update in-memory state
       setInvoices(prev => [finalBill, ...prev.filter(inv => inv.id !== finalBill.id)]);
@@ -1068,12 +1139,17 @@ export default function App() {
   // 3. Record Payment Voucher (Payment In / Payment Out)
   const handleRecordPaymentVoucher = async (voucher: PaymentVoucher) => {
     try {
+      if (!canPerform('create', 'banking')) {
+        alert('Unauthorized: your verified role does not permit recording payments.');
+        return;
+      }
       if (!checkPeriodOpen(voucher.date)) return;
       // A. Generate Journal Entry
       const isPaymentIn = voucher.type === 'payment_in';
       const journal = isPaymentIn
         ? createPaymentInJournalEntry(voucher, accounts)
         : createPaymentOutJournalEntry(voucher, accounts);
+      const voucherWithJe: PaymentVoucher = { ...voucher, journalEntryId: journal.id };
 
       // B. Update Invoices balanceDue from allocations
       const updatedInvoices = invoices.map(inv => {
@@ -1104,23 +1180,23 @@ export default function App() {
       });
 
       // D. Persist Voucher & Journal
-      await idbPut('payment_vouchers', voucher);
+      await idbPut('payment_vouchers', voucherWithJe);
       await idbPut('journal_entries', journal);
 
       // E. Direct Cloud Persistence & Enqueue Sync
-      if (user?.id) {
-        insertPaymentVoucher(voucher, user.id).catch(err => console.error('Cloud voucher persist error:', err));
-        for (const inv of updatedInvoices) {
-          upsertInvoice(inv, user.id).catch(() => {});
-        }
-        for (const p of updatedParties) {
-          upsertParty(p, user.id).catch(() => {});
-        }
+      if (user?.id && isOnline) {
+        await Promise.all([
+          insertPaymentVoucher(voucherWithJe, user.id),
+          insertJournalEntry(journal, user.id),
+          ...updatedInvoices.map((inv) => upsertInvoice(inv, user.id)),
+          ...updatedParties.map((p) => upsertParty(p, user.id)),
+        ]);
+      } else {
+        await enqueueMutation('record_payment', voucherWithJe.id, voucherWithJe);
       }
-      await enqueueMutation('record_payment', voucher.id, voucher);
 
       // F. Update State
-      setPaymentVouchers(prev => [voucher, ...prev]);
+      setPaymentVouchers(prev => [voucherWithJe, ...prev]);
       setJournalEntries(prev => [journal, ...prev]);
       setInvoices(updatedInvoices);
       setParties(updatedParties);
@@ -1136,14 +1212,26 @@ export default function App() {
   // 4. Cancel Invoice
   const handleConfirmCancelInvoice = async (invoice: Invoice, reason: string) => {
     try {
+      const docScope = getDocumentPermissionScope(invoice.type);
+      if (!canPerform('cancel', docScope)) {
+        alert(`Unauthorized: your verified role does not permit cancelling ${docScope} documents.`);
+        return;
+      }
       if (!checkPeriodOpen(invoice.date)) return;
       // A. Reversal Journal Entry
       const origJournal = journalEntries.find(j => j.sourceId === invoice.id);
       const reversalJournal = origJournal ? createReversalJournalEntry(origJournal, reason) : null;
 
-      // B. Reverse Inventory Stock
-      const isSales = invoice.type !== 'Purchase Invoice';
-      const updatedItems = items.map(item => {
+      // B. Reverse Inventory Stock (skip non-posting quotations/proformas/drafts)
+      const isPurchaseDoc = isPurchaseScopeDocumentType(invoice.type);
+      const isNonPosting =
+        invoice.status === 'Draft' ||
+        (invoice.type as string) === 'Quotation' ||
+        invoice.type === 'Proforma Invoice';
+      const isSales = !isPurchaseDoc;
+      const updatedItems = isNonPosting
+        ? items
+        : items.map(item => {
         const line = invoice.items.find(i => i.name.toLowerCase() === item.name.toLowerCase() || i.itemId === item.id);
         if (line) {
           const newQty = isSales 
@@ -1158,7 +1246,9 @@ export default function App() {
       });
 
       // C. Reverse Party Balance
-      const updatedParties = parties.map(p => {
+      const updatedParties = isNonPosting
+        ? parties
+        : parties.map(p => {
         if (p.id === invoice.partyId) {
           const newBal = isSales
             ? safeSub(p.outstandingBalance || 0, invoice.balanceDue)
@@ -1185,10 +1275,14 @@ export default function App() {
         await idbPut('journal_entries', reversalJournal);
       }
 
-      if (user?.id) {
-        upsertInvoice(cancelledInvoice, user.id).catch(() => {});
+      if (user?.id && isOnline) {
+        await Promise.all([
+          upsertInvoice(cancelledInvoice, user.id),
+          ...(reversalJournal ? [insertJournalEntry(reversalJournal, user.id)] : []),
+        ]);
+      } else {
+        await enqueueMutation('cancel_invoice', cancelledInvoice.id, cancelledInvoice);
       }
-      await enqueueMutation('cancel_invoice', cancelledInvoice.id, cancelledInvoice);
 
       setInvoices(prev => prev.map(i => i.id === invoice.id ? cancelledInvoice : i));
       if (reversalJournal) {
@@ -1207,14 +1301,20 @@ export default function App() {
 
   // 5. Soft-Delete Invoice
   const handleSoftDeleteInvoice = async (invoice: Invoice) => {
+    const docScope = getDocumentPermissionScope(invoice.type);
+    if (!canPerform('delete_draft', docScope)) {
+      alert(`Unauthorized: your verified role does not permit deleting ${docScope} documents.`);
+      return;
+    }
     if (!confirm(`Are you sure you want to delete invoice ${invoice.invoiceNumber}?`)) return;
     try {
       const deletedInv: Invoice = { ...invoice, deleted: true };
       await idbPut('invoices', deletedInv);
-      if (user?.id) {
-        softDeleteInvoice(invoice.id).catch(() => {});
+      if (user?.id && isOnline) {
+        await softDeleteInvoice(invoice.id);
+      } else {
+        await enqueueMutation('cancel_invoice', invoice.id, deletedInv);
       }
-      await enqueueMutation('cancel_invoice', invoice.id, deletedInv);
       setInvoices(prev => prev.filter(i => i.id !== invoice.id));
       await refreshPendingCount();
       if (isOnline) triggerSync();
@@ -1247,10 +1347,11 @@ export default function App() {
         return;
       }
       await idbPut('parties', party);
-      if (user?.id) {
-        upsertParty(party, user.id).catch(e => console.error('Cloud party sync error:', e));
+      if (user?.id && isOnline) {
+        await upsertParty(party, user.id);
+      } else {
+        await enqueueMutation('upsert_party', party.id, party);
       }
-      await enqueueMutation('upsert_party', party.id, party);
 
       // Auto-generate opening balance journal if specified and not already existing
       if (party.openingBalance && party.openingBalance > 0 && !journalEntries.some(j => j.sourceId === party.id)) {
@@ -1281,13 +1382,18 @@ export default function App() {
   };
 
   const handleDeleteParty = async (id: string) => {
+    if (!canPerform('delete_draft', 'parties')) {
+      alert('Unauthorized: your verified role does not permit deleting parties.');
+      return;
+    }
     if (!confirm('Are you sure you want to delete this party?')) return;
     try {
       await idbDelete('parties', id);
-      if (user?.id) {
-        deleteParty(id).catch(() => {});
+      if (user?.id && isOnline) {
+        await deleteParty(id);
+      } else {
+        await enqueueMutation('delete_party', id, {});
       }
-      await enqueueMutation('delete_party', id, {});
       setParties(prev => prev.filter(p => p.id !== id));
       await refreshPendingCount();
       if (isOnline) triggerSync();
@@ -1391,6 +1497,10 @@ export default function App() {
   // Inter-Godown Stock Transfer Handler
   const handleSaveStockTransfer = async (transferData: any) => {
     try {
+      if (!canPerform('edit', 'inventory')) {
+        alert('Unauthorized: your verified role does not permit stock transfers.');
+        return;
+      }
       const transferObj: StockTransfer = {
         id: `transfer_${Date.now()}`,
         transferNumber: `TRF-${Date.now().toString().slice(-5)}`,
@@ -1441,6 +1551,11 @@ export default function App() {
   // Physical Stock Adjustment Handler
   const handleSaveStockAdjustment = async (adjustmentData: any) => {
     try {
+      if (!canPerform('edit', 'inventory')) {
+        alert('Unauthorized: your verified role does not permit stock adjustments.');
+        return;
+      }
+      if (!checkPeriodOpen(adjustmentData.date)) return;
       const totalAdjValue = adjustmentData.lines.reduce((acc: number, l: any) => {
         const diff = safeSub(l.physicalQuantity, l.systemQuantity);
         return acc + Math.abs(diff * l.unitCost);
@@ -1531,16 +1646,21 @@ export default function App() {
   // 7. Item CRUD (Legacy Support)
   const handleSaveItem = async (item: Item) => {
     try {
+      if (!canPerform('create', 'inventory')) {
+        alert('Unauthorized: your verified role does not permit creating or editing inventory items.');
+        return;
+      }
       const hsnValidation = await validateProductViaBackend(item);
       if (!hsnValidation.valid) {
         alert(hsnValidation.error || 'This HSN code does not exist in the HSN master. Please enter a valid HSN code.');
         return;
       }
       await idbPut('items', item);
-      if (user?.id) {
-        upsertItem(item, user.id).catch(e => console.error('Cloud item sync error:', e));
+      if (user?.id && isOnline) {
+        await upsertItem(item, user.id);
+      } else {
+        await enqueueMutation('upsert_item', item.id, item);
       }
-      await enqueueMutation('upsert_item', item.id, item);
       setItems(prev => [item, ...prev.filter(i => i.id !== item.id)]);
       setItemModalOpen(false);
       await refreshPendingCount();
@@ -1553,6 +1673,10 @@ export default function App() {
   // 8. Expense CRUD
   const handleSaveExpense = async (expense: Expense, _file?: File) => {
     try {
+      if (!canPerform('create', 'expenses')) {
+        alert('Unauthorized: your verified role does not permit recording expenses.');
+        return;
+      }
       if (!checkPeriodOpen(expense.date)) return;
       // Double entry journal for expense
       const journal = createExpenseJournalEntry(expense, accounts, {
@@ -1563,16 +1687,17 @@ export default function App() {
       await idbPut('expenses', expense);
       await idbPut('journal_entries', journal);
 
-      if (user?.id) {
-        upsertExpense(expense, user.id).catch(e => console.error('Cloud expense sync error:', e));
+      if (user?.id && isOnline) {
+        await Promise.all([
+          upsertExpense(expense, user.id),
+          insertJournalEntry(journal, user.id),
+        ]);
+      } else {
+        await enqueueMutation('upsert_expense', expense.id, expense);
       }
-      await enqueueMutation('upsert_expense', expense.id, expense);
 
       setExpenses(prev => [expense, ...prev.filter(e => e.id !== expense.id)]);
       setJournalEntries(prev => [journal, ...prev]);
-      if (user?.id) {
-        insertJournalEntry(journal, user.id).catch(() => {});
-      }
 
       setExpenseModal({ isOpen: false, expenseToEdit: null });
       await refreshPendingCount();
@@ -1583,14 +1708,36 @@ export default function App() {
   };
 
   const handleDeleteExpense = async (id: string) => {
+    if (!canPerform('delete_draft', 'expenses')) {
+      alert('Unauthorized: your verified role does not permit deleting expenses.');
+      return;
+    }
+    const existingExp = expenses.find(e => e.id === id);
+    if (existingExp && !checkPeriodOpen(existingExp.date)) return;
     if (!confirm('Are you sure you want to delete this expense?')) return;
     try {
       await idbDelete('expenses', id);
-      if (user?.id) {
-        deleteExpense(id).catch(() => {});
+      const linkedOriginals = journalEntries.filter(
+        j => j.sourceId === id && j.status === 'posted' && !j.reversalEntryId && !journalEntries.some(r => r.reversalOf === j.id)
+      );
+      const reversalJournals = linkedOriginals.map(orig =>
+        createReversalJournalEntry(orig, `Expense ${existingExp?.category || id} deleted`)
+      );
+      for (const rev of reversalJournals) {
+        await idbPut('journal_entries', rev);
+        if (user?.id && isOnline) {
+          await insertJournalEntry(rev, user.id);
+        }
       }
-      await enqueueMutation('delete_expense', id, {});
+      if (user?.id && isOnline) {
+        await deleteExpense(id);
+      } else {
+        await enqueueMutation('delete_expense', id, {});
+      }
       setExpenses(prev => prev.filter(e => e.id !== id));
+      if (reversalJournals.length > 0) {
+        setJournalEntries(prev => [...reversalJournals, ...prev]);
+      }
       await refreshPendingCount();
       if (isOnline) triggerSync();
     } catch (err: any) {

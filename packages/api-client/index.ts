@@ -37,13 +37,35 @@ export interface ApiClientConfig {
 
 export class ApiClientError extends Error {
   public readonly status: number;
-  public readonly code?: string;
+  public readonly code: string;
+  public readonly isAuthError: boolean;
+  public readonly isPermissionError: boolean;
+  public readonly isConflictError: boolean;
+  public readonly isValidationError: boolean;
+  public readonly isNetworkError: boolean;
 
   constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = 'ApiClientError';
     this.status = status;
-    this.code = code;
+    this.code = code || ApiClientError.deriveCode(status);
+    this.isAuthError = status === 401 || this.code === 'UNAUTHORIZED';
+    this.isPermissionError = status === 403 || this.code === 'PERMISSION_DENIED';
+    this.isConflictError = status === 409 || this.code === 'CONFLICT_STALE_VERSION' || this.code === 'ALREADY_REVERSED';
+    this.isValidationError = status === 400 || status === 422 || this.code === 'VALIDATION_ERROR';
+    this.isNetworkError = status === 0 || status === 408 || this.code === 'NETWORK_ERROR' || this.code === 'TIMEOUT';
+  }
+
+  private static deriveCode(status: number): string {
+    if (status === 401) return 'UNAUTHORIZED';
+    if (status === 403) return 'PERMISSION_DENIED';
+    if (status === 404) return 'NOT_FOUND';
+    if (status === 408) return 'TIMEOUT';
+    if (status === 409) return 'CONFLICT';
+    if (status === 422) return 'VALIDATION_ERROR';
+    if (status === 423) return 'PERIOD_LOCKED';
+    if (status === 0) return 'NETWORK_ERROR';
+    return status >= 500 ? 'SERVER_ERROR' : 'HTTP_ERROR';
   }
 }
 
@@ -152,36 +174,55 @@ export function createBazaarApiClient(config: ApiClientConfig) {
       headers['idempotency-key'] = options.idempotencyKey;
     }
 
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeout = controller
-      ? setTimeout(() => controller.abort(), options?.timeoutMs ?? 20000)
-      : null;
+    const maxAttempts = method === 'GET' || Boolean(options?.idempotencyKey) ? 2 : 1;
+    let lastError: ApiClientError | null = null;
 
-    try {
-      const res = await fetch(`${cleanBase}${endpoint}`, {
-        method,
-        headers,
-        body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
-        ...(controller ? { signal: controller.signal } : {}),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new ApiClientError(
-          json?.error || `Request failed with HTTP ${res.status}`,
-          res.status,
-          json?.code
-        );
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeout = controller
+        ? setTimeout(() => controller.abort(), options?.timeoutMs ?? 20000)
+        : null;
+
+      try {
+        const res = await fetch(`${cleanBase}${endpoint}`, {
+          method,
+          headers,
+          body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const apiErr = new ApiClientError(
+            json?.error || `Request failed with HTTP ${res.status}`,
+            res.status,
+            json?.code
+          );
+          if ((res.status === 502 || res.status === 503) && attempt < maxAttempts) {
+            lastError = apiErr;
+            await new Promise((r) => setTimeout(r, 300 * attempt));
+            continue;
+          }
+          throw apiErr;
+        }
+        return json as T;
+      } catch (err: any) {
+        const mapped =
+          err instanceof ApiClientError
+            ? err
+            : err?.name === 'AbortError'
+              ? new ApiClientError('Request timed out. Check your internet connection.', 408, 'TIMEOUT')
+              : new ApiClientError(err?.message || 'Network connection failed.', 0, 'NETWORK_ERROR');
+        lastError = mapped;
+        if (mapped.isNetworkError && attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 300 * attempt));
+          continue;
+        }
+        throw mapped;
+      } finally {
+        if (timeout) clearTimeout(timeout);
       }
-      return json as T;
-    } catch (err: any) {
-      if (err instanceof ApiClientError) throw err;
-      if (err?.name === 'AbortError') {
-        throw new ApiClientError('Request timed out. Check your internet connection.', 408, 'TIMEOUT');
-      }
-      throw new ApiClientError(err?.message || 'Network connection failed.', 0, 'NETWORK_ERROR');
-    } finally {
-      if (timeout) clearTimeout(timeout);
     }
+    throw lastError || new ApiClientError('Request failed.', 0, 'NETWORK_ERROR');
   }
 
   return {
@@ -367,14 +408,37 @@ export function createBazaarApiClient(config: ApiClientConfig) {
     getAccountingOverview: () =>
       request<any>('GET', '/api/accounting/hierarchy/overview'),
 
-    getPartyHierarchicalLedger: (
+    getPartyHierarchicalLedger: async (
       partyId: string,
-      mode: 'child_only' | 'parent_consolidated' | 'branch_only' = 'child_only'
-    ) =>
-      request<any>(
+      modeOrScope: 'child_only' | 'parent_consolidated' | 'branch_only' | 'entity' | 'branch' = 'entity',
+      branchId?: string
+    ) => {
+      const scope =
+        modeOrScope === 'child_only'
+          ? 'entity'
+          : modeOrScope === 'branch_only'
+            ? 'branch'
+            : modeOrScope;
+      const qs = new URLSearchParams({ scope });
+      if (branchId) qs.set('branchId', branchId);
+      const res = await request<{ ledger: any }>(
         'GET',
-        `/api/accounting/hierarchy/parties/${encodeURIComponent(partyId)}/ledger?mode=${encodeURIComponent(mode)}`
-      ),
+        `/api/accounting/hierarchy/ledger/${encodeURIComponent(partyId)}?${qs.toString()}`
+      );
+      const ledger = res?.ledger || res;
+      return {
+        ledger,
+        entries: ledger?.entries || [],
+        closingBalance: ledger?.closingBalance ?? 0,
+        closingBalanceType: ledger?.closingBalanceType || 'Dr',
+        openingBalance: ledger?.openingBalance ?? 0,
+        openingBalanceType: ledger?.openingBalanceType || 'Dr',
+        totalInvoiced: ledger?.totalInvoiced ?? 0,
+        totalCredited: ledger?.totalCredited ?? 0,
+        totalPaid: ledger?.totalPaid ?? 0,
+        netReceivableSigned: ledger?.netReceivableSigned ?? 0,
+      };
+    },
 
     // Settings
     updateSettings: (profile: Partial<BusinessProfile>, settingsPayload?: Record<string, any> | null) =>
@@ -436,6 +500,13 @@ export function createBazaarApiClient(config: ApiClientConfig) {
       request<{ success: boolean; businessId: string; businessName: string; role: BusinessRole }>(
         'POST',
         `/api/invitations/${encodeURIComponent(rawToken)}/accept`
+      ),
+
+    declineInvitation: (rawToken: string) =>
+      request<{ success: boolean; invitation: any }>(
+        'POST',
+        `/api/invitations/${encodeURIComponent(rawToken)}/decline`,
+        { skipAuth: true }
       ),
 
     // Client Collaboration (Staff & External Portal)
@@ -512,19 +583,40 @@ export function createBazaarApiClient(config: ApiClientConfig) {
 
     // External Client Portal views
     getClientPortalBusinesses: () =>
-      request<{ accesses: ClientBusinessAccess[] }>('GET', '/api/portal/businesses'),
+      request<{ businesses: ClientBusinessAccess[] }>('GET', '/api/portal/businesses'),
 
     getClientPortalWorkspace: (businessId: string) =>
       request<{
         access: ClientBusinessAccess;
+        businessName?: string;
         requests: DocumentRequestRecord[];
         documents: ClientDocumentRecord[];
         tasks: PortalTaskRecord[];
         comments: PortalCommentRecord[];
         notifications: PortalNotificationRecord[];
-      }>('GET', `/api/portal/businesses/${encodeURIComponent(businessId)}/overview`, {
+      }>('GET', `/api/portal/${encodeURIComponent(businessId)}/workspace`, {
         businessIdOverride: businessId,
       }),
+
+    addClientPortalComment: (
+      businessId: string,
+      payload: { entityType: PortalEntityType; entityId: string; body: string }
+    ) =>
+      request<{ comment: PortalCommentRecord }>(
+        'POST',
+        `/api/portal/${encodeURIComponent(businessId)}/comments`,
+        { body: payload, businessIdOverride: businessId }
+      ),
+
+    uploadClientPortalDocument: (
+      businessId: string,
+      payload: { requestId?: string | null; fileName: string; mimeType: string; contentBase64: string }
+    ) =>
+      request<{ document: ClientDocumentRecord }>(
+        'POST',
+        `/api/portal/${encodeURIComponent(businessId)}/documents`,
+        { body: payload, businessIdOverride: businessId }
+      ),
 
     // Mobile Push Tokens & Private Document Signing
     registerPushToken: (payload: {

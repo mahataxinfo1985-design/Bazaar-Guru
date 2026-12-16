@@ -1,14 +1,18 @@
 import crypto from 'crypto';
 import * as XLSX from 'xlsx';
 import { getSupabaseAdmin } from '../lib/supabaseAdmin';
+import { computeIndianFY } from './concurrencyService';
 import { BusinessProfile, Expense, Invoice, Party } from '../../src/types';
 import { round2 } from '../../src/utils/decimal';
 import { GST_STATE_CODES, GST_SUPPLY_CATEGORIES } from '../../src/services/gst/gstConstants';
 import {
   GstRateRecord,
+  GstRateHistoryEntry,
   listEffectiveGstRates,
   SYSTEM_DEFAULT_GST_RATES,
+  validateGstRateCandidate,
 } from '../../src/services/gst/gstRateService';
+import { calculateGstDocument } from '../../src/utils/gstEngine';
 import {
   buildGstr1OfflineJson,
   buildGstr1Report,
@@ -169,8 +173,9 @@ export interface GstDocumentFileRecord {
 }
 
 export interface GstComplianceStore {
-  listRates(businessId: string): Promise<GstRateRecord[]>;
-  upsertRate(businessId: string, rate: Partial<GstRateRecord>): Promise<GstRateRecord>;
+  listRates(businessId: string, opts?: { includeInactive?: boolean; asOfDate?: string; codeType?: 'HSN' | 'SAC' }): Promise<GstRateRecord[]>;
+  upsertRate(businessId: string, rate: Partial<GstRateRecord>, actorId?: string): Promise<GstRateRecord>;
+  listRateHistory?(businessId: string, rateMasterId?: string): Promise<GstRateHistoryEntry[]>;
 
   listLuts(businessId: string): Promise<BusinessLutRecord[]>;
   saveLut(businessId: string, lut: BusinessLutRecord): Promise<BusinessLutRecord>;
@@ -235,8 +240,19 @@ export class InMemoryGstComplianceStore implements GstComplianceStore {
     return this.buckets.get(businessId)!;
   }
 
-  async listRates(businessId: string) {
-    return listEffectiveGstRates({ customRates: this.b(businessId).rates });
+  private rateHistoryMap = new Map<string, GstRateHistoryEntry[]>();
+
+  async listRates(businessId: string, opts?: { includeInactive?: boolean; asOfDate?: string; codeType?: 'HSN' | 'SAC' }) {
+    const custom = this.b(businessId).rates;
+    if (opts?.includeInactive && !opts?.asOfDate) {
+      return [...SYSTEM_DEFAULT_GST_RATES, ...custom];
+    }
+    return listEffectiveGstRates({
+      customRates: custom,
+      includeInactive: opts?.includeInactive,
+      asOfDate: opts?.asOfDate,
+      codeType: opts?.codeType,
+    });
   }
   async upsertRate(businessId: string, input: Partial<GstRateRecord>) {
     const id = input.id || `rate_${crypto.randomUUID().slice(0, 10)}`;
@@ -267,7 +283,26 @@ export class InMemoryGstComplianceStore implements GstComplianceStore {
     const idx = arr.findIndex((r) => r.id === id);
     if (idx >= 0) arr[idx] = rec;
     else arr.push(rec);
+
+    const hist = this.rateHistoryMap.get(businessId) || [];
+    hist.unshift({
+      id: `grh_${crypto.randomUUID().slice(0, 10)}`,
+      rateMasterId: rec.id,
+      gstRate: rec.gstRate,
+      cessRate: rec.cessRate,
+      cessFixedPerUnit: rec.cessFixedPerUnit,
+      supplyCategory: rec.supplyCategory,
+      effectiveFrom: rec.effectiveFrom,
+      effectiveTo: rec.effectiveTo,
+      changeReason: rec.notes || (idx >= 0 ? 'Updated rate' : 'Created rate'),
+      recordedAt: new Date().toISOString(),
+    });
+    this.rateHistoryMap.set(businessId, hist);
     return rec;
+  }
+  async listRateHistory(businessId: string, rateMasterId?: string) {
+    const list = this.rateHistoryMap.get(businessId) || [];
+    return rateMasterId ? list.filter((h) => h.rateMasterId === rateMasterId) : list;
   }
 
   async listLuts(businessId: string) {
@@ -390,7 +425,10 @@ export class SupabaseGstComplianceStore implements GstComplianceStore {
       .eq('id', businessId);
   }
 
-  async listRates(businessId: string): Promise<GstRateRecord[]> {
+  async listRates(
+    businessId: string,
+    opts?: { includeInactive?: boolean; asOfDate?: string; codeType?: 'HSN' | 'SAC' }
+  ): Promise<GstRateRecord[]> {
     const admin = getSupabaseAdmin();
     const { data, error } = await admin
       .from('gst_rate_master')
@@ -398,7 +436,15 @@ export class SupabaseGstComplianceStore implements GstComplianceStore {
       .or(`business_id.is.null,business_id.eq.${businessId}`);
     if (error && isSchemaMissing(error)) {
       const { bucket } = await this.readEmbeddedBucket(businessId);
-      return listEffectiveGstRates({ customRates: bucket.rates });
+      if (opts?.includeInactive && !opts?.asOfDate) {
+        return [...SYSTEM_DEFAULT_GST_RATES, ...bucket.rates];
+      }
+      return listEffectiveGstRates({
+        customRates: bucket.rates,
+        includeInactive: opts?.includeInactive,
+        asOfDate: opts?.asOfDate,
+        codeType: opts?.codeType,
+      });
     }
     if (error) throw new GstComplianceError(error.message, 'DB_ERROR', 500);
     const custom: GstRateRecord[] = (data || [])
@@ -428,10 +474,18 @@ export class SupabaseGstComplianceStore implements GstComplianceStore {
           notes: r.notes || r.description || null,
         };
       });
-    return custom.length > 0 ? listEffectiveGstRates({ customRates: custom }) : [...SYSTEM_DEFAULT_GST_RATES];
+    if (opts?.includeInactive && !opts?.asOfDate) {
+      return [...SYSTEM_DEFAULT_GST_RATES, ...custom];
+    }
+    return listEffectiveGstRates({
+      customRates: custom,
+      includeInactive: opts?.includeInactive,
+      asOfDate: opts?.asOfDate,
+      codeType: opts?.codeType,
+    });
   }
 
-  async upsertRate(businessId: string, input: Partial<GstRateRecord>): Promise<GstRateRecord> {
+  async upsertRate(businessId: string, input: Partial<GstRateRecord>, actorId?: string): Promise<GstRateRecord> {
     const pct = Number(input.gstRate ?? 18);
     const half = round2(pct / 2);
     const rec: GstRateRecord = {
@@ -486,7 +540,50 @@ export class SupabaseGstComplianceStore implements GstComplianceStore {
       return rec;
     }
     if (error) throw new GstComplianceError(error.message, 'DB_ERROR', 500);
+
+    try {
+      await admin.from('gst_rate_history').insert({
+        id: `grh_${crypto.randomUUID().slice(0, 12)}`,
+        business_id: businessId,
+        rate_master_id: rec.id,
+        gst_rate: rec.gstRate,
+        cess_rate: rec.cessRate || 0,
+        cess_fixed_per_unit: rec.cessFixedPerUnit || 0,
+        supply_category: rec.supplyCategory,
+        effective_from: rec.effectiveFrom,
+        effective_to: rec.effectiveTo || null,
+        changed_by: actorId || null,
+        change_reason: input.notes || (input.id ? 'Updated custom GST rate' : 'Created custom GST rate'),
+      });
+    } catch {
+      // Optional audit table fallback when older schema lacks gst_rate_history
+    }
+
     return rec;
+  }
+
+  async listRateHistory(businessId: string, rateMasterId?: string): Promise<GstRateHistoryEntry[]> {
+    const admin = getSupabaseAdmin();
+    let q = admin
+      .from('gst_rate_history')
+      .select('*')
+      .eq('business_id', businessId)
+      .order('recorded_at', { ascending: false });
+    if (rateMasterId) q = q.eq('rate_master_id', rateMasterId);
+    const { data, error } = await q;
+    if (error) return [];
+    return (data || []).map((h: any) => ({
+      id: String(h.id),
+      rateMasterId: String(h.rate_master_id),
+      gstRate: Number(h.gst_rate || 0),
+      cessRate: Number(h.cess_rate || 0),
+      cessFixedPerUnit: Number(h.cess_fixed_per_unit || 0),
+      supplyCategory: h.supply_category || 'taxable',
+      effectiveFrom: String(h.effective_from),
+      effectiveTo: h.effective_to ? String(h.effective_to) : null,
+      changeReason: h.change_reason || null,
+      recordedAt: String(h.recorded_at),
+    }));
   }
 
   async listLuts(businessId: string): Promise<BusinessLutRecord[]> {
@@ -969,16 +1066,45 @@ export class GstComplianceService {
     return validateGstinDetails(gstin, { required: true, strictChecksum });
   }
 
-  public async listRates(businessId: string) {
-    return this.store.listRates(businessId);
+  public async listRates(
+    businessId: string,
+    opts?: { includeInactive?: boolean; asOfDate?: string; codeType?: 'HSN' | 'SAC' }
+  ) {
+    return this.store.listRates(businessId, opts);
   }
 
-  public async saveRate(businessId: string, payload: Partial<GstRateRecord>) {
-    const pct = Number(payload.gstRate);
-    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
-      throw new GstComplianceError('GST rate must be between 0% and 100%.', 'INVALID_GST_RATE', 400);
+  public async saveRate(businessId: string, payload: Partial<GstRateRecord>, actorId?: string) {
+    const existing = await this.store.listRates(businessId, { includeInactive: true });
+    const businessOnly = existing.filter((r) => Boolean(r.businessId));
+    const check = validateGstRateCandidate(payload, businessOnly);
+    if (!check.valid) {
+      throw new GstComplianceError(check.error || 'Invalid GST rate configuration.', 'INVALID_GST_RATE', 400);
     }
-    return this.store.upsertRate(businessId, payload);
+    return this.store.upsertRate(businessId, payload, actorId);
+  }
+
+  public async deactivateRate(businessId: string, rateId: string, actorId?: string) {
+    const existing = await this.store.listRates(businessId, { includeInactive: true });
+    const target = existing.find((r) => r.id === rateId && r.businessId === businessId);
+    if (!target) {
+      throw new GstComplianceError('Custom GST rate not found in this business.', 'NOT_FOUND', 404);
+    }
+    return this.store.upsertRate(businessId, { ...target, isActive: false }, actorId);
+  }
+
+  public async listRateHistory(businessId: string, rateMasterId?: string) {
+    if (!this.store.listRateHistory) return [];
+    return this.store.listRateHistory(businessId, rateMasterId);
+  }
+
+  public calculateAuthoritativePreview(body: {
+    items: any[];
+    options: Parameters<typeof calculateGstDocument>[1];
+  }) {
+    if (!Array.isArray(body?.items) || body.items.length === 0) {
+      throw new GstComplianceError('At least one line item is required for GST calculation.', 'VALIDATION_ERROR', 400);
+    }
+    return calculateGstDocument(body.items, body.options);
   }
 
   public async getHsnSacStats() {
@@ -1007,7 +1133,7 @@ export class GstComplianceService {
     const lut: BusinessLutRecord = {
       id: payload.id || `lut_${crypto.randomUUID().slice(0, 10)}`,
       businessId,
-      financialYear: String(payload.financialYear || '2026-27'),
+      financialYear: String(payload.financialYear || computeIndianFY(payload.validFrom)),
       lutNumber: String(payload.lutNumber).trim().toUpperCase(),
       filingDate: payload.filingDate,
       validFrom: String(payload.validFrom),
@@ -1025,19 +1151,49 @@ export class GstComplianceService {
   }
 
   public async saveChallan(businessId: string, payload: Partial<GstChallanRecord>) {
-    const igstAmount = round2(Number(payload.igstAmount || 0));
-    const cgstAmount = round2(Number(payload.cgstAmount || 0));
-    const sgstAmount = round2(Number(payload.sgstAmount || 0));
-    const utgstAmount = round2(Number(payload.utgstAmount || 0));
-    const cessAmount = round2(Number(payload.cessAmount || 0));
-    const interestAmount = round2(Number(payload.interestAmount || 0));
-    const lateFeeAmount = round2(Number(payload.lateFeeAmount || 0));
-    const penaltyAmount = round2(Number(payload.penaltyAmount || 0));
+    const rawComponents = {
+      IGST: Number(payload.igstAmount || 0),
+      CGST: Number(payload.cgstAmount || 0),
+      SGST: Number(payload.sgstAmount || 0),
+      UTGST: Number(payload.utgstAmount || 0),
+      Cess: Number(payload.cessAmount || 0),
+      Interest: Number(payload.interestAmount || 0),
+      'Late Fee': Number(payload.lateFeeAmount || 0),
+      Penalty: Number(payload.penaltyAmount || 0),
+    };
+    for (const [label, val] of Object.entries(rawComponents)) {
+      if (!Number.isFinite(val) || val < 0) {
+        throw new GstComplianceError(
+          `Challan ${label} amount must be a valid non-negative number.`,
+          'VALIDATION_ERROR',
+          400
+        );
+      }
+    }
+
+    const igstAmount = round2(rawComponents.IGST);
+    const cgstAmount = round2(rawComponents.CGST);
+    const sgstAmount = round2(rawComponents.SGST);
+    const utgstAmount = round2(rawComponents.UTGST);
+    const cessAmount = round2(rawComponents.Cess);
+    const interestAmount = round2(rawComponents.Interest);
+    const lateFeeAmount = round2(rawComponents['Late Fee']);
+    const penaltyAmount = round2(rawComponents.Penalty);
     const totalAmount = round2(
       igstAmount + cgstAmount + sgstAmount + utgstAmount + cessAmount + interestAmount + lateFeeAmount + penaltyAmount
     );
     if (totalAmount <= 0) {
       throw new GstComplianceError('Total challan payment amount must be greater than zero.', 'VALIDATION_ERROR', 400);
+    }
+    if (payload.totalAmount !== undefined) {
+      const submittedTotal = round2(Number(payload.totalAmount));
+      if (!Number.isFinite(submittedTotal) || Math.abs(submittedTotal - totalAmount) > 0.01) {
+        throw new GstComplianceError(
+          `Challan total (${submittedTotal}) does not match sum of tax components (${totalAmount}).`,
+          'CHALLAN_TOTAL_MISMATCH',
+          400
+        );
+      }
     }
     const rec: GstChallanRecord = {
       id: payload.id || `chl_${crypto.randomUUID().slice(0, 10)}`,
@@ -1176,7 +1332,12 @@ export class GstComplianceService {
       businessId,
       returnType: payload.returnType,
       periodKey: payload.periodKey,
-      financialYear: payload.financialYear || '2026-27',
+      financialYear:
+        payload.financialYear ||
+        computeIndianFY(
+          payload.dateFrom ||
+            (/^\d{4}-\d{2}$/.test(payload.periodKey) ? `${payload.periodKey}-01` : undefined)
+        ),
       dateFrom: (preview as any).dateFrom || payload.dateFrom || now.slice(0, 10),
       dateTo: (preview as any).dateTo || payload.dateTo || now.slice(0, 10),
       status: payload.status || 'draft',

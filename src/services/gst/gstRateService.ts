@@ -262,6 +262,91 @@ export function isValidGstSlabRate(rate: number): boolean {
   return ALLOWED_GST_RATES.includes(Number(rate));
 }
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Checks whether two [from, to] inclusive effective date intervals overlap.
+ */
+export function dateRangesOverlap(
+  fromA: string,
+  toA?: string | null,
+  fromB?: string,
+  toB?: string | null
+): boolean {
+  const endA = toA || '9999-12-31';
+  const startB = fromB || '1900-01-01';
+  const endB = toB || '9999-12-31';
+  return fromA <= endB && startB <= endA;
+}
+
+/**
+ * Validates a custom GST rate rule:
+ *  - Percentage bounds [0..100] and non-negative cess values
+ *  - Valid effectiveFrom / effectiveTo date order
+ *  - Prevents ambiguous overlapping active windows for the same rateCode or HSN/SAC target
+ */
+export function validateGstRateCandidate(
+  candidate: Partial<GstRateRecord>,
+  existingBusinessRates: GstRateRecord[]
+): { valid: boolean; error?: string } {
+  const pct = Number(candidate.gstRate);
+  if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+    return { valid: false, error: 'GST rate must be between 0% and 100%.' };
+  }
+  const cessRate = Number(candidate.cessRate ?? 0);
+  const cessFixed = Number(candidate.cessFixedPerUnit ?? 0);
+  if (!Number.isFinite(cessRate) || cessRate < 0 || !Number.isFinite(cessFixed) || cessFixed < 0) {
+    return { valid: false, error: 'Cess rate and fixed cess per unit must be non-negative.' };
+  }
+
+  const effFrom = String(candidate.effectiveFrom || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const effTo = candidate.effectiveTo ? String(candidate.effectiveTo).slice(0, 10) : null;
+  if (!ISO_DATE_RE.test(effFrom)) {
+    return { valid: false, error: 'Effective From must be a valid YYYY-MM-DD date.' };
+  }
+  if (effTo !== null) {
+    if (!ISO_DATE_RE.test(effTo)) {
+      return { valid: false, error: 'Effective To must be a valid YYYY-MM-DD date.' };
+    }
+    if (effTo < effFrom) {
+      return { valid: false, error: 'Effective To date cannot be earlier than Effective From date.' };
+    }
+  }
+
+  if (candidate.isActive === false) {
+    return { valid: true };
+  }
+
+  const targetHsnSac = candidate.applicableHsnSac ? String(candidate.applicableHsnSac).trim() : null;
+  const targetCodeType = candidate.applicableCodeType || 'BOTH';
+  const targetRateCode = candidate.rateCode ? String(candidate.rateCode).trim().toUpperCase() : null;
+
+  for (const other of existingBusinessRates) {
+    if (!other.isActive || !other.businessId) continue;
+    if (candidate.id && other.id === candidate.id) continue;
+
+    const otherHsnSac = other.applicableHsnSac ? String(other.applicableHsnSac).trim() : null;
+    const otherCodeType = other.applicableCodeType || 'BOTH';
+    const otherRateCode = String(other.rateCode || '').trim().toUpperCase();
+
+    const sameHsnScope =
+      targetHsnSac &&
+      otherHsnSac &&
+      targetHsnSac === otherHsnSac &&
+      (targetCodeType === otherCodeType || targetCodeType === 'BOTH' || otherCodeType === 'BOTH');
+    const sameRateCodeScope = !targetHsnSac && !otherHsnSac && targetRateCode && targetRateCode === otherRateCode;
+
+    if ((sameHsnScope || sameRateCodeScope) && dateRangesOverlap(effFrom, effTo, other.effectiveFrom, other.effectiveTo)) {
+      return {
+        valid: false,
+        error: `Ambiguous overlapping effective-date window with active rule '${other.rateName}' (${other.effectiveFrom} to ${other.effectiveTo || 'open'}).`,
+      };
+    }
+  }
+
+  return { valid: true };
+}
+
 export function listEffectiveGstRates(params?: {
   customRates?: GstRateRecord[];
   asOfDate?: string;

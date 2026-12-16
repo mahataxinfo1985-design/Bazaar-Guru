@@ -17,6 +17,7 @@ import {
 import { validateGstinDetails } from '@validation';
 import { mobileApi } from '../../lib/api';
 import { shareSavedFile, writeExportFile } from '../../lib/fileShare';
+import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { BG_COLORS } from '../../theme/tokens';
 import {
@@ -39,12 +40,28 @@ const TABS: Array<{ id: GstMobileTab; label: string }> = [
   { id: 'validator', label: 'GSTIN & Rates' },
 ];
 
+function getIndianFinancialYearBounds(dateStr?: string) {
+  const d = dateStr ? new Date(dateStr) : new Date();
+  const yr = d.getFullYear();
+  const mo = d.getMonth() + 1;
+  const startYr = mo >= 4 ? yr : yr - 1;
+  const endYr = startYr + 1;
+  return {
+    financialYear: `${startYr}-${String(endYr).slice(-2)}`,
+    validFrom: `${startYr}-04-01`,
+    validTo: `${endYr}-03-31`,
+  };
+}
+
 export default function GstWorkbenchScreen() {
   const { data: ws } = useWorkspaceData();
+  const { isOnline, can } = useAuthBusiness();
   const [tab, setTab] = useState<GstMobileTab>('dashboard');
   const [period, setPeriod] = useState(() => new Date().toISOString().slice(0, 7));
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [dashboard, setDashboard] = useState<any>(null);
   const [gstr1, setGstr1] = useState<any>(null);
@@ -54,10 +71,17 @@ export default function GstWorkbenchScreen() {
   const [ewayBills, setEwayBills] = useState<any[]>([]);
   const [rates, setRates] = useState<any[]>([]);
 
-  // LUT & Challan quick entry
+  // LUT & Challan component entry
   const [lutNo, setLutNo] = useState('');
   const [cpin, setCpin] = useState('');
-  const [challanTaxAmt, setChallanTaxAmt] = useState('');
+  const [challanIgst, setChallanIgst] = useState('');
+  const [challanCgst, setChallanCgst] = useState('');
+  const [challanSgst, setChallanSgst] = useState('');
+  const [challanUtgst, setChallanUtgst] = useState('');
+  const [challanCess, setChallanCess] = useState('');
+  const [challanInterest, setChallanInterest] = useState('');
+  const [challanLateFee, setChallanLateFee] = useState('');
+  const [challanPenalty, setChallanPenalty] = useState('');
 
   // Offline EWB form
   const [ewbInvoiceId, setEwbInvoiceId] = useState('');
@@ -70,7 +94,11 @@ export default function GstWorkbenchScreen() {
   const [gstinInput, setGstinInput] = useState('');
   const [gstinCheck, setGstinCheck] = useState<any>(null);
 
+  const canEditAccounting = can('edit', 'accounting');
+  const canExportReports = can('export', 'reports');
+
   const loadAll = useCallback(async () => {
+    setLoadError(null);
     try {
       const [dRes, g1Res, g3Res, lRes, cRes, eRes, rRes] = await Promise.allSettled([
         mobileApi.getGstDashboard({ period }),
@@ -81,13 +109,20 @@ export default function GstWorkbenchScreen() {
         mobileApi.listEwayBills(),
         mobileApi.listGstMasterRates(),
       ]);
+      const errors: string[] = [];
       if (dRes.status === 'fulfilled') setDashboard(dRes.value);
+      else errors.push(dRes.reason?.message || 'GST dashboard failed');
       if (g1Res.status === 'fulfilled') setGstr1(g1Res.value.data);
+      else errors.push(g1Res.reason?.message || 'GSTR-1 preview failed');
       if (g3Res.status === 'fulfilled') setGstr3b(g3Res.value.data);
+      else errors.push(g3Res.reason?.message || 'GSTR-3B preview failed');
       if (lRes.status === 'fulfilled') setLuts(lRes.value.luts || []);
       if (cRes.status === 'fulfilled') setChallans(cRes.value.challans || []);
       if (eRes.status === 'fulfilled') setEwayBills(eRes.value.ewayBills || []);
       if (rRes.status === 'fulfilled') setRates(rRes.value.rates || []);
+      if (errors.length > 0) setLoadError(errors[0]);
+    } catch (err: any) {
+      setLoadError(err?.message || 'Unable to load GST compliance data.');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -100,6 +135,10 @@ export default function GstWorkbenchScreen() {
   }, [loadAll]);
 
   const exportOfflineJsonFile = async (filename: string, obj: any) => {
+    if (!canExportReports) {
+      Alert.alert('Permission Denied', 'Your role does not allow exporting GST return files.');
+      return;
+    }
     try {
       const jsonText = JSON.stringify(obj, null, 2);
       const uri = await writeExportFile({ filename, text: jsonText });
@@ -113,12 +152,17 @@ export default function GstWorkbenchScreen() {
   };
 
   return (
-    <ScreenShell scroll={false}>
+    <ScreenShell scroll={false} isOnline={isOnline}>
       <View style={{ paddingHorizontal: 14, paddingTop: 8, gap: 10, flex: 1 }}>
         <SectionHeader
           title="GST Compliance Center"
           subtitle="Offline preparation & return exports (Zero Portal APIs)"
         />
+        {loadError ? (
+          <BgCard style={{ paddingVertical: 8, paddingHorizontal: 10, backgroundColor: '#FEF2F2', borderColor: '#FCA5A5' }}>
+            <Text style={{ fontSize: 11.5, fontWeight: '700', color: BG_COLORS.red }}>{loadError}</Text>
+          </BgCard>
+        ) : null}
         <BgCard style={{ paddingVertical: 8, paddingHorizontal: 10, backgroundColor: '#EAF5FD' }}>
           <Text style={{ fontSize: 11, color: BG_COLORS.navy, lineHeight: 15 }}>
             Offline Preparation Mode: Download GSTR-1 / GSTR-3B / NIC E-Way JSON packages from this device and upload manually to your tax portal.
@@ -225,21 +269,32 @@ export default function GstWorkbenchScreen() {
               <BgCard style={{ gap: 8 }}>
                 <Text style={{ fontSize: 13.5, fontWeight: '800', color: BG_COLORS.navy }}>Export LUT Register</Text>
                 <BgInput label="LUT Number" value={lutNo} onChangeText={setLutNo} placeholder="AD270426000123A" />
-                <PrimaryButton
-                  title="Save Active LUT"
-                  onPress={async () => {
-                    if (!lutNo.trim()) return Alert.alert('Required', 'Enter LUT number.');
-                    await mobileApi.saveGstLut({
-                      lutNumber: lutNo.trim().toUpperCase(),
-                      financialYear: '2026-27',
-                      validFrom: '2026-04-01',
-                      validTo: '2027-03-31',
-                      status: 'active',
-                    });
-                    setLutNo('');
-                    await loadAll();
-                  }}
-                />
+                {canEditAccounting ? (
+                  <PrimaryButton
+                    title="Save Active LUT"
+                    loading={busy}
+                    onPress={async () => {
+                      if (!lutNo.trim()) return Alert.alert('Required', 'Enter LUT number.');
+                      setBusy(true);
+                      try {
+                        const fy = getIndianFinancialYearBounds(`${period}-01`);
+                        await mobileApi.saveGstLut({
+                          lutNumber: lutNo.trim().toUpperCase(),
+                          financialYear: fy.financialYear,
+                          validFrom: fy.validFrom,
+                          validTo: fy.validTo,
+                          status: 'active',
+                        });
+                        setLutNo('');
+                        await loadAll();
+                      } catch (err: any) {
+                        Alert.alert('Save LUT Failed', err?.message || 'Unable to save LUT record.');
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  />
+                ) : null}
                 {luts.map((l) => (
                   <Text key={l.id} style={{ fontSize: 11.5, color: BG_COLORS.navy }}>
                     • {l.lutNumber} ({l.validFrom} to {l.validTo}) — {String(l.status).toUpperCase()}
@@ -250,31 +305,93 @@ export default function GstWorkbenchScreen() {
               <BgCard style={{ gap: 8 }}>
                 <Text style={{ fontSize: 13.5, fontWeight: '800', color: BG_COLORS.navy }}>GST Challan Payments</Text>
                 <BgInput label="CPIN / Reference" value={cpin} onChangeText={setCpin} placeholder="Optional 14-digit CPIN" />
-                <BgInput label="Total IGST/CGST Paid (₹)" value={challanTaxAmt} onChangeText={setChallanTaxAmt} keyboardType="numeric" placeholder="0.00" />
-                <OutlineButton
-                  title="Record Challan Payment"
-                  onPress={async () => {
-                    const amt = Number(challanTaxAmt || 0);
-                    if (amt <= 0) return Alert.alert('Invalid Amount', 'Enter challan amount > 0.');
-                    await mobileApi.saveGstChallan({
-                      period,
-                      challanDate: new Date().toISOString().slice(0, 10),
-                      cpin: cpin.trim() || undefined,
-                      igstAmount: amt,
-                    });
-                    setCpin('');
-                    setChallanTaxAmt('');
-                    await loadAll();
-                  }}
-                />
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <View style={{ flex: 1 }}><BgInput label="IGST (₹)" value={challanIgst} onChangeText={setChallanIgst} keyboardType="numeric" placeholder="0" /></View>
+                  <View style={{ flex: 1 }}><BgInput label="CGST (₹)" value={challanCgst} onChangeText={setChallanCgst} keyboardType="numeric" placeholder="0" /></View>
+                </View>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <View style={{ flex: 1 }}><BgInput label="SGST (₹)" value={challanSgst} onChangeText={setChallanSgst} keyboardType="numeric" placeholder="0" /></View>
+                  <View style={{ flex: 1 }}><BgInput label="UTGST (₹)" value={challanUtgst} onChangeText={setChallanUtgst} keyboardType="numeric" placeholder="0" /></View>
+                </View>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <View style={{ flex: 1 }}><BgInput label="Cess (₹)" value={challanCess} onChangeText={setChallanCess} keyboardType="numeric" placeholder="0" /></View>
+                  <View style={{ flex: 1 }}><BgInput label="Interest (₹)" value={challanInterest} onChangeText={setChallanInterest} keyboardType="numeric" placeholder="0" /></View>
+                </View>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <View style={{ flex: 1 }}><BgInput label="Late Fee (₹)" value={challanLateFee} onChangeText={setChallanLateFee} keyboardType="numeric" placeholder="0" /></View>
+                  <View style={{ flex: 1 }}><BgInput label="Penalty (₹)" value={challanPenalty} onChangeText={setChallanPenalty} keyboardType="numeric" placeholder="0" /></View>
+                </View>
+                {canEditAccounting ? (
+                  <OutlineButton
+                    title={busy ? 'Saving...' : 'Record Challan Payment'}
+                    onPress={async () => {
+                      const vals = [challanIgst, challanCgst, challanSgst, challanUtgst, challanCess, challanInterest, challanLateFee, challanPenalty].map((s) => Number(s || 0));
+                      if (vals.some((n) => !Number.isFinite(n) || n < 0)) {
+                        return Alert.alert('Invalid Amount', 'Challan tax and fee amounts cannot be negative.');
+                      }
+                      const total = vals.reduce((sum, n) => sum + n, 0);
+                      if (total <= 0) return Alert.alert('Invalid Amount', 'Enter at least one challan component > 0.');
+                      setBusy(true);
+                      try {
+                        await mobileApi.saveGstChallan({
+                          period,
+                          challanDate: new Date().toISOString().slice(0, 10),
+                          cpin: cpin.trim() || undefined,
+                          igstAmount: vals[0],
+                          cgstAmount: vals[1],
+                          sgstAmount: vals[2],
+                          utgstAmount: vals[3],
+                          cessAmount: vals[4],
+                          interestAmount: vals[5],
+                          lateFeeAmount: vals[6],
+                          penaltyAmount: vals[7],
+                        });
+                        setCpin('');
+                        setChallanIgst('');
+                        setChallanCgst('');
+                        setChallanSgst('');
+                        setChallanUtgst('');
+                        setChallanCess('');
+                        setChallanInterest('');
+                        setChallanLateFee('');
+                        setChallanPenalty('');
+                        await loadAll();
+                      } catch (err: any) {
+                        Alert.alert('Save Challan Failed', err?.message || 'Unable to record challan payment.');
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  />
+                ) : null}
                 {challans.map((c) => (
                   <View key={c.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 6 }}>
-                    <Text style={{ fontSize: 11.5, color: BG_COLORS.navy }}>
+                    <Text style={{ fontSize: 11.5, color: BG_COLORS.navy, flex: 1 }}>
                       {c.challanDate} • {c.cpin || 'No CPIN'} • {formatINRCurrency(c.totalAmount)}
                     </Text>
-                    <TouchableOpacity onPress={() => mobileApi.deleteGstChallan(c.id).then(loadAll)}>
-                      <Trash2 size={14} color="#C23B3B" />
-                    </TouchableOpacity>
+                    {canEditAccounting ? (
+                      <TouchableOpacity
+                        onPress={() => {
+                          Alert.alert('Delete Challan?', `Remove GST challan (${formatINRCurrency(c.totalAmount)})?`, [
+                            { text: 'Keep', style: 'cancel' },
+                            {
+                              text: 'Delete',
+                              style: 'destructive',
+                              onPress: async () => {
+                                try {
+                                  await mobileApi.deleteGstChallan(c.id);
+                                  await loadAll();
+                                } catch (err: any) {
+                                  Alert.alert('Delete Failed', err?.message || 'Unable to delete challan.');
+                                }
+                              },
+                            },
+                          ]);
+                        }}
+                      >
+                        <Trash2 size={14} color="#C23B3B" />
+                      </TouchableOpacity>
+                    ) : null}
                   </View>
                 ))}
               </BgCard>
@@ -315,17 +432,29 @@ export default function GstWorkbenchScreen() {
               </View>
               <PrimaryButton
                 title="Prepare & Validate E-Way JSON"
+                loading={busy}
                 onPress={async () => {
+                  if (!canEditAccounting) {
+                    Alert.alert('Permission Denied', 'Your role does not permit preparing E-Way bills.');
+                    return;
+                  }
                   if (!ewbInvoiceId) return Alert.alert('Required', 'Select an invoice first.');
-                  await mobileApi.saveEwayBillPrep({
-                    invoiceId: ewbInvoiceId,
-                    transMode: 'Road',
-                    vehicleNo: vehicleNo.trim().toUpperCase(),
-                    approxDistanceKm: Number(distanceKm || 50),
-                    fromPinCode: fromPin.trim(),
-                    toPinCode: toPin.trim(),
-                  });
-                  await loadAll();
+                  setBusy(true);
+                  try {
+                    await mobileApi.saveEwayBillPrep({
+                      invoiceId: ewbInvoiceId,
+                      transMode: 'Road',
+                      vehicleNo: vehicleNo.trim().toUpperCase(),
+                      approxDistanceKm: Number(distanceKm || 50),
+                      fromPinCode: fromPin.trim(),
+                      toPinCode: toPin.trim(),
+                    });
+                    await loadAll();
+                  } catch (err: any) {
+                    Alert.alert('E-Way Prep Failed', err?.message || 'Unable to prepare E-Way bill JSON.');
+                  } finally {
+                    setBusy(false);
+                  }
                 }}
               />
               {ewayBills.map((e) => (

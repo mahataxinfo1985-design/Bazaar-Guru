@@ -880,10 +880,15 @@ function generateThermalPDF(
   if (invoice.discount > 0) drawThermalRow('Discount:', `-₹${invoice.discount.toFixed(2)}`);
   if (invoice.cgst > 0) {
     drawThermalRow('CGST:', `₹${invoice.cgst.toFixed(2)}`);
-    drawThermalRow('SGST:', `₹${invoice.sgst.toFixed(2)}`);
+    if ((invoice.utgst || 0) > 0) {
+      drawThermalRow('UTGST:', `₹${Number(invoice.utgst || 0).toFixed(2)}`);
+    } else {
+      drawThermalRow('SGST:', `₹${invoice.sgst.toFixed(2)}`);
+    }
   } else if (invoice.igst > 0) {
     drawThermalRow('IGST:', `₹${invoice.igst.toFixed(2)}`);
   }
+  if (invoice.cess > 0) drawThermalRow('Cess:', `₹${invoice.cess.toFixed(2)}`);
   if (Math.abs(invoice.roundOff) > 0.01) drawThermalRow('Round-off:', `₹${invoice.roundOff.toFixed(2)}`);
 
   y += 1.5;
