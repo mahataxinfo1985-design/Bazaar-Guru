@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Plus, Search, Eye, Edit3, Copy, X, Trash2, IndianRupee, MoreHorizontal } from 'lucide-react';
 import { Invoice, Party, BusinessProfile } from '../../types';
 import ExportDropdown from '../../components/shared/ExportDropdown';
+import { isPurchaseScopeDocumentType } from '../../services/auth/rbacService';
 
 interface SalesRegisterViewProps {
   invoices: Invoice[];
@@ -41,8 +42,7 @@ export default function SalesRegisterView({
 
   const filteredInvoices = invoices.filter((inv) => {
     if (inv.deleted) return false;
-    const isPurchase = inv.type.includes('Purchase') || inv.type === 'Purchase Return';
-    if (isPurchase) return false;
+    if (isPurchaseScopeDocumentType(inv.type)) return false;
 
     const party = parties.find((p) => p.id === inv.partyId);
     const matchesSearch =

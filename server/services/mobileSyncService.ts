@@ -235,9 +235,21 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
       profile: {
         id: String(data.id),
         name: String(data.trade_name || data.name || 'My Business'),
+        legalName: data.legal_name || data.name || undefined,
         gstin: String(data.gstin || ''),
+        gstRegime: (data.gst_regime || 'regular') as any,
+        registrationType: data.gst_registration_type || data.gst_regime || 'regular',
+        isComposition: Boolean(data.is_composition || data.gst_regime === 'composition'),
+        compositionCategory: data.composition_category || undefined,
+        compositionRate: data.composition_rate !== undefined && data.composition_rate !== null ? Number(data.composition_rate) : undefined,
+        defaultGstRate: data.default_gst_rate !== undefined && data.default_gst_rate !== null ? Number(data.default_gst_rate) : undefined,
+        taxInclusiveDefault: data.tax_inclusive_default !== undefined ? Boolean(data.tax_inclusive_default) : settingsPayload?.taxGst?.taxInclusiveDefault,
+        roundOffTaxMode: data.gst_round_off_mode || settingsPayload?.taxGst?.roundOffTaxMode || 'total',
+        ewayBillThreshold: data.eway_bill_threshold !== undefined && data.eway_bill_threshold !== null ? Number(data.eway_bill_threshold) : settingsPayload?.taxGst?.ewayBillThreshold ?? 50000,
+        qrmpOpted: Boolean(data.qrmp_opted),
         address: String(data.address || ''),
         state: String(data.state || 'Maharashtra'),
+        stateCode: data.state_code || undefined,
         phone: String(data.phone || ''),
         email: String(data.email || ''),
         logoUrl: data.logo_url || undefined,
@@ -246,7 +258,7 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
         bankAccount: String(data.bank_account || ''),
         bankIFSC: String(data.bank_ifsc || ''),
         bankBranch: String(data.bank_branch || ''),
-        termsTemplate: data.terms_template || undefined,
+        termsTemplate: data.terms_template || settingsPayload?.invoice?.defaultTerms || undefined,
         upiId: data.upi_id || settingsPayload?.primaryBank?.upiId || undefined,
         inventoryConfig: settingsPayload?.inventoryConfig || undefined,
       },
@@ -268,11 +280,28 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
       dbPatch.name = patch.name.trim();
       dbPatch.trade_name = patch.name.trim();
     }
+    if (patch.legalName !== undefined) dbPatch.legal_name = patch.legalName || null;
     if (patch.gstin !== undefined) dbPatch.gstin = patch.gstin;
+    if (patch.gstRegime !== undefined) {
+      dbPatch.gst_regime = ['regular', 'composition', 'sez_unit', 'sez_developer', 'unregistered'].includes(patch.gstRegime)
+        ? patch.gstRegime
+        : 'regular';
+    }
+    if (patch.registrationType !== undefined) dbPatch.gst_registration_type = patch.registrationType;
+    if (patch.isComposition !== undefined) dbPatch.is_composition = Boolean(patch.isComposition);
+    if (patch.compositionCategory !== undefined) dbPatch.composition_category = patch.compositionCategory || null;
+    if (patch.compositionRate !== undefined) dbPatch.composition_rate = Number(patch.compositionRate || 1);
+    if (patch.defaultGstRate !== undefined) dbPatch.default_gst_rate = Number(patch.defaultGstRate || 18);
+    if (patch.taxInclusiveDefault !== undefined) dbPatch.tax_inclusive_default = Boolean(patch.taxInclusiveDefault);
+    if (patch.roundOffTaxMode !== undefined) dbPatch.gst_round_off_mode = patch.roundOffTaxMode;
+    if (patch.ewayBillThreshold !== undefined) dbPatch.eway_bill_threshold = Number(patch.ewayBillThreshold || 50000);
+    if (patch.qrmpOpted !== undefined) dbPatch.qrmp_opted = Boolean(patch.qrmpOpted);
     if (patch.address !== undefined) dbPatch.address = patch.address;
     if (patch.state !== undefined) dbPatch.state = patch.state;
     if (patch.phone !== undefined) dbPatch.phone = patch.phone;
     if (patch.email !== undefined) dbPatch.email = patch.email;
+    if (patch.logoUrl !== undefined) dbPatch.logo_url = patch.logoUrl || null;
+    if (patch.signatureUrl !== undefined) dbPatch.signature_url = patch.signatureUrl || null;
     if (patch.bankName !== undefined) dbPatch.bank_name = patch.bankName;
     if (patch.bankAccount !== undefined) dbPatch.bank_account = patch.bankAccount;
     if (patch.bankIFSC !== undefined) dbPatch.bank_ifsc = patch.bankIFSC;
@@ -334,6 +363,11 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
       parentPartyId: p.parent_party_id || null,
       legalName: p.legal_name || undefined,
       displayName: p.display_name || undefined,
+      pan: p.pan || undefined,
+      dualRole: Boolean(p.dual_role),
+      partyKind: p.party_kind || undefined,
+      registrationType: p.registration_type || undefined,
+      status: p.status || undefined,
       version: Number(p.version || 1),
     }));
   }
@@ -345,7 +379,8 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
 
   public async upsertParty(businessId: string, party: Party): Promise<Party> {
     const admin = getSupabaseAdmin();
-    const row = {
+    const ext = party as any;
+    const row: Record<string, any> = {
       id: party.id,
       business_id: businessId,
       name: party.name,
@@ -360,6 +395,14 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
       opening_balance_type: party.openingBalanceType || 'debit',
       outstanding_balance: Number(party.outstandingBalance ?? party.openingBalance ?? 0),
     };
+    if (ext.creditLimit !== undefined) row.credit_limit = Number(ext.creditLimit || 0);
+    if (ext.creditPeriodDays !== undefined) row.credit_period_days = Number(ext.creditPeriodDays || 0);
+    if (ext.pan !== undefined) row.pan = ext.pan ? String(ext.pan).trim().toUpperCase() : null;
+    if (ext.legalName !== undefined) row.legal_name = ext.legalName || null;
+    if (ext.displayName !== undefined) row.display_name = ext.displayName || null;
+    if (ext.dualRole !== undefined) row.dual_role = Boolean(ext.dualRole);
+    if (ext.registrationType !== undefined) row.registration_type = ext.registrationType;
+    if (ext.parentPartyId !== undefined) row.parent_party_id = ext.parentPartyId || null;
     const { data, error } = await admin.from('parties').upsert(row).select('*').maybeSingle();
     if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
     if (!data) return party;
@@ -680,36 +723,87 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
       .eq('business_id', businessId)
       .order('date', { ascending: false });
     if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
-    return (data || []).map((e: any) => ({
-      id: String(e.id),
-      category: (e.category || 'Others') as ExpenseCategory,
-      date: String(e.date),
-      amount: Number(e.amount || 0),
-      gstAmount: Number(e.gst_amount || 0),
-      paymentMode: (e.payment_mode || 'Cash') as any,
-      vendorName: String(e.vendor_name || e.vendorName || 'Vendor'),
-      description: String(e.description || ''),
-      receiptUrl: e.attachment_url || e.receipt_url || undefined,
-      vendorGstin: e.vendor_gstin || undefined,
-      createdAt: String(e.created_at || new Date().toISOString()),
-    }));
+    return (data || []).map((e: any) => {
+      const amount = Number(e.amount || 0);
+      const gstAmount = Number(e.gst_amount || 0);
+      const cess = Number(e.cess || 0);
+      return {
+        id: String(e.id),
+        businessId: String(e.business_id || businessId),
+        category: (e.category || 'Others') as ExpenseCategory,
+        date: String(e.date),
+        amount,
+        taxableAmount:
+          e.taxable_amount !== undefined && e.taxable_amount !== null
+            ? Number(e.taxable_amount)
+            : Math.max(0, Number((amount - gstAmount - cess).toFixed(2))),
+        gstAmount,
+        gstRate: e.gst_rate !== undefined && e.gst_rate !== null ? Number(e.gst_rate) : undefined,
+        cgst: Number(e.cgst || 0),
+        sgst: Number(e.sgst || 0),
+        utgst: Number(e.utgst || 0),
+        igst: Number(e.igst || 0),
+        cess,
+        placeOfSupplyCode: e.place_of_supply_code || undefined,
+        placeOfSupply: e.place_of_supply || undefined,
+        vendorState: e.vendor_state || undefined,
+        hsnSacCode: e.hsn_sac_code || undefined,
+        itcEligibility: (e.itc_eligibility || 'eligible') as any,
+        reverseChargeApplicable: Boolean(e.reverse_charge_applicable),
+        paymentMode: (e.payment_mode || 'Cash') as any,
+        vendorName: String(e.vendor_name || e.vendorName || 'Vendor'),
+        description: String(e.description || ''),
+        receiptUrl: e.attachment_url || e.receipt_url || undefined,
+        vendorGstin: e.vendor_gstin || undefined,
+        createdAt: String(e.created_at || new Date().toISOString()),
+      };
+    });
   }
 
   public async upsertExpense(businessId: string, expense: Expense): Promise<Expense> {
     const admin = getSupabaseAdmin();
-    const { error } = await admin.from('expenses').upsert({
+    const fullRow: Record<string, any> = {
       id: expense.id,
       business_id: businessId,
       category: expense.category,
       date: expense.date,
       amount: expense.amount,
       gst_amount: expense.gstAmount || 0,
+      gst_rate: expense.gstRate || 0,
+      cgst: expense.cgst || 0,
+      sgst: expense.sgst || 0,
+      utgst: expense.utgst || 0,
+      igst: expense.igst || 0,
+      cess: expense.cess || 0,
+      place_of_supply_code: expense.placeOfSupplyCode || null,
+      hsn_sac_code: expense.hsnSacCode || null,
+      itc_eligibility: expense.itcEligibility || 'eligible',
+      reverse_charge_applicable: Boolean(expense.reverseChargeApplicable),
       payment_mode: expense.paymentMode,
       vendor_name: expense.vendorName || 'Vendor',
       description: expense.description || '',
       receipt_url: expense.receiptUrl || null,
       vendor_gstin: expense.vendorGstin || null,
-    });
+    };
+    const { error } = await admin.from('expenses').upsert(fullRow);
+    if (error && (String(error.code) === '42703' || String(error.message || '').includes('column'))) {
+      // Safe fallback if remote deployment has not yet applied GST expense column migration
+      const { error: legacyErr } = await admin.from('expenses').upsert({
+        id: expense.id,
+        business_id: businessId,
+        category: expense.category,
+        date: expense.date,
+        amount: expense.amount,
+        gst_amount: expense.gstAmount || 0,
+        payment_mode: expense.paymentMode,
+        vendor_name: expense.vendorName || 'Vendor',
+        description: expense.description || '',
+        receipt_url: expense.receiptUrl || null,
+        vendor_gstin: expense.vendorGstin || null,
+      });
+      if (legacyErr) throw new MobileSyncError(legacyErr.message, 'DB_ERROR', 500);
+      return expense;
+    }
     if (error) throw new MobileSyncError(error.message, 'DB_ERROR', 500);
     return expense;
   }
@@ -1606,10 +1700,13 @@ export class MobileSyncService {
       });
     }
 
+    const isPurchaseSide =
+      params.docType.includes('Purchase') || params.docType === 'Debit Note' || params.docType === 'Import Invoice';
+    const explicitPos = params.payload.placeOfSupply || (params.payload as any).placeOfSupplyState;
     const calc = calculateGstDocument(preppedLines, {
-      businessState,
-      businessGstin: businessProfile?.gstin,
-      partyState: params.payload.placeOfSupply || params.party.state,
+      businessState: isPurchaseSide ? explicitPos || businessState : businessState,
+      businessGstin: isPurchaseSide && explicitPos ? undefined : businessProfile?.gstin,
+      partyState: isPurchaseSide ? params.party.state : explicitPos || params.party.state,
       partyGstin: params.party.gstin,
       documentType: params.docType,
       supplyCategory: params.payload.supplyCategory,
@@ -1692,7 +1789,7 @@ export class MobileSyncService {
         const invoice: Invoice = {
           id: params.payload.id || `inv_${crypto.randomUUID().slice(0, 12)}`,
           invoiceNumber,
-          referenceNumber: params.payload.referenceNumber,
+          referenceNumber: params.payload.referenceNumber || (params.payload as any).supplierInvoiceNumber,
           poNumber: params.payload.poNumber,
           type: docType,
           date: docDate,
@@ -2348,7 +2445,7 @@ export class MobileSyncService {
           amount: amt,
           paymentMode: params.payload.paymentMode || 'Cash',
           accountId: params.payload.paymentMode === 'Cash' ? '1010' : '1020',
-          referenceNumber: params.payload.referenceNumber,
+          referenceNumber: params.payload.referenceNumber || (params.payload as any).supplierInvoiceNumber,
           notes: params.payload.notes,
           allocations,
           unallocatedAmount: remaining,
@@ -2437,6 +2534,8 @@ export class MobileSyncService {
         : nextOpening;
 
     const savedParty = await this.store.upsertParty(businessId, {
+      ...(existing || {}),
+      ...body,
       id: body.id || `pty_${crypto.randomUUID().slice(0, 12)}`,
       name: cleanName,
       phone: body.phone !== undefined ? String(body.phone) : existing?.phone || '',
@@ -2465,7 +2564,7 @@ export class MobileSyncService {
       openingBalanceType: body.openingBalanceType || existing?.openingBalanceType || 'debit',
       outstandingBalance: Number.isFinite(computedOutstanding) ? computedOutstanding : 0,
       version: existing ? Number(existing.version || 1) + 1 : 1,
-    });
+    } as Party);
 
     if (
       this.store.saveJournalEntry &&

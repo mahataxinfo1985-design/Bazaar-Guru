@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, ScrollView, Switch, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Image, ScrollView, Switch, Text, TouchableOpacity, View } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
-import { Building2, Download, LogOut, Shield } from 'lucide-react-native';
-import { shareSavedFile, writeExportFile } from '../../lib/fileShare';
+import { Building2, ImagePlus, LogOut, Shield } from 'lucide-react-native';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { useAppStore } from '../../store/useAppStore';
@@ -21,7 +21,7 @@ import {
   SectionHeader,
 } from '../../components/ui';
 
-type SettingsSection = 'profile' | 'bank' | 'backup' | 'security';
+type SettingsSection = 'profile' | 'gst_numbering' | 'bank' | 'backup' | 'security';
 
 export default function SettingsScreen() {
   const router = useRouter();
@@ -50,6 +50,18 @@ export default function SettingsScreen() {
   const [stateName, setStateName] = useState('Maharashtra');
   const [address, setAddress] = useState('');
   const [termsTemplate, setTermsTemplate] = useState('');
+  const [logoUrl, setLogoUrl] = useState('');
+  const [signatureUrl, setSignatureUrl] = useState('');
+
+  const [gstRegime, setGstRegime] = useState<'regular' | 'composition' | 'sez_unit' | 'sez_developer' | 'unregistered'>('regular');
+  const [defaultGstRate, setDefaultGstRate] = useState('18');
+  const [roundOffTaxMode, setRoundOffTaxMode] = useState<'item' | 'total'>('total');
+  const [taxInclusiveDefault, setTaxInclusiveDefault] = useState(false);
+  const [ewayBillThreshold, setEwayBillThreshold] = useState('50000');
+
+  const [salesPrefix, setSalesPrefix] = useState('INV-');
+  const [purchasePrefix, setPurchasePrefix] = useState('PUR-');
+  const [quotationPrefix, setQuotationPrefix] = useState('QT-');
 
   const [upiId, setUpiId] = useState('');
   const [bankName, setBankName] = useState('');
@@ -81,6 +93,17 @@ export default function SettingsScreen() {
     setStateName(data.profile.state || 'Maharashtra');
     setAddress(data.profile.address || '');
     setTermsTemplate(data.profile.termsTemplate || '');
+    setLogoUrl(data.profile.logoUrl || '');
+    setSignatureUrl(data.profile.signatureUrl || '');
+    setGstRegime((data.profile.gstRegime as any) || (data.profile.isComposition ? 'composition' : 'regular'));
+    setDefaultGstRate(String(data.profile.defaultGstRate ?? 18));
+    setRoundOffTaxMode((data.profile.roundOffTaxMode as any) || 'total');
+    setTaxInclusiveDefault(Boolean(data.profile.taxInclusiveDefault));
+    setEwayBillThreshold(String(data.profile.ewayBillThreshold ?? 50000));
+    const sp = (data as any).settingsPayload || {};
+    if (sp?.numbering?.salesPrefix) setSalesPrefix(sp.numbering.salesPrefix);
+    if (sp?.numbering?.purchasePrefix) setPurchasePrefix(sp.numbering.purchasePrefix);
+    if (sp?.numbering?.quotationPrefix) setQuotationPrefix(sp.numbering.quotationPrefix);
     setUpiId(data.profile.upiId || '');
     setBankName(data.profile.bankName || '');
     setBankAcc(data.profile.bankAccount || '');
@@ -88,63 +111,82 @@ export default function SettingsScreen() {
     setBankBranch(data.profile.bankBranch || '');
   }, [data?.profile]);
 
+  const pickBrandImage = async (kind: 'logo' | 'signature') => {
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Permission Required', 'Allow photo library permission to select your logo or signature.');
+        return;
+      }
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        quality: 0.7,
+        base64: true,
+      });
+      if (res.canceled || !res.assets?.[0]?.base64) return;
+      const mime = res.assets[0].mimeType || 'image/png';
+      const dataUrl = `data:${mime};base64,${res.assets[0].base64}`;
+      if (kind === 'logo') setLogoUrl(dataUrl);
+      else setSignatureUrl(dataUrl);
+    } catch (err: any) {
+      Alert.alert('Image Error', err?.message || 'Unable to load image.');
+    }
+  };
+
   const handleSave = async () => {
     setSaving(true);
     try {
-      await mobileApi.updateSettings({
-        name: bizName.trim(),
-        gstin: gstin.trim().toUpperCase(),
-        phone: phone.trim(),
-        email: email.trim(),
-        state: stateName.trim() || 'Maharashtra',
-        address: address.trim(),
-        termsTemplate: termsTemplate.trim(),
-        upiId: upiId.trim(),
-        bankName: bankName.trim(),
-        bankAccount: bankAcc.trim(),
-        bankIFSC: bankIfsc.trim().toUpperCase(),
-        bankBranch: bankBranch.trim(),
-      });
+      const existingSettings = ((data as any)?.settingsPayload || {}) as Record<string, any>;
+      await mobileApi.updateSettings(
+        {
+          name: bizName.trim(),
+          gstin: gstin.trim().toUpperCase(),
+          phone: phone.trim(),
+          email: email.trim(),
+          state: stateName.trim() || 'Maharashtra',
+          address: address.trim(),
+          termsTemplate: termsTemplate.trim(),
+          logoUrl: logoUrl || undefined,
+          signatureUrl: signatureUrl || undefined,
+          gstRegime,
+          registrationType: gstRegime,
+          isComposition: gstRegime === 'composition',
+          defaultGstRate: Number(defaultGstRate || 18),
+          roundOffTaxMode,
+          taxInclusiveDefault,
+          ewayBillThreshold: Number(ewayBillThreshold || 50000),
+          upiId: upiId.trim(),
+          bankName: bankName.trim(),
+          bankAccount: bankAcc.trim(),
+          bankIFSC: bankIfsc.trim().toUpperCase(),
+          bankBranch: bankBranch.trim(),
+        },
+        {
+          ...existingSettings,
+          taxGst: {
+            ...(existingSettings.taxGst || {}),
+            registrationType: gstRegime,
+            isComposition: gstRegime === 'composition',
+            defaultGstRate: Number(defaultGstRate || 18),
+            roundOffTaxMode,
+            taxInclusiveDefault,
+            ewayBillThreshold: Number(ewayBillThreshold || 50000),
+          },
+          numbering: {
+            ...(existingSettings.numbering || {}),
+            salesPrefix: salesPrefix.trim() || 'INV-',
+            purchasePrefix: purchasePrefix.trim() || 'PUR-',
+            quotationPrefix: quotationPrefix.trim() || 'QT-',
+          },
+        }
+      );
       await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
       Alert.alert('Settings Saved', 'Updated across desktop & mobile.');
     } catch (err: any) {
       Alert.alert('Save Failed', err?.message || 'Unable to save settings.');
     } finally {
       setSaving(false);
-    }
-  };
-
-  const handleExportJsonBackup = async () => {
-    if (!data) {
-      Alert.alert('Not Ready', 'Wait for workspace data to finish loading.');
-      return;
-    }
-    try {
-      const snapshot = {
-        format: 'bazaar-guru-mobile-export-v1',
-        exportedAt: new Date().toISOString(),
-        businessId: activeBusinessId,
-        profile: data.profile,
-        parties: data.parties,
-        items: data.items,
-        invoices: data.invoices,
-        expenses: data.expenses,
-        paymentVouchers: data.paymentVouchers,
-      };
-      const filename = `bazaarguru_backup_${Date.now()}.json`;
-      const fileUri = await writeExportFile({
-        filename,
-        text: JSON.stringify(snapshot, null, 2),
-      });
-      const shared = await shareSavedFile(fileUri, {
-        mimeType: 'application/json',
-        dialogTitle: 'Export Business Backup (.json)',
-      });
-      if (!shared) {
-        Alert.alert('Exported', `Backup file written to device cache: ${filename}`);
-      }
-    } catch (err: any) {
-      Alert.alert('Backup Error', err?.message || 'Unable to export backup JSON.');
     }
   };
 
@@ -191,6 +233,7 @@ export default function SettingsScreen() {
         {(
           [
             { id: 'profile', label: 'Business Profile' },
+            { id: 'gst_numbering', label: 'GST & Prefixes' },
             { id: 'bank', label: 'Bank & UPI QR' },
             { id: 'backup', label: 'Backup & Drafts' },
             { id: 'security', label: 'Security & Account' },
@@ -228,6 +271,26 @@ export default function SettingsScreen() {
           <BgInput label="Billing Address" value={address} onChangeText={setAddress} />
           <BgInput label="Invoice Terms & Footer Notes" value={termsTemplate} onChangeText={setTermsTemplate} />
 
+          {/* Business Logo & Signature */}
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <View style={{ flex: 1, gap: 6 }}>
+              <OutlineButton
+                title={logoUrl ? 'Change Logo' : 'Upload Logo'}
+                icon={<ImagePlus size={14} color={BG_COLORS.navy} />}
+                onPress={() => void pickBrandImage('logo')}
+              />
+              {logoUrl ? <Image source={{ uri: logoUrl }} style={{ width: 60, height: 34 }} resizeMode="contain" /> : null}
+            </View>
+            <View style={{ flex: 1, gap: 6 }}>
+              <OutlineButton
+                title={signatureUrl ? 'Change Signature' : 'Upload Signature'}
+                icon={<ImagePlus size={14} color={BG_COLORS.navy} />}
+                onPress={() => void pickBrandImage('signature')}
+              />
+              {signatureUrl ? <Image source={{ uri: signatureUrl }} style={{ width: 80, height: 34 }} resizeMode="contain" /> : null}
+            </View>
+          </View>
+
           {can('manage_settings', 'settings') ? (
             <PrimaryButton title="Save Business Profile" loading={saving} onPress={handleSave} />
           ) : (
@@ -235,6 +298,65 @@ export default function SettingsScreen() {
               Only Owners or Admins can modify business settings.
             </Text>
           )}
+        </BgCard>
+      ) : null}
+
+      {section === 'gst_numbering' ? (
+        <BgCard style={{ gap: 10 }}>
+          <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
+            GST Configuration & Invoice Numbering
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {(['regular', 'composition', 'sez_unit', 'unregistered'] as const).map((reg) => (
+              <TouchableOpacity
+                key={reg}
+                onPress={() => setGstRegime(reg)}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 7,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: gstRegime === reg ? BG_COLORS.blue : BG_COLORS.border,
+                  backgroundColor: gstRegime === reg ? BG_COLORS.blue : BG_COLORS.white,
+                }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '700', color: gstRegime === reg ? '#FFF' : BG_COLORS.muted }}>
+                  {reg.toUpperCase()}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flex: 1 }}>
+              <BgInput label="Default GST %" keyboardType="numeric" value={defaultGstRate} onChangeText={setDefaultGstRate} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <BgInput label="E-Way Threshold (₹)" keyboardType="numeric" value={ewayBillThreshold} onChangeText={setEwayBillThreshold} />
+            </View>
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+            <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>Tax-Inclusive Item Rates Default</Text>
+            <Switch value={taxInclusiveDefault} onValueChange={setTaxInclusiveDefault} />
+          </View>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flex: 1 }}>
+              <BgInput label="Sales Prefix" value={salesPrefix} onChangeText={setSalesPrefix} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <BgInput label="Purchase Prefix" value={purchasePrefix} onChangeText={setPurchasePrefix} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <BgInput label="Quote Prefix" value={quotationPrefix} onChangeText={setQuotationPrefix} />
+            </View>
+          </View>
+          {can('manage_settings', 'settings') ? (
+            <PrimaryButton title="Save GST & Numbering Settings" loading={saving} onPress={handleSave} />
+          ) : null}
+          <OutlineButton
+            title="Manage Multi-GSTIN, LUTs & GST Returns"
+            color={BG_COLORS.blue}
+            onPress={() => router.push('/screens/gst-workbench')}
+          />
         </BgCard>
       ) : null}
 
@@ -261,19 +383,13 @@ export default function SettingsScreen() {
       {section === 'backup' ? (
         <BgCard style={{ gap: 10 }}>
           <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
-            Data Export & Local Drafts
+            Backup & Restore Centre
           </Text>
           <Text style={{ fontSize: 12, color: BG_COLORS.muted }}>
-            Export a full JSON snapshot of your business records (profile, parties, items, invoices, expenses, vouchers) or manage unconfirmed device drafts.
+            Export canonical encrypted (.invbak AES-256-GCM + .sha256), JSON, or CSV archives, or restore from .invbak / .json / .csv / .vyb archives using the unified server engine.
           </Text>
-          <OutlineButton
-            title="Export Business Backup (.json)"
-            color={BG_COLORS.blue}
-            icon={<Download size={15} color={BG_COLORS.blue} />}
-            onPress={handleExportJsonBackup}
-          />
           <PrimaryButton
-            title="Open Complete Backup & Restore (.invbak / .vyb)"
+            title="Open Backup & Restore Centre"
             onPress={() => router.push('/screens/backup-manager')}
           />
           <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>

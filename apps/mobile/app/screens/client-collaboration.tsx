@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Linking, Text, TouchableOpacity, View } from 'react-native';
 import { mobileApi } from '../../lib/api';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { BG_COLORS } from '../../theme/tokens';
@@ -24,6 +24,10 @@ export default function ClientCollaborationScreen() {
   const [portalComment, setPortalComment] = useState('');
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reqTitle, setReqTitle] = useState('');
+  const [taskTitle, setTaskTitle] = useState('');
+  const [taskInternalOnly, setTaskInternalOnly] = useState(true);
+  const [staffNote, setStaffNote] = useState('');
+  const [staffNoteVis, setStaffNoteVis] = useState<'internal_only' | 'client_visible'>('internal_only');
   const [clientName, setClientName] = useState('');
   const [clientEmail, setClientEmail] = useState('');
   const [busy, setBusy] = useState(false);
@@ -195,14 +199,114 @@ export default function ClientCollaborationScreen() {
               Document Requests ({(staffData?.requests || []).length})
             </Text>
             {(staffData?.requests || []).map((r: any) => (
-              <View key={r.id} style={{ borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 6, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>{r.title}</Text>
-                  <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>{r.category}</Text>
+              <View key={r.id} style={{ borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 6, gap: 6 }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>{r.title}</Text>
+                    <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>{r.category}</Text>
+                  </View>
+                  <Badge label={r.status} tone={r.status === 'approved' ? 'green' : r.status === 'rejected' ? 'red' : 'orange'} />
                 </View>
-                <Badge label={r.status} tone={r.status === 'approved' ? 'green' : r.status === 'rejected' ? 'red' : 'orange'} />
+                {can('edit', 'team') || can('manage_settings', 'settings') ? (
+                  <View style={{ flexDirection: 'row', gap: 10 }}>
+                    <TouchableOpacity onPress={() => mobileApi.reviewDocumentRequest(r.id, { status: 'approved' }).then(load)}>
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.green }}>Approve</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity onPress={() => mobileApi.reviewDocumentRequest(r.id, { status: 'rejected', reviewNotes: 'Resubmit clearer copy' }).then(load)}>
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.red }}>Reject</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
               </View>
             ))}
+          </BgCard>
+
+          <BgCard style={{ gap: 8 }}>
+            <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
+              Submitted Client Documents ({(staffData?.documents || []).length})
+            </Text>
+            {(staffData?.documents || []).map((doc: any) => (
+              <View key={doc.id} style={{ borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 6, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ fontSize: 12, color: BG_COLORS.navy, flex: 1 }}>{doc.fileName}</Text>
+                <TouchableOpacity
+                  onPress={() =>
+                    mobileApi
+                      .getStaffDocumentSignedUrl(doc.id)
+                      .then((res) => { if (res.signedUrl) void Linking.openURL(res.signedUrl); })
+                      .catch((e: any) => Alert.alert('Download Error', e?.message))
+                  }
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: BG_COLORS.blue }}>View / Download</Text>
+                </TouchableOpacity>
+              </View>
+            ))}
+          </BgCard>
+
+          <BgCard style={{ gap: 8 }}>
+            <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
+              Compliance Tasks & Internal / Client Notes
+            </Text>
+            <BgInput value={taskTitle} onChangeText={setTaskTitle} placeholder="e.g. Verify GSTR-3B ITC match" />
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TouchableOpacity
+                onPress={() => setTaskInternalOnly((v) => !v)}
+                style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: BG_COLORS.border, backgroundColor: BG_COLORS.surface }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.navy }}>
+                  {taskInternalOnly ? 'Staff Internal Only' : 'Visible to Client'}
+                </Text>
+              </TouchableOpacity>
+              <View style={{ flex: 1 }}>
+                <PrimaryButton
+                  title="Add Task"
+                  loading={busy}
+                  onPress={() =>
+                    taskTitle.trim() &&
+                    mobileApi
+                      .createPortalTask({ title: taskTitle.trim(), isInternalOnly: taskInternalOnly })
+                      .then(() => { setTaskTitle(''); void load(); })
+                  }
+                />
+              </View>
+            </View>
+            {(staffData?.tasks || []).map((t: any) => (
+              <View key={t.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 6 }}>
+                <Text style={{ fontSize: 12, color: BG_COLORS.navy, flex: 1 }}>
+                  {t.title} {t.isInternalOnly ? '(Internal)' : '(Client Visible)'}
+                </Text>
+                <TouchableOpacity onPress={() => mobileApi.updatePortalTaskStatus(t.id, t.status === 'completed' ? 'open' : 'completed').then(load)}>
+                  <Badge label={t.status} tone={t.status === 'completed' ? 'green' : 'blue'} />
+                </TouchableOpacity>
+              </View>
+            ))}
+            <BgInput value={staffNote} onChangeText={setStaffNote} placeholder="Post staff internal or client-visible note..." />
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TouchableOpacity
+                onPress={() => setStaffNoteVis((v) => (v === 'internal_only' ? 'client_visible' : 'internal_only'))}
+                style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: BG_COLORS.border, backgroundColor: BG_COLORS.surface }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.navy }}>
+                  Visibility: {staffNoteVis === 'internal_only' ? 'Internal' : 'Client Visible'}
+                </Text>
+              </TouchableOpacity>
+              <View style={{ flex: 1 }}>
+                <OutlineButton
+                  title="Post Note"
+                  onPress={() => {
+                    const targetId = staffData?.requests?.[0]?.id || staffData?.tasks?.[0]?.id;
+                    if (!targetId || !staffNote.trim()) return Alert.alert('Note', 'Create a request/task first and enter note text.');
+                    void mobileApi
+                      .addStaffPortalComment({
+                        entityType: staffData?.requests?.[0] ? 'request' : 'task',
+                        entityId: targetId,
+                        visibility: staffNoteVis,
+                        body: staffNote.trim(),
+                      })
+                      .then(() => { setStaffNote(''); void load(); });
+                  }}
+                />
+              </View>
+            </View>
           </BgCard>
 
           {can('manage_users', 'team') ? (

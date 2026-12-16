@@ -2,10 +2,12 @@ import React from 'react';
 import { ActivityIndicator, Image, View } from 'react-native';
 import { Redirect } from 'expo-router';
 import { useAuthBusiness } from '../providers/AuthBusinessProvider';
+import { useAppStore } from '../store/useAppStore';
 import { BG_COLORS } from '../theme/tokens';
 
 export default function EntryIndex() {
   const { session, authLoading } = useAuthBusiness();
+  const workspaceConfirmed = useAppStore((s) => s.workspaceConfirmed);
 
   if (authLoading) {
     return (
@@ -27,5 +29,8 @@ export default function EntryIndex() {
     );
   }
 
-  return <Redirect href={session ? '/(tabs)/dashboard' : '/(auth)/landing'} />;
+  if (!session) {
+    return <Redirect href="/(auth)/landing" />;
+  }
+  return <Redirect href={workspaceConfirmed ? '/(tabs)/dashboard' : '/workspace-select'} />;
 }

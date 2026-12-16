@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Modal,
   RefreshControl,
   ScrollView,
   Switch,
@@ -12,7 +11,7 @@ import {
 } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowRightLeft, CalendarClock, History, Layers, Plus, Warehouse as WarehouseIcon, X } from 'lucide-react-native';
+import { ArrowRightLeft, CalendarClock, History, Layers, Plus, Warehouse as WarehouseIcon } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
 import { generateIdempotencyKey } from '@api-client';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
@@ -20,6 +19,8 @@ import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { mobileApi } from '../../lib/api';
 import { BG_COLORS } from '../../theme/tokens';
 import { Badge, BgCard, BgInput, OutlineButton, PrimaryButton, ScreenShell, SectionHeader } from '../../components/ui';
+import { ModalSheet } from '../../components/ModalSheet';
+import { SearchableSelectField } from '../../components/SearchableSelectModal';
 
 type InvOpsTab = 'godowns' | 'transfers' | 'batches' | 'expiry';
 
@@ -508,170 +509,138 @@ export default function InventoryOpsScreen() {
         </ScrollView>
       )}
 
-      {/* Godown Create/Edit Modal */}
-      <Modal visible={godownModal} transparent animationType="slide">
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
-          <View style={{ backgroundColor: BG_COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 10 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>
-                {editGodownId ? 'Edit Godown' : 'Create Godown'}
+      <ModalSheet
+        visible={godownModal}
+        title={editGodownId ? 'Edit Godown' : 'Create Godown'}
+        onClose={() => setGodownModal(false)}
+      >
+        <BgInput label="Godown Name *" value={whName} onChangeText={setWhName} placeholder="e.g. Pune Main Godown" />
+        <BgInput label="Code *" value={whCode} onChangeText={setWhCode} autoCapitalize="characters" placeholder="e.g. PUNE01" />
+        <BgInput label="Address" value={whAddress} onChangeText={setWhAddress} placeholder="Street, City" />
+        <BgInput label="Contact Phone" value={whContact} onChangeText={setWhContact} keyboardType="phone-pad" placeholder="Optional" />
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 44 }}>
+          <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>Godown Active</Text>
+          <Switch value={whActive} onValueChange={setWhActive} />
+        </View>
+        <PrimaryButton title="Save Godown" loading={busy} onPress={saveGodown} />
+      </ModalSheet>
+
+      <ModalSheet
+        visible={transferModal}
+        title="Inter-Godown Stock Transfer"
+        onClose={() => setTransferModal(false)}
+      >
+        <SearchableSelectField
+          label="Source Godown *"
+          valueId={srcWhId}
+          modalTitle="Select Source Godown"
+          options={godowns
+            .filter((g) => g.isActive !== false)
+            .map((g) => ({ id: g.id, label: g.name, subtitle: g.code }))}
+          onSelect={setSrcWhId}
+        />
+        <SearchableSelectField
+          label="Destination Godown *"
+          valueId={destWhId}
+          modalTitle="Select Destination Godown"
+          options={godowns
+            .filter((g) => g.isActive !== false && g.id !== srcWhId)
+            .map((g) => ({ id: g.id, label: g.name, subtitle: g.code }))}
+          onSelect={setDestWhId}
+        />
+
+        {trfLines.map((line, idx) => {
+          const avail = srcWhObj?.items?.find((x: any) => x.itemId === line.productId)?.qty ?? 0;
+          return (
+            <BgCard key={idx} style={{ gap: 8, backgroundColor: BG_COLORS.surface }}>
+              <SearchableSelectField
+                label={`Product Line ${idx + 1} *`}
+                valueId={line.productId}
+                modalTitle="Select Product for Transfer"
+                options={goodsCatalog.map((item) => ({
+                  id: item.id,
+                  label: item.name,
+                  subtitle: `HSN ${item.hsnCode || '-'} • Total Stock: ${item.stockQty || 0}`,
+                }))}
+                onSelect={(prodId) =>
+                  setTrfLines((prev) => prev.map((l, i) => (i === idx ? { ...l, productId: prodId } : l)))
+                }
+              />
+              <Text style={{ fontSize: 11, color: avail > 0 ? BG_COLORS.green : BG_COLORS.red, fontWeight: '700' }}>
+                Available at {srcWhObj?.name || 'Source'}: {avail} units
               </Text>
-              <TouchableOpacity onPress={() => setGodownModal(false)}><X size={20} color={BG_COLORS.navy} /></TouchableOpacity>
-            </View>
-            <BgInput label="Godown Name *" value={whName} onChangeText={setWhName} placeholder="e.g. Pune Main Godown" />
-            <BgInput label="Code *" value={whCode} onChangeText={setWhCode} autoCapitalize="characters" placeholder="e.g. PUNE01" />
-            <BgInput label="Address" value={whAddress} onChangeText={setWhAddress} placeholder="Street, City" />
-            <BgInput label="Contact Phone" value={whContact} onChangeText={setWhContact} keyboardType="phone-pad" placeholder="Optional" />
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>Godown Active</Text>
-              <Switch value={whActive} onValueChange={setWhActive} />
-            </View>
-            <PrimaryButton title="Save Godown" loading={busy} onPress={saveGodown} />
-          </View>
-        </View>
-      </Modal>
+              <BgInput
+                label="Quantity to Transfer"
+                value={line.quantity}
+                onChangeText={(q) => setTrfLines((prev) => prev.map((l, i) => (i === idx ? { ...l, quantity: q } : l)))}
+                keyboardType="numeric"
+              />
+            </BgCard>
+          );
+        })}
 
-      {/* Stock Transfer Modal with Preview */}
-      <Modal visible={transferModal} transparent animationType="slide">
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
-          <ScrollView style={{ maxHeight: '85%', backgroundColor: BG_COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20 }} contentContainerStyle={{ padding: 18, gap: 10 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>Inter-Godown Stock Transfer</Text>
-              <TouchableOpacity onPress={() => setTransferModal(false)}><X size={20} color={BG_COLORS.navy} /></TouchableOpacity>
-            </View>
+        <OutlineButton
+          title="+ Add Another Product Line"
+          onPress={() => goodsCatalog[0] && setTrfLines((p) => [...p, { productId: goodsCatalog[0].id, quantity: '1' }])}
+        />
+        <BgInput label="Notes / Reference" value={trfNotes} onChangeText={setTrfNotes} placeholder="Optional dispatch note" />
 
-            <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>Source Godown</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              {godowns.filter((g) => g.isActive !== false).map((g) => (
-                <TouchableOpacity
-                  key={g.id}
-                  onPress={() => setSrcWhId(g.id)}
-                  style={{ paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8, borderWidth: 1, borderColor: srcWhId === g.id ? BG_COLORS.blue : BG_COLORS.border, backgroundColor: srcWhId === g.id ? BG_COLORS.blueSoft : BG_COLORS.white }}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>{g.name}</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
+        {trfPreview ? (
+          <BgCard style={{ backgroundColor: BG_COLORS.blueSoft, borderColor: BG_COLORS.blue, gap: 4 }}>
+            <Text style={{ fontSize: 13, fontWeight: '800', color: BG_COLORS.blue }}>Transfer Preview Ready</Text>
+            <Text style={{ fontSize: 12, color: BG_COLORS.navy }}>
+              From: {srcWhObj?.name} → To: {godowns.find((g) => g.id === destWhId)?.name}
+            </Text>
+            <Text style={{ fontSize: 12, color: BG_COLORS.navy }}>{trfLines.length} line item(s) ready for atomic movement.</Text>
+            <PrimaryButton title="Confirm & Execute Transfer" loading={busy} onPress={submitTransfer} />
+          </BgCard>
+        ) : (
+          <PrimaryButton title="Preview Transfer" onPress={() => setTrfPreview(true)} />
+        )}
+      </ModalSheet>
 
-            <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>Destination Godown</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              {godowns.filter((g) => g.isActive !== false && g.id !== srcWhId).map((g) => (
-                <TouchableOpacity
-                  key={g.id}
-                  onPress={() => setDestWhId(g.id)}
-                  style={{ paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8, borderWidth: 1, borderColor: destWhId === g.id ? BG_COLORS.orange : BG_COLORS.border, backgroundColor: destWhId === g.id ? BG_COLORS.orangeSoft : BG_COLORS.white }}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>{g.name}</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
+      <ModalSheet
+        visible={batchModal}
+        title={editBatchId ? 'Edit Batch' : 'New Product Batch'}
+        onClose={() => setBatchModal(false)}
+      >
+        <SearchableSelectField
+          label="Product *"
+          valueId={batchProductId}
+          modalTitle="Select Goods Product"
+          options={goodsCatalog.map((item) => ({
+            id: item.id,
+            label: item.name,
+            subtitle: `HSN ${item.hsnCode || '-'} • Stock: ${item.stockQty || 0}`,
+          }))}
+          onSelect={setBatchProductId}
+        />
+        <BgInput label="Batch Number *" value={batchNo} onChangeText={setBatchNo} placeholder="e.g. B-2026-01" />
+        <BgInput label="Manufacturing Date (YYYY-MM-DD)" value={batchMfg} onChangeText={setBatchMfg} placeholder="2026-01-01" />
+        <BgInput label="Expiry Date * (YYYY-MM-DD)" value={batchExpiry} onChangeText={setBatchExpiry} placeholder="2027-06-30" />
+        <BgInput label="Remaining Quantity" value={batchQty} onChangeText={setBatchQty} keyboardType="numeric" />
+        <BgInput label="Unit Cost (INR)" value={batchCost} onChangeText={setBatchCost} keyboardType="numeric" />
+        <PrimaryButton title="Save Batch" loading={busy} onPress={saveBatch} />
+      </ModalSheet>
 
-            {trfLines.map((line, idx) => {
-              const avail = srcWhObj?.items?.find((x: any) => x.itemId === line.productId)?.qty ?? 0;
-              return (
-                <BgCard key={idx} style={{ gap: 6, backgroundColor: BG_COLORS.surface }}>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                    {goodsCatalog.map((item) => (
-                      <TouchableOpacity
-                        key={item.id}
-                        onPress={() => setTrfLines((prev) => prev.map((l, i) => (i === idx ? { ...l, productId: item.id } : l)))}
-                        style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: line.productId === item.id ? BG_COLORS.blue : BG_COLORS.border, backgroundColor: line.productId === item.id ? BG_COLORS.blueSoft : BG_COLORS.white }}
-                      >
-                        <Text style={{ fontSize: 11.5, fontWeight: '700', color: BG_COLORS.navy }}>{item.name}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                  <Text style={{ fontSize: 11, color: avail > 0 ? BG_COLORS.green : BG_COLORS.red, fontWeight: '700' }}>
-                    Available at {srcWhObj?.name || 'Source'}: {avail} units
-                  </Text>
-                  <BgInput
-                    label="Quantity to Transfer"
-                    value={line.quantity}
-                    onChangeText={(q) => setTrfLines((prev) => prev.map((l, i) => (i === idx ? { ...l, quantity: q } : l)))}
-                    keyboardType="numeric"
-                  />
-                </BgCard>
-              );
-            })}
-
-            <OutlineButton
-              title="+ Add Another Product Line"
-              onPress={() => goodsCatalog[0] && setTrfLines((p) => [...p, { productId: goodsCatalog[0].id, quantity: '1' }])}
-            />
-            <BgInput label="Notes / Reference" value={trfNotes} onChangeText={setTrfNotes} placeholder="Optional dispatch note" />
-
-            {trfPreview ? (
-              <BgCard style={{ backgroundColor: BG_COLORS.blueSoft, borderColor: BG_COLORS.blue, gap: 4 }}>
-                <Text style={{ fontSize: 13, fontWeight: '800', color: BG_COLORS.blue }}>Transfer Preview Ready</Text>
-                <Text style={{ fontSize: 12, color: BG_COLORS.navy }}>
-                  From: {srcWhObj?.name} → To: {godowns.find((g) => g.id === destWhId)?.name}
-                </Text>
-                <Text style={{ fontSize: 12, color: BG_COLORS.navy }}>{trfLines.length} line item(s) ready for atomic movement.</Text>
-                <PrimaryButton title="Confirm & Execute Transfer" loading={busy} onPress={submitTransfer} />
-              </BgCard>
-            ) : (
-              <PrimaryButton title="Preview Transfer" onPress={() => setTrfPreview(true)} />
-            )}
-          </ScrollView>
-        </View>
-      </Modal>
-
-      {/* Batch Modal */}
-      <Modal visible={batchModal} transparent animationType="slide">
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
-          <ScrollView style={{ maxHeight: '85%', backgroundColor: BG_COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20 }} contentContainerStyle={{ padding: 18, gap: 10 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>
-                {editBatchId ? 'Edit Batch' : 'New Product Batch'}
+      <ModalSheet
+        visible={Boolean(historyModal)}
+        title={historyModal?.title || 'Movement History'}
+        onClose={() => setHistoryModal(null)}
+      >
+        {(historyModal?.rows || []).length === 0 ? (
+          <Text style={{ color: BG_COLORS.muted, fontSize: 13 }}>No stock movements recorded.</Text>
+        ) : (
+          historyModal?.rows.map((m: any) => (
+            <View key={m.id} style={{ borderBottomWidth: 1, borderBottomColor: BG_COLORS.border, paddingBottom: 6 }}>
+              <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>{m.productName} ({m.movementType})</Text>
+              <Text style={{ fontSize: 11.5, color: BG_COLORS.muted }}>
+                {m.date} • Ref: {m.referenceNumber || m.referenceType} • {m.quantityIn > 0 ? `+${m.quantityIn}` : `-${m.quantityOut}`}
               </Text>
-              <TouchableOpacity onPress={() => setBatchModal(false)}><X size={20} color={BG_COLORS.navy} /></TouchableOpacity>
             </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              {goodsCatalog.map((item) => (
-                <TouchableOpacity
-                  key={item.id}
-                  onPress={() => setBatchProductId(item.id)}
-                  style={{ paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8, borderWidth: 1, borderColor: batchProductId === item.id ? BG_COLORS.blue : BG_COLORS.border, backgroundColor: batchProductId === item.id ? BG_COLORS.blueSoft : BG_COLORS.white }}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>{item.name}</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            <BgInput label="Batch Number *" value={batchNo} onChangeText={setBatchNo} placeholder="e.g. B-2026-01" />
-            <BgInput label="Manufacturing Date (YYYY-MM-DD)" value={batchMfg} onChangeText={setBatchMfg} placeholder="2026-01-01" />
-            <BgInput label="Expiry Date * (YYYY-MM-DD)" value={batchExpiry} onChangeText={setBatchExpiry} placeholder="2027-06-30" />
-            <BgInput label="Remaining Quantity" value={batchQty} onChangeText={setBatchQty} keyboardType="numeric" />
-            <BgInput label="Unit Cost (INR)" value={batchCost} onChangeText={setBatchCost} keyboardType="numeric" />
-            <PrimaryButton title="Save Batch" loading={busy} onPress={saveBatch} />
-          </ScrollView>
-        </View>
-      </Modal>
-
-      {/* Movement History Modal */}
-      <Modal visible={Boolean(historyModal)} transparent animationType="slide">
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
-          <View style={{ maxHeight: '75%', backgroundColor: BG_COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 10 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ fontSize: 15, fontWeight: '800', color: BG_COLORS.navy }}>{historyModal?.title}</Text>
-              <TouchableOpacity onPress={() => setHistoryModal(null)}><X size={20} color={BG_COLORS.navy} /></TouchableOpacity>
-            </View>
-            <ScrollView contentContainerStyle={{ gap: 8 }}>
-              {(historyModal?.rows || []).length === 0 ? (
-                <Text style={{ color: BG_COLORS.muted, fontSize: 13 }}>No stock movements recorded.</Text>
-              ) : (
-                historyModal?.rows.map((m: any) => (
-                  <View key={m.id} style={{ borderBottomWidth: 1, borderBottomColor: BG_COLORS.border, paddingBottom: 6 }}>
-                    <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>{m.productName} ({m.movementType})</Text>
-                    <Text style={{ fontSize: 11.5, color: BG_COLORS.muted }}>
-                      {m.date} • Ref: {m.referenceNumber || m.referenceType} • {m.quantityIn > 0 ? `+${m.quantityIn}` : `-${m.quantityOut}`}
-                    </Text>
-                  </View>
-                ))
-              )}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
+          ))
+        )}
+      </ModalSheet>
     </ScreenShell>
   );
 }

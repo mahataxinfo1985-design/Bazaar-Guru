@@ -54,9 +54,14 @@ export default function InventoryTab() {
       setName('');
       setHsnOrSac('');
       setUnitPrice('0');
+      setPurchasePrice('0');
+      setUnit('PCS');
       setGstRate('18');
+      setCessRate('0');
       setStockQty('0');
+      setReorderLevel('5');
       setBarcode('');
+      setSku('');
       setAddOpen(true);
     }
     if (params.scan === '1') {
@@ -74,9 +79,14 @@ export default function InventoryTab() {
   const [hsnOrSac, setHsnOrSac] = useState('');
   const [hsnSuggestions, setHsnSuggestions] = useState<Array<{ code: string; description: string | null }>>([]);
   const [unitPrice, setUnitPrice] = useState('0');
+  const [purchasePrice, setPurchasePrice] = useState('0');
+  const [unit, setUnit] = useState('PCS');
   const [gstRate, setGstRate] = useState('18');
+  const [cessRate, setCessRate] = useState('0');
   const [stockQty, setStockQty] = useState('0');
+  const [reorderLevel, setReorderLevel] = useState('5');
   const [barcode, setBarcode] = useState('');
+  const [sku, setSku] = useState('');
   const [saving, setSaving] = useState(false);
 
   const items = useMemo(() => {
@@ -124,9 +134,14 @@ export default function InventoryTab() {
         hsnCode: itemType === 'goods' ? hsnOrSac.trim() : '',
         sacCode: itemType === 'service' ? hsnOrSac.trim() : undefined,
         unitPrice: Number(unitPrice || 0),
+        purchasePrice: Number(purchasePrice || 0),
+        unit: unit.trim() || 'PCS',
         gstRate: Number(gstRate || 18),
+        cess: Number(cessRate || 0),
         stockQty: itemType === 'service' ? 0 : Number(stockQty || 0),
+        reorderLevel: itemType === 'service' ? 0 : Number(reorderLevel || 5),
         barcode: barcode.trim() || undefined,
+        sku: sku.trim() || undefined,
       });
       setEditingItemId(null);
       setEditingVersion(undefined);
@@ -415,9 +430,14 @@ export default function InventoryTab() {
                       setName(item.name || '');
                       setHsnOrSac(item.itemType === 'service' ? item.sacCode || item.hsnCode || '' : item.hsnCode || '');
                       setUnitPrice(String(item.unitPrice || 0));
+                      setPurchasePrice(String(item.purchasePrice || 0));
+                      setUnit(item.unit || 'PCS');
                       setGstRate(String(item.gstRate ?? 18));
+                      setCessRate(String(item.cess ?? 0));
                       setStockQty(String(item.stockQty || 0));
+                      setReorderLevel(String(item.reorderLevel ?? 5));
                       setBarcode(item.barcode || '');
+                      setSku(item.sku || '');
                       setHsnSuggestions([]);
                       setAddOpen(true);
                     }}
@@ -516,14 +536,39 @@ export default function InventoryTab() {
               </TouchableOpacity>
             ))}
 
-            <BgInput label="Selling Rate (₹)" keyboardType="numeric" value={unitPrice} onChangeText={setUnitPrice} />
-            <BgInput label="GST %" keyboardType="numeric" value={gstRate} onChangeText={setGstRate} />
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <BgInput label="Selling Rate (₹)" keyboardType="numeric" value={unitPrice} onChangeText={setUnitPrice} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <BgInput label="Purchase Rate (₹)" keyboardType="numeric" value={purchasePrice} onChangeText={setPurchasePrice} />
+              </View>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <BgInput label="GST %" keyboardType="numeric" value={gstRate} onChangeText={setGstRate} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <BgInput label="Cess %" keyboardType="numeric" value={cessRate} onChangeText={setCessRate} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <BgInput label="Unit" value={unit} onChangeText={setUnit} placeholder="PCS" />
+              </View>
+            </View>
             {itemType === 'goods' ? (
               <>
-                <BgInput label="Opening Stock Qty" keyboardType="numeric" value={stockQty} onChangeText={setStockQty} />
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <View style={{ flex: 1 }}>
+                    <BgInput label="Opening Stock Qty" keyboardType="numeric" value={stockQty} onChangeText={setStockQty} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <BgInput label="Low Stock Alert" keyboardType="numeric" value={reorderLevel} onChangeText={setReorderLevel} />
+                  </View>
+                </View>
+                <BgInput label="SKU Code" value={sku} onChangeText={setSku} placeholder="Optional SKU" />
                 <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8 }}>
                   <View style={{ flex: 1 }}>
-                    <BgInput label="Barcode / SKU" value={barcode} onChangeText={setBarcode} placeholder="Optional barcode" />
+                    <BgInput label="Barcode" value={barcode} onChangeText={setBarcode} placeholder="Optional barcode" />
                   </View>
                   <OutlineButton
                     title="Scan"

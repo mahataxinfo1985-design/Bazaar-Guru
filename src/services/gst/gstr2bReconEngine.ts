@@ -106,6 +106,17 @@ export function parseGstr2bUpload(params: {
       return { lines: [], warnings, errors: ['Uploaded GSTR-2B JSON file is malformed or unreadable.'] };
     }
 
+    const sumItemField = (arr: any[] | undefined, keys: string[]): number => {
+      if (!Array.isArray(arr)) return 0;
+      return arr.reduce((s, row) => {
+        const src = row?.itm_det || row || {};
+        for (const k of keys) {
+          if (src[k] !== undefined && src[k] !== null) return s + Number(src[k] || 0);
+        }
+        return s;
+      }, 0);
+    };
+
     // 1) Official GSTN Portal JSON format: { data: { docdata: { b2b: [...], cdnr: [...] } } }
     const docdata = parsed?.data?.docdata || parsed?.docdata;
     let idx = 1;
@@ -114,13 +125,12 @@ export function parseGstr2bUpload(params: {
         const supGstin = String(sup.ctin || sup.gstin || '').trim().toUpperCase();
         const supName = sup.trdnm || sup.supplierName || '';
         for (const inv of sup.inv || []) {
-          const taxable = round2(
-            inv.txval ?? (Array.isArray(inv.items) ? inv.items.reduce((s: number, it: any) => s + Number(it.txval || 0), 0) : 0)
-          );
-          const igst = round2(inv.igst ?? (Array.isArray(inv.items) ? inv.items.reduce((s: number, it: any) => s + Number(it.igst || 0), 0) : 0));
-          const cgst = round2(inv.cgst ?? (Array.isArray(inv.items) ? inv.items.reduce((s: number, it: any) => s + Number(it.cgst || 0), 0) : 0));
-          const sgst = round2(inv.sgst ?? (Array.isArray(inv.items) ? inv.items.reduce((s: number, it: any) => s + Number(it.sgst || 0), 0) : 0));
-          const cess = round2(inv.cess ?? (Array.isArray(inv.items) ? inv.items.reduce((s: number, it: any) => s + Number(it.cess || 0), 0) : 0));
+          const lineArr = Array.isArray(inv.items) ? inv.items : Array.isArray(inv.itms) ? inv.itms : undefined;
+          const taxable = round2(inv.txval ?? sumItemField(lineArr, ['txval', 'taxableValue']));
+          const igst = round2(inv.igst ?? sumItemField(lineArr, ['igst', 'iamt']));
+          const cgst = round2(inv.cgst ?? sumItemField(lineArr, ['cgst', 'camt']));
+          const sgst = round2(inv.sgst ?? sumItemField(lineArr, ['sgst', 'samt']));
+          const cess = round2(inv.cess ?? sumItemField(lineArr, ['cess', 'csamt']));
           lines.push({
             lineNumber: idx++,
             supplierGstin: supGstin,
@@ -142,21 +152,24 @@ export function parseGstr2bUpload(params: {
         }
       }
       for (const sup of docdata.cdnr || []) {
-        const supGstin = String(sup.ctin || '').trim().toUpperCase();
-        const supName = sup.trdnm || '';
+        const supGstin = String(sup.ctin || sup.gstin || '').trim().toUpperCase();
+        const supName = sup.trdnm || sup.supplierName || '';
         for (const nt of sup.nt || []) {
-          const taxable = round2(nt.txval || 0);
-          const igst = round2(nt.igst || 0);
-          const cgst = round2(nt.cgst || 0);
-          const sgst = round2(nt.sgst || 0);
-          const cess = round2(nt.cess || 0);
+          const lineArr = Array.isArray(nt.items) ? nt.items : Array.isArray(nt.itms) ? nt.itms : undefined;
+          const taxable = round2(nt.txval ?? sumItemField(lineArr, ['txval', 'taxableValue']));
+          const igst = round2(nt.igst ?? sumItemField(lineArr, ['igst', 'iamt']));
+          const cgst = round2(nt.cgst ?? sumItemField(lineArr, ['cgst', 'camt']));
+          const sgst = round2(nt.sgst ?? sumItemField(lineArr, ['sgst', 'samt']));
+          const cess = round2(nt.cess ?? sumItemField(lineArr, ['cess', 'csamt']));
+          const rawTyp = String(nt.typ || nt.ntyp || 'CR').trim().toUpperCase();
+          const docType: 'CR' | 'DR' = rawTyp.startsWith('D') ? 'DR' : 'CR';
           lines.push({
             lineNumber: idx++,
             supplierGstin: supGstin,
             supplierName: supName,
-            docType: String(nt.typ || 'CR').toUpperCase() === 'D' ? 'DR' : 'CR',
-            invoiceNumber: String(nt.ntnum || '').trim(),
-            invoiceDate: normalizeDateStr(nt.dt),
+            docType,
+            invoiceNumber: String(nt.ntnum || nt.nt_num || nt.inum || '').trim(),
+            invoiceDate: normalizeDateStr(nt.dt || nt.nt_dt),
             placeOfSupply: nt.pos ? String(nt.pos) : undefined,
             reverseCharge: String(nt.rev || 'N').toUpperCase() === 'Y',
             itcAvailableFlag: String(nt.itcavl || 'Y').toUpperCase() === 'N' ? 'N' : 'Y',
@@ -188,18 +201,51 @@ export function parseGstr2bUpload(params: {
     const wb = params.buffer
       ? XLSX.read(params.buffer, { type: 'buffer' })
       : XLSX.read(params.textContent || '', { type: 'string' });
-    const firstSheetName = wb.SheetNames[0];
-    if (!firstSheetName) {
+    if (wb.SheetNames.length === 0) {
       return { lines: [], warnings, errors: ['Uploaded spreadsheet contains no sheets.'] };
     }
-    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[firstSheetName], { defval: '' });
-    if (rows.length === 0) {
-      warnings.push('No invoice rows found in the uploaded GSTR-2B sheet.');
-    }
-    rows.forEach((row, idx) => {
-      const mapped = mapFlat2bRow(row, idx + 1);
-      if (mapped) lines.push(mapped);
+    const candidateSheets = wb.SheetNames.filter((name) => {
+      const lc = name.trim().toLowerCase();
+      if (wb.SheetNames.length === 1) return true;
+      return (
+        lc === 'b2b' ||
+        lc === 'b2ba' ||
+        lc === 'cdnr' ||
+        lc === 'cdnra' ||
+        lc.includes('invoice') ||
+        lc.includes('2b') ||
+        lc.includes('data')
+      );
     });
+    const sheetsToRead = candidateSheets.length > 0 ? candidateSheets : [wb.SheetNames[0]];
+    let lineSeq = 1;
+    for (const sName of sheetsToRead) {
+      const sheet = wb.Sheets[sName];
+      const matrix = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: '' });
+      let headerRowIdx = 0;
+      for (let r = 0; r < Math.min(matrix.length, 15); r++) {
+        const cells = (matrix[r] || []).map((c) => String(c || '').trim().toLowerCase());
+        if (
+          cells.some((c) => c.includes('gstin') || c === 'ctin' || c === 'suppliergstin') &&
+          cells.some((c) => c.includes('invoice') || c.includes('note') || c === 'inum')
+        ) {
+          headerRowIdx = r;
+          break;
+        }
+      }
+      const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
+        range: headerRowIdx,
+        defval: '',
+      });
+      const defaultType = sName.toLowerCase().includes('cdn') ? 'CR' : 'INV';
+      for (const row of rows) {
+        const mapped = mapFlat2bRow(row, lineSeq++, defaultType);
+        if (mapped) lines.push(mapped);
+      }
+    }
+    if (lines.length === 0) {
+      warnings.push('No invoice rows found in the uploaded GSTR-2B sheets.');
+    }
   } else {
     return {
       lines: [],
@@ -234,7 +280,11 @@ function pickField(row: Record<string, unknown>, candidates: string[]): unknown 
   return undefined;
 }
 
-function mapFlat2bRow(row: Record<string, unknown>, lineNumber: number): ParsedGstr2bLine | null {
+function mapFlat2bRow(
+  row: Record<string, unknown>,
+  lineNumber: number,
+  fallbackDocType: 'INV' | 'CR' | 'DR' = 'INV'
+): ParsedGstr2bLine | null {
   const supGstin = String(
     pickField(row, ['supplierGstin', 'supplier_gstin', 'GSTIN of supplier', 'GSTIN', 'ctin']) || ''
   )
@@ -244,6 +294,13 @@ function mapFlat2bRow(row: Record<string, unknown>, lineNumber: number): ParsedG
     pickField(row, ['invoiceNumber', 'invoice_number', 'Invoice number', 'inum', 'Note number']) || ''
   ).trim();
   if (!supGstin && !invNo) return null;
+
+  const rawDocType = String(pickField(row, ['docType', 'Note type', 'typ']) || '').trim().toUpperCase();
+  const docType: 'INV' | 'CR' | 'DR' = rawDocType.startsWith('D')
+    ? 'DR'
+    : rawDocType.startsWith('C')
+      ? 'CR'
+      : fallbackDocType;
 
   const taxableValue = round2(
     Number(pickField(row, ['taxableValue', 'taxable_value', 'Taxable Value (₹)', 'Taxable Value', 'txval']) || 0)
@@ -257,7 +314,7 @@ function mapFlat2bRow(row: Record<string, unknown>, lineNumber: number): ParsedG
     lineNumber,
     supplierGstin: supGstin,
     supplierName: String(pickField(row, ['supplierName', 'supplier_name', 'Trade/Legal name', 'trdnm']) || '').trim(),
-    docType: String(pickField(row, ['docType', 'Note type', 'typ']) || 'INV').toUpperCase().startsWith('C') ? 'CR' : 'INV',
+    docType,
     invoiceNumber: invNo,
     invoiceDate: normalizeDateStr(pickField(row, ['invoiceDate', 'invoice_date', 'Invoice Date', 'dt'])),
     placeOfSupply: String(pickField(row, ['placeOfSupply', 'Place of supply', 'pos']) || '').trim() || undefined,
@@ -502,4 +559,46 @@ export function reconcileGstr2bAgainstBooks(params: {
     matches,
     warnings,
   };
+}
+
+export function buildGstr2bReconExportRows(matches: any[]): Array<Record<string, any>> {
+  return (matches || []).map((m: any) => ({
+    MatchId: m.id,
+    Status: m.status,
+    ItcDecision: m.itcClaimDecision || m.itc_decision || 'review_required',
+    SupplierGSTIN: m.line2b?.supplierGstin || m.bookSupplierGstin || '',
+    Gstr2bDocNo: m.line2b?.invoiceNumber || '',
+    Gstr2bDate: m.line2b?.invoiceDate || '',
+    Gstr2bTaxable: m.line2b?.taxableValue ?? 0,
+    Gstr2bTotalTax: m.line2b?.totalTax ?? 0,
+    BooksDocNo: m.bookDocNumber || '',
+    BooksDate: m.bookDocDate || '',
+    BooksTaxable: m.bookTaxableValue ?? 0,
+    BooksTotalTax: m.bookTotalTax ?? 0,
+    TaxableVariance: m.taxableDifference ?? 0,
+    TaxVariance: m.taxDifference ?? 0,
+    Notes: m.decisionNotes || (m.reasons || []).join('; '),
+  }));
+}
+
+export function buildGstr2bReconWorkbookBuffer(params: {
+  fileName: string;
+  period: string;
+  summary: Record<string, any>;
+  matches: any[];
+}): Buffer {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet([{ File: params.fileName, Period: params.period, ...params.summary }]),
+    'Summary'
+  );
+  const rows = buildGstr2bReconExportRows(params.matches);
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ Status: 'No lines matched' }]),
+    'Reconciliation_Lines'
+  );
+  const out = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  return Buffer.isBuffer(out) ? out : Buffer.from(out);
 }

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Plus, Search, Eye, Edit3, X, Trash2, IndianRupee, MoreHorizontal, Camera } from 'lucide-react';
 import { Invoice, Party, BusinessProfile } from '../../types';
 import ExportDropdown from '../../components/shared/ExportDropdown';
+import { isPurchaseScopeDocumentType } from '../../services/auth/rbacService';
 
 interface PurchaseRegisterViewProps {
   invoices: Invoice[];
@@ -38,8 +39,7 @@ export default function PurchaseRegisterView({
 
   const filteredPurchases = invoices.filter((inv) => {
     if (inv.deleted) return false;
-    const isPurchase = inv.type.includes('Purchase') || inv.type === 'Purchase Return';
-    if (!isPurchase) return false;
+    if (!isPurchaseScopeDocumentType(inv.type)) return false;
 
     const party = parties.find((p) => p.id === inv.partyId);
     const matchesSearch =

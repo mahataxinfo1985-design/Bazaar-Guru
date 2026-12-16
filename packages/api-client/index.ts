@@ -325,11 +325,66 @@ export function createBazaarApiClient(config: ApiClientConfig) {
 
     addCustomerBranch: (
       partyId: string,
-      payload: { branchName: string; address: string; state: string; pincode?: string }
+      payload: { branchName: string; address: string; state: string; pincode?: string; city?: string }
     ) =>
       request<{ branch: CustomerBranch }>('POST', `/api/customers/${encodeURIComponent(partyId)}/branches`, {
         body: payload,
       }),
+
+    deleteCustomerBranch: (partyId: string, branchId: string) =>
+      request<{ deleted: boolean }>(
+        'DELETE',
+        `/api/customers/${encodeURIComponent(partyId)}/branches/${encodeURIComponent(branchId)}`
+      ),
+
+    addCustomerGstRegistration: (
+      partyId: string,
+      payload: { gstin: string; registrationType?: string; branchId?: string; isDefault?: boolean }
+    ) =>
+      request<{ registration: PartyGstRegistration }>(
+        'POST',
+        `/api/customers/${encodeURIComponent(partyId)}/gst-registrations`,
+        { body: payload }
+      ),
+
+    deleteCustomerGstRegistration: (partyId: string, regId: string) =>
+      request<{ deleted: boolean }>(
+        'DELETE',
+        `/api/customers/${encodeURIComponent(partyId)}/gst-registrations/${encodeURIComponent(regId)}`
+      ),
+
+    addCustomerContact: (
+      partyId: string,
+      payload: { contactName: string; phone?: string; email?: string; role?: string; branchId?: string }
+    ) =>
+      request<{ contact: PartyContact }>(
+        'POST',
+        `/api/customers/${encodeURIComponent(partyId)}/contacts`,
+        { body: payload }
+      ),
+
+    createCustomerGroup: (payload: { name: string; description?: string }) =>
+      request<{ group: CustomerGroup }>('POST', '/api/customers/groups', { body: payload }),
+
+    assignCustomerToGroup: (groupId: string, partyId: string) =>
+      request<{ assigned: boolean }>(
+        'POST',
+        `/api/customers/groups/${encodeURIComponent(groupId)}/members`,
+        { body: { partyId } }
+      ),
+
+    removeCustomerFromGroup: (groupId: string, partyId: string) =>
+      request<{ removed: boolean }>(
+        'DELETE',
+        `/api/customers/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(partyId)}`
+      ),
+
+    setParentCustomer: (partyId: string, parentPartyId: string | null) =>
+      parentPartyId
+        ? request<{ party: any }>('PUT', `/api/customers/${encodeURIComponent(partyId)}/parent`, {
+            body: { parentPartyId },
+          })
+        : request<{ party: any }>('DELETE', `/api/customers/${encodeURIComponent(partyId)}/parent`),
 
     // Invoices, Purchases & Notes (Idempotent)
     createDocument: (
@@ -578,7 +633,7 @@ export function createBazaarApiClient(config: ApiClientConfig) {
     getStaffDocumentSignedUrl: (docId: string) =>
       request<{ signedUrl: string }>(
         'GET',
-        `/api/staff/clients/documents/${encodeURIComponent(docId)}/download`
+        `/api/staff/clients/documents/${encodeURIComponent(docId)}/signed-url`
       ),
 
     // External Client Portal views
@@ -985,23 +1040,61 @@ export function createBazaarApiClient(config: ApiClientConfig) {
       ),
 
     // 7. Offline-first GST Compliance, Returns Preparation, GSTR-2B & E-Way Prep
-    getGstDashboard: (params?: { period?: string; dateFrom?: string; dateTo?: string }) => {
+    downloadGstBinary: async (relativePath: string): Promise<{ filename: string; mimeType: string; bytes: Uint8Array }> => {
+      const token = await config.getAccessToken();
+      if (!token) throw new ApiClientError('Authentication token is missing or expired.', 401, 'NO_SESSION');
+      const bizId = config.getBusinessId();
+      const baseUrl = config.baseUrl.replace(/\/$/, '');
+      const cleanPath = relativePath.startsWith('/') ? relativePath : `/${relativePath}`;
+      const res = await fetch(`${baseUrl}${cleanPath}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(bizId ? { 'x-business-id': bizId } : {}),
+        },
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new ApiClientError(err?.error || `Export failed (${res.status})`, res.status, err?.code);
+      }
+      const ab = await res.arrayBuffer();
+      const disp = res.headers.get('content-disposition') || '';
+      const match = disp.match(/filename="([^"]+)"/);
+      return {
+        filename: match?.[1] || `GST_Export_${Date.now()}`,
+        mimeType: res.headers.get('content-type') || 'application/octet-stream',
+        bytes: new Uint8Array(ab),
+      };
+    },
+    getGstDashboard: (params?: { period?: string; dateFrom?: string; dateTo?: string; registrationGstin?: string }) => {
       const qs = new URLSearchParams();
       if (params?.period) qs.set('period', params.period);
       if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
       if (params?.dateTo) qs.set('dateTo', params.dateTo);
+      if (params?.registrationGstin) qs.set('registrationGstin', params.registrationGstin);
       const q = qs.toString();
       return request<any>('GET', `/api/gst/dashboard${q ? `?${q}` : ''}`);
     },
+    listGstRegistrations: () => request<{ registrations: any[] }>('GET', '/api/gst/registrations'),
+    saveGstRegistration: (payload: Record<string, any>) =>
+      request<{ registration: any }>('POST', '/api/gst/registrations', { body: payload }),
+    deleteGstRegistration: (id: string) =>
+      request<{ deleted: boolean }>('DELETE', `/api/gst/registrations/${encodeURIComponent(id)}`),
     previewGstReturn: (
-      returnType: 'GSTR1' | 'GSTR3B' | 'GSTR4' | 'GSTR9',
-      params?: { period?: string; dateFrom?: string; dateTo?: string; financialYear?: string }
+      returnType: 'GSTR1' | 'GSTR3B' | 'GSTR4' | 'GSTR9' | 'GSTR9C',
+      params?: {
+        period?: string;
+        dateFrom?: string;
+        dateTo?: string;
+        financialYear?: string;
+        registrationGstin?: string;
+      }
     ) => {
       const qs = new URLSearchParams();
       if (params?.period) qs.set('period', params.period);
       if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
       if (params?.dateTo) qs.set('dateTo', params.dateTo);
       if (params?.financialYear) qs.set('financialYear', params.financialYear);
+      if (params?.registrationGstin) qs.set('registrationGstin', params.registrationGstin);
       const q = qs.toString();
       return request<{ returnType: string; preparationOnly: boolean; data: any }>(
         'GET',
@@ -1011,9 +1104,29 @@ export function createBazaarApiClient(config: ApiClientConfig) {
     listGstReturnDrafts: () => request<{ drafts: any[] }>('GET', '/api/gst/returns/drafts'),
     saveGstReturnDraft: (payload: Record<string, any>) =>
       request<{ draft: any }>('POST', '/api/gst/returns/drafts', { body: payload }),
+    transitionGstReturnStatus: (id: string, status: 'draft' | 'reviewed' | 'locked') =>
+      request<{ draft: any }>('POST', `/api/gst/returns/drafts/${encodeURIComponent(id)}/status`, {
+        body: { status },
+      }),
+    getGstRegisters: (
+      type: string,
+      params?: { dateFrom?: string; dateTo?: string; partyId?: string; registrationGstin?: string }
+    ) => {
+      const qs = new URLSearchParams({ type });
+      if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
+      if (params?.dateTo) qs.set('dateTo', params.dateTo);
+      if (params?.partyId) qs.set('partyId', params.partyId);
+      if (params?.registrationGstin) qs.set('registrationGstin', params.registrationGstin);
+      return request<{ registerType: string; rows: any[]; summary: any }>(
+        'GET',
+        `/api/gst/registers?${qs.toString()}`
+      );
+    },
     listGstLuts: () => request<{ luts: any[] }>('GET', '/api/gst/luts'),
     saveGstLut: (payload: Record<string, any>) =>
       request<{ lut: any }>('POST', '/api/gst/luts', { body: payload }),
+    deleteGstLut: (id: string) =>
+      request<{ deleted: boolean }>('DELETE', `/api/gst/luts/${encodeURIComponent(id)}`),
     listGstChallans: () => request<{ challans: any[] }>('GET', '/api/gst/challans'),
     saveGstChallan: (payload: Record<string, any>) =>
       request<{ challan: any }>('POST', '/api/gst/challans', { body: payload }),
@@ -1022,13 +1135,21 @@ export function createBazaarApiClient(config: ApiClientConfig) {
     listEwayBills: () => request<{ ewayBills: any[] }>('GET', '/api/gst/eway-bills'),
     saveEwayBillPrep: (payload: Record<string, any>) =>
       request<{ ewayBill: any }>('POST', '/api/gst/eway-bills', { body: payload }),
+    deleteEwayBillPrep: (id: string) =>
+      request<{ deleted: boolean }>('DELETE', `/api/gst/eway-bills/${encodeURIComponent(id)}`),
     listGstMasterRates: () => request<{ rates: any[] }>('GET', '/api/gst/master/rates'),
     saveGstMasterRate: (payload: Record<string, any>) =>
       request<{ rate: any }>('POST', '/api/gst/master/rates', { body: payload }),
     validateGstinOffline: (gstin: string, strictChecksum = true) =>
       request<any>('POST', '/api/gst/validate-gstin', { body: { gstin, strictChecksum } }),
     listGstr2bBatches: () => request<{ batches: any[] }>('GET', '/api/gst/gstr2b/batches'),
+    getGstr2bBatch: (id: string) =>
+      request<{ batch: any }>('GET', `/api/gst/gstr2b/batches/${encodeURIComponent(id)}`),
     importGstr2b: (payload: Record<string, any>) =>
       request<any>('POST', '/api/gst/gstr2b/import', { body: payload, timeoutMs: 45000 }),
+    resolveGstr2bMatch: (matchId: string, patch: Record<string, any>) =>
+      request<{ match: any }>('PATCH', `/api/gst/gstr2b/matches/${encodeURIComponent(matchId)}`, {
+        body: patch,
+      }),
   };
 }

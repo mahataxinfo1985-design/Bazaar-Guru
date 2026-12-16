@@ -1,7 +1,10 @@
 import React from 'react';
 import {
   ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -11,7 +14,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Building2, Check, Lock, WifiOff, X } from 'lucide-react-native';
 import { BG_COLORS, BG_RADIUS, BG_SPACING } from '../theme/tokens';
 import type { UserBusinessEntry } from '../providers/AuthBusinessProvider';
@@ -41,14 +44,16 @@ export function ScreenShell({
   scroll = true,
   isOnline = true,
   lastSyncedAt = null,
+  keyboardAvoiding = true,
 }: {
   children: React.ReactNode;
   scroll?: boolean;
   isOnline?: boolean;
   lastSyncedAt?: string | null;
+  keyboardAvoiding?: boolean;
 }) {
-  return (
-    <SafeAreaView style={styles.safe} edges={['left', 'right', 'bottom']}>
+  const inner = (
+    <>
       <ConnectionBanner isOnline={isOnline} lastSyncedAt={lastSyncedAt} />
       {scroll ? (
         <ScrollView
@@ -60,6 +65,21 @@ export function ScreenShell({
         </ScrollView>
       ) : (
         <View style={[styles.flex, styles.scrollContent]}>{children}</View>
+      )}
+    </>
+  );
+
+  return (
+    <SafeAreaView style={styles.safe} edges={['left', 'right', 'bottom']}>
+      {keyboardAvoiding ? (
+        <KeyboardAvoidingView
+          style={styles.flex}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          {inner}
+        </KeyboardAvoidingView>
+      ) : (
+        inner
       )}
     </SafeAreaView>
   );
@@ -112,6 +132,9 @@ export function PrimaryButton({
 }) {
   return (
     <TouchableOpacity
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityState={{ disabled: Boolean(disabled || loading), busy: Boolean(loading) }}
       activeOpacity={0.8}
       disabled={disabled || loading}
       onPress={onPress}
@@ -147,6 +170,9 @@ export function OutlineButton({
 }) {
   return (
     <TouchableOpacity
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityState={{ disabled: Boolean(disabled) }}
       activeOpacity={0.8}
       disabled={disabled}
       onPress={onPress}
@@ -214,26 +240,39 @@ export function BusinessSelectorModal({
   onSelect: (businessId: string) => void;
   onClose: () => void;
 }) {
+  const insets = useSafeAreaInsets();
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="slide" statusBarTranslucent onRequestClose={onClose}>
       <Pressable style={styles.modalBackdrop} onPress={onClose}>
-        <Pressable style={styles.modalSheet} onPress={() => {}}>
+        <Pressable
+          style={[styles.modalSheet, { paddingBottom: Math.max(insets.bottom, 18) }]}
+          onPress={() => {}}
+          accessibilityViewIsModal
+        >
           <View style={styles.modalHeader}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <Building2 size={18} color={BG_COLORS.blue} />
               <Text style={styles.modalTitle}>Switch Business Workspace</Text>
             </View>
-            <TouchableOpacity onPress={onClose}>
+            <TouchableOpacity
+              onPress={onClose}
+              style={styles.closeIconBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Close business switcher"
+            >
               <X size={20} color={BG_COLORS.muted} />
             </TouchableOpacity>
           </View>
-          <ScrollView style={{ maxHeight: 360 }}>
+          <ScrollView style={{ maxHeight: 360 }} keyboardShouldPersistTaps="handled">
             {businesses.map((b) => {
               const selected = b.businessId === activeBusinessId;
               return (
                 <TouchableOpacity
                   key={b.businessId}
                   onPress={() => onSelect(b.businessId)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  accessibilityLabel={`${b.name}, role ${b.role}`}
                   style={[
                     styles.bizRow,
                     selected && { backgroundColor: BG_COLORS.blueSoft, borderColor: BG_COLORS.blue },
@@ -256,16 +295,18 @@ export function BusinessSelectorModal({
 
 export function BiometricLockOverlay({
   visible,
+  error,
   onUnlock,
   onSignOut,
 }: {
   visible: boolean;
+  error?: string | null;
   onUnlock: () => void;
   onSignOut: () => void;
 }) {
   if (!visible) return null;
   return (
-    <Modal visible={visible} animationType="fade" transparent={false}>
+    <Modal visible={visible} animationType="fade" transparent={false} onRequestClose={() => {}}>
       <SafeAreaView style={[styles.safe, { justifyContent: 'center', alignItems: 'center', padding: 24 }]}>
         <View style={[styles.card, { width: '100%', maxWidth: 360, alignItems: 'center', gap: 14 }]}>
           <View
@@ -286,9 +327,25 @@ export function BiometricLockOverlay({
           <Text style={{ fontSize: 13, color: BG_COLORS.muted, textAlign: 'center' }}>
             Verify Face ID, Fingerprint, or device passcode to continue accessing your business workspace.
           </Text>
+          {error ? (
+            <View style={{ width: '100%', backgroundColor: BG_COLORS.redSoft, borderRadius: 8, padding: 10 }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.red, textAlign: 'center' }}>
+                {error}
+              </Text>
+            </View>
+          ) : null}
           <View style={{ width: '100%', gap: 10 }}>
             <PrimaryButton title="Unlock Workspace" onPress={onUnlock} />
-            <OutlineButton title="Sign Out Instead" color={BG_COLORS.red} onPress={onSignOut} />
+            <OutlineButton
+              title="Sign Out Instead"
+              color={BG_COLORS.red}
+              onPress={() =>
+                Alert.alert('Sign Out?', 'Clear your session from this device?', [
+                  { text: 'Cancel', style: 'cancel' },
+                  { text: 'Sign Out', style: 'destructive', onPress: onSignOut },
+                ])
+              }
+            />
           </View>
         </View>
       </SafeAreaView>
@@ -328,6 +385,7 @@ const styles = StyleSheet.create({
   sectionTitle: { fontSize: 17, fontWeight: '800', color: BG_COLORS.navy },
   sectionSub: { fontSize: 12, color: BG_COLORS.muted, marginTop: 2 },
   primaryBtn: {
+    minHeight: 44,
     borderRadius: BG_RADIUS.sm,
     paddingVertical: 11,
     paddingHorizontal: 16,
@@ -336,6 +394,7 @@ const styles = StyleSheet.create({
   },
   primaryBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
   outlineBtn: {
+    minHeight: 44,
     borderRadius: BG_RADIUS.sm,
     borderWidth: 1,
     borderColor: BG_COLORS.border,
@@ -387,7 +446,15 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   modalTitle: { fontSize: 16, fontWeight: '800', color: BG_COLORS.navy },
+  closeIconBtn: {
+    minWidth: 44,
+    minHeight: 44,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   bizRow: {
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     padding: 12,

@@ -3,6 +3,7 @@ import * as XLSX from 'xlsx';
 import { getSupabaseAdmin } from '../lib/supabaseAdmin';
 import { ConcurrencyError, ConcurrencyService, SupabaseConcurrencyStore } from './concurrencyService';
 import { round2, safeAdd, safeSub, safeMul } from '../../src/utils/decimal';
+import { buildGstRegisterRows, type GstRegisterType } from '../../src/utils/gstDocumentFilter';
 import {
   generateProfitAndLoss,
   generateBalanceSheet,
@@ -2932,34 +2933,16 @@ export class ParityOperationsService {
         };
       }
       case 'registers': {
-        const regType = filters?.registerType || 'sales';
-        const partyById = new Map(parties.map((p) => [p.id, p]));
-        if (regType === 'expenses') {
-          return {
-            category,
-            dateRange: { dateFrom, dateTo },
-            data: { registerType: 'expenses', rows: expenses },
-          };
-        }
-        const rows = invoices
-          .filter((inv) =>
-            regType === 'purchase'
-              ? inv.type === 'Purchase Invoice' || inv.type === 'Debit Note'
-              : inv.type !== 'Purchase Invoice' && inv.type !== 'Debit Note'
-          )
-          .map((inv) => ({
-            id: inv.id,
-            invoiceNumber: inv.invoiceNumber,
-            date: inv.date,
-            type: inv.type,
-            partyName: partyById.get(inv.partyId)?.name || 'Party',
-            gstin: partyById.get(inv.partyId)?.gstin || '',
-            taxableAmount: inv.taxableAmount,
-            gstTotal: round2(safeAdd(inv.cgst, inv.sgst, inv.igst)),
-            grandTotal: inv.grandTotal,
-            balanceDue: inv.balanceDue,
-            paymentStatus: inv.paymentStatus,
-          }));
+        const regType = (filters?.registerType || 'sales') as GstRegisterType;
+        const rows = buildGstRegisterRows({
+          registerType: regType,
+          invoices: invoicesAll,
+          expenses: expensesAll,
+          parties,
+          dateFrom,
+          dateTo,
+          partyId: filters?.partyId,
+        });
         return {
           category,
           dateRange: { dateFrom, dateTo },
@@ -2994,11 +2977,19 @@ export class ParityOperationsService {
         const flattenSec = (secName: string, sec: any) =>
           (sec?.lines || []).map((l: any) => ({ Section: secName, Code: l.accountCode, Account: l.accountName, Amount: l.amount }));
         rows = [
-          ...flattenSec('Current Assets', data.assets?.currentAssets),
+          ...flattenSec('Cash & Bank', data.assets?.cashAndBank),
+          ...flattenSec('Accounts Receivable', data.assets?.accountsReceivable),
+          ...flattenSec('Inventory', data.assets?.inventory),
+          ...flattenSec('Other Current Assets & GST Input', data.assets?.otherCurrentAssets),
           ...flattenSec('Fixed Assets', data.assets?.fixedAssets),
-          ...flattenSec('Current Liabilities', data.liabilities?.currentLiabilities),
-          ...flattenSec('Loans & Long-Term Liabilities', data.liabilities?.longTermLiabilities),
-          ...flattenSec('Equity', data.equity),
+          ...flattenSec('Accounts Payable', data.liabilities?.accountsPayable),
+          ...flattenSec('GST Output Liabilities', data.liabilities?.gstLiabilities),
+          ...flattenSec('Loans & Borrowings', data.liabilities?.loans),
+          ...flattenSec('Other Current Liabilities', data.liabilities?.otherCurrentLiabilities),
+          ...flattenSec('Owner Capital', data.equity?.ownerCapital),
+          ...flattenSec('Drawings', data.equity?.drawings),
+          ...flattenSec('Retained Earnings', data.equity?.retainedEarnings),
+          { Section: 'Equity', Code: '', Account: 'Current Period Net Profit', Amount: data.equity?.currentPeriodProfit || 0 },
           { Section: 'Summary', Code: '', Account: 'Total Assets', Amount: data.assets?.totalAssets || 0 },
           { Section: 'Summary', Code: '', Account: 'Total Liabilities & Equity', Amount: data.totalLiabilitiesAndEquity || 0 },
         ];
@@ -3006,11 +2997,11 @@ export class ParityOperationsService {
       }
       case 'cash_flow':
         rows = [
-          { Category: 'Opening Balance', Line: 'Opening Cash & Bank', Amount: data.openingCashBalance },
-          { Category: 'Operating', Line: 'Net Operating Cash Flow', Amount: data.operatingActivities?.netOperatingCash || 0 },
-          { Category: 'Investing', Line: 'Net Investing Cash Flow', Amount: data.investingActivities?.netInvestingCash || 0 },
-          { Category: 'Financing', Line: 'Net Financing Cash Flow', Amount: data.financingActivities?.netFinancingCash || 0 },
-          { Category: 'Closing Balance', Line: 'Closing Cash & Bank', Amount: data.closingCashBalance },
+          { Category: 'Opening Balance', Line: 'Opening Cash & Bank', Amount: data.openingCashAndBank ?? data.openingCashBalance ?? 0 },
+          { Category: 'Operating', Line: 'Net Operating Cash Flow', Amount: data.operatingActivities?.netCashFlow ?? data.operatingActivities?.netOperatingCash ?? 0 },
+          { Category: 'Investing', Line: 'Net Investing Cash Flow', Amount: data.investingActivities?.netCashFlow ?? data.investingActivities?.netInvestingCash ?? 0 },
+          { Category: 'Financing', Line: 'Net Financing Cash Flow', Amount: data.financingActivities?.netCashFlow ?? data.financingActivities?.netFinancingCash ?? 0 },
+          { Category: 'Closing Balance', Line: 'Closing Cash & Bank', Amount: data.closingCashAndBank ?? data.closingCashBalance ?? 0 },
         ];
         break;
       case 'daybook':
@@ -3028,9 +3019,9 @@ export class ParityOperationsService {
         rows = (data?.rows || []).map((r: any) => ({
           Code: r.accountCode,
           Account: r.accountName,
-          Type: r.accountType,
-          Debit: r.debitBalance,
-          Credit: r.creditBalance,
+          Type: r.type ?? r.accountType ?? '',
+          Debit: r.debit ?? r.debitBalance ?? 0,
+          Credit: r.credit ?? r.creditBalance ?? 0,
         }));
         break;
       case 'general_ledger':
@@ -3051,7 +3042,7 @@ export class ParityOperationsService {
           Revenue: r.salesRevenue,
           COGS: r.costOfGoodsSold,
           GrossProfit: r.grossProfit,
-          MarginPct: r.profitMarginPercentage,
+          MarginPct: r.grossMarginPercentage ?? r.profitMarginPercentage ?? 0,
         }));
         break;
       case 'tax':

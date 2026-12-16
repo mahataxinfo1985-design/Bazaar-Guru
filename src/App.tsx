@@ -82,6 +82,7 @@ import {
 } from './services/accounting/journalEngine';
 import { safeAdd, safeSub } from './utils/decimal';
 import { exportInvoicesExcel, exportInvoicesCSV, exportBulkInvoicesJSON } from './utils/exportHelpers';
+import { isPostedPurchaseDocument, isPostedSalesDocument } from './utils/gstDocumentFilter';
 import { validateProductViaBackend, validateDocumentViaBackend } from './services/hsn/hsnClientService';
 
 // Supabase
@@ -3005,10 +3006,11 @@ export default function App() {
               accounts={accounts}
               journalEntries={journalEntries}
               customerGroups={customerGroups}
-              onExportSalesExcel={() => exportInvoicesExcel(invoices.filter(i => i.type !== 'Purchase Invoice'), 'Sales_Invoices')}
-              onExportSalesCSV={() => exportInvoicesCSV(invoices.filter(i => i.type !== 'Purchase Invoice'), 'Sales_Invoices')}
-              onExportPurchaseExcel={() => exportInvoicesExcel(invoices.filter(i => i.type === 'Purchase Invoice'), 'Purchase_Bills')}
-              onExportPurchaseCSV={() => exportInvoicesCSV(invoices.filter(i => i.type === 'Purchase Invoice'), 'Purchase_Bills')}
+              userRole={activeBusinessRole}
+              onExportSalesExcel={() => exportInvoicesExcel(invoices.filter(isPostedSalesDocument), 'Sales_Invoices')}
+              onExportSalesCSV={() => exportInvoicesCSV(invoices.filter(isPostedSalesDocument), 'Sales_Invoices')}
+              onExportPurchaseExcel={() => exportInvoicesExcel(invoices.filter(isPostedPurchaseDocument), 'Purchase_Bills')}
+              onExportPurchaseCSV={() => exportInvoicesCSV(invoices.filter(isPostedPurchaseDocument), 'Purchase_Bills')}
             />
           )}
 

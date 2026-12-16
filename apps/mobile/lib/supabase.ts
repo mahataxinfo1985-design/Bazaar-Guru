@@ -13,13 +13,26 @@ export const SUPABASE_ANON_KEY =
 
 // SecureStore enforces a ~2048-byte limit per key on some Android/iOS builds,
 // so we chunk large Supabase session JSON securely across SecureStore entries.
+// On Expo Web, use standard browser localStorage so reload preserves Supabase auth sessions.
 const CHUNK_SIZE = 1800;
-const webMemoryFallback = new Map<string, string>();
+const webSsrFallback = new Map<string, string>();
+
+function getWebStorage(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage;
+    }
+  } catch {
+    // ignore storage access blocks
+  }
+  return null;
+}
 
 const ExpoSecureStoreAdapter = {
   async getItem(key: string): Promise<string | null> {
     if (Platform.OS === 'web') {
-      return webMemoryFallback.get(key) ?? null;
+      const store = getWebStorage();
+      return store ? store.getItem(key) : (webSsrFallback.get(key) ?? null);
     }
     const countRaw = await SecureStore.getItemAsync(`${key}_chunks`);
     if (!countRaw) {
@@ -38,25 +51,42 @@ const ExpoSecureStoreAdapter = {
 
   async setItem(key: string, value: string): Promise<void> {
     if (Platform.OS === 'web') {
-      webMemoryFallback.set(key, value);
+      const store = getWebStorage();
+      if (store) store.setItem(key, value);
+      else webSsrFallback.set(key, value);
       return;
     }
-    await this.removeItem(key);
+    const prevCountRaw = await SecureStore.getItemAsync(`${key}_chunks`);
+    const prevCount = Number(prevCountRaw || 0);
     if (value.length <= CHUNK_SIZE) {
       await SecureStore.setItemAsync(key, value);
+      await SecureStore.deleteItemAsync(`${key}_chunks`).catch(() => {});
+      if (Number.isFinite(prevCount) && prevCount > 0) {
+        for (let i = 0; i < prevCount; i++) {
+          await SecureStore.deleteItemAsync(`${key}_${i}`).catch(() => {});
+        }
+      }
       return;
     }
     const chunks = Math.ceil(value.length / CHUNK_SIZE);
-    await SecureStore.setItemAsync(`${key}_chunks`, String(chunks));
     for (let i = 0; i < chunks; i++) {
       const slice = value.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
       await SecureStore.setItemAsync(`${key}_${i}`, slice);
+    }
+    await SecureStore.setItemAsync(`${key}_chunks`, String(chunks));
+    await SecureStore.deleteItemAsync(key).catch(() => {});
+    if (Number.isFinite(prevCount) && prevCount > chunks) {
+      for (let i = chunks; i < prevCount; i++) {
+        await SecureStore.deleteItemAsync(`${key}_${i}`).catch(() => {});
+      }
     }
   },
 
   async removeItem(key: string): Promise<void> {
     if (Platform.OS === 'web') {
-      webMemoryFallback.delete(key);
+      const store = getWebStorage();
+      if (store) store.removeItem(key);
+      else webSsrFallback.delete(key);
       return;
     }
     const countRaw = await SecureStore.getItemAsync(`${key}_chunks`);

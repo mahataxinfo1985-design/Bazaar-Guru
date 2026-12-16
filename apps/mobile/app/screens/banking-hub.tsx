@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Modal,
   RefreshControl,
   ScrollView,
   Text,
@@ -13,13 +12,15 @@ import { useLocalSearchParams } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowLeftRight, CheckCircle2, FileSpreadsheet, Landmark, Plus, X } from 'lucide-react-native';
+import { ArrowLeftRight, CheckCircle2, FileSpreadsheet, Landmark, Plus } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
 import { generateIdempotencyKey } from '@api-client';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { mobileApi } from '../../lib/api';
 import { BG_COLORS } from '../../theme/tokens';
 import { Badge, BgCard, BgInput, OutlineButton, PrimaryButton, ScreenShell, SectionHeader } from '../../components/ui';
+import { ModalSheet } from '../../components/ModalSheet';
+import { SearchableSelectField } from '../../components/SearchableSelectModal';
 
 type BankTab = 'cheques' | 'transfers' | 'statements' | 'reconcile';
 
@@ -394,6 +395,7 @@ export default function BankingHubScreen() {
       ) : (
         <ScrollView
           style={{ flex: 1 }}
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ gap: 12, paddingBottom: 32 }}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void loadOverview(); }} />}
         >
@@ -589,140 +591,109 @@ export default function BankingHubScreen() {
         </ScrollView>
       )}
 
-      {/* Bank Account Modal */}
-      <Modal visible={bankModal} transparent animationType="slide">
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
-          <View style={{ backgroundColor: BG_COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 10 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>Add Bank Account</Text>
-              <TouchableOpacity onPress={() => setBankModal(false)}><X size={20} color={BG_COLORS.navy} /></TouchableOpacity>
-            </View>
-            <BgInput label="Account Title *" value={bName} onChangeText={setBName} placeholder="e.g. HDFC Current" />
-            <BgInput label="Bank Name *" value={bBank} onChangeText={setBBank} placeholder="e.g. HDFC Bank" />
-            <BgInput label="Account Number *" value={bNum} onChangeText={setBNum} />
-            <BgInput label="IFSC Code" value={bIfsc} onChangeText={setBIfsc} autoCapitalize="characters" />
-            <BgInput label="Opening Balance" value={bOpen} onChangeText={setBOpen} keyboardType="numeric" />
-            <PrimaryButton title="Save Bank Account" loading={busy} onPress={saveBankAcc} />
-          </View>
-        </View>
-      </Modal>
+      <ModalSheet visible={bankModal} title="Add Bank Account" onClose={() => setBankModal(false)}>
+        <BgInput label="Account Title *" value={bName} onChangeText={setBName} placeholder="e.g. HDFC Current" />
+        <BgInput label="Bank Name *" value={bBank} onChangeText={setBBank} placeholder="e.g. HDFC Bank" />
+        <BgInput label="Account Number *" value={bNum} onChangeText={setBNum} />
+        <BgInput label="IFSC Code" value={bIfsc} onChangeText={setBIfsc} autoCapitalize="characters" />
+        <BgInput label="Opening Balance" value={bOpen} onChangeText={setBOpen} keyboardType="numeric" />
+        <PrimaryButton title="Save Bank Account" loading={busy} onPress={saveBankAcc} />
+      </ModalSheet>
 
-      {/* Cash Account Modal */}
-      <Modal visible={cashModal} transparent animationType="slide">
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
-          <View style={{ backgroundColor: BG_COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 10 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>Add Cash Register / Drawer</Text>
-              <TouchableOpacity onPress={() => setCashModal(false)}><X size={20} color={BG_COLORS.navy} /></TouchableOpacity>
-            </View>
-            <BgInput label="Cash Account Name *" value={cName} onChangeText={setCName} placeholder="e.g. Petty Cash" />
-            <BgInput label="Opening Balance" value={cOpen} onChangeText={setCOpen} keyboardType="numeric" />
-            <PrimaryButton title="Save Cash Account" loading={busy} onPress={saveCashAcc} />
-          </View>
-        </View>
-      </Modal>
+      <ModalSheet visible={cashModal} title="Add Cash Register / Drawer" onClose={() => setCashModal(false)}>
+        <BgInput label="Cash Account Name *" value={cName} onChangeText={setCName} placeholder="e.g. Petty Cash" />
+        <BgInput label="Opening Balance" value={cOpen} onChangeText={setCOpen} keyboardType="numeric" />
+        <PrimaryButton title="Save Cash Account" loading={busy} onPress={saveCashAcc} />
+      </ModalSheet>
 
-      {/* Cheque Modal */}
-      <Modal visible={chequeModal} transparent animationType="slide">
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
-          <ScrollView style={{ maxHeight: '85%', backgroundColor: BG_COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20 }} contentContainerStyle={{ padding: 18, gap: 10 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>Record Cheque</Text>
-              <TouchableOpacity onPress={() => setChequeModal(false)}><X size={20} color={BG_COLORS.navy} /></TouchableOpacity>
-            </View>
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              {(['received', 'issued'] as const).map((t) => (
-                <TouchableOpacity
-                  key={t}
-                  onPress={() => setChqType(t)}
-                  style={{ flex: 1, paddingVertical: 9, borderRadius: 8, borderWidth: 1, borderColor: chqType === t ? BG_COLORS.blue : BG_COLORS.border, backgroundColor: chqType === t ? BG_COLORS.blueSoft : BG_COLORS.white, alignItems: 'center' }}
-                >
-                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: BG_COLORS.navy }}>{t === 'received' ? 'Cheque Received' : 'Cheque Issued'}</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-            <BgInput label="Cheque Number *" value={chqNo} onChangeText={setChqNo} />
-            <BgInput label="Party Name *" value={chqParty} onChangeText={setChqParty} />
-            <BgInput label="Amount (INR) *" value={chqAmt} onChangeText={setChqAmt} keyboardType="numeric" />
-            <BgInput label="Cheque Date (YYYY-MM-DD)" value={chqDate} onChangeText={setChqDate} />
-            <BgInput label="Drawee Bank Name" value={chqBank} onChangeText={setChqBank} />
-            <PrimaryButton title="Save Cheque" loading={busy} onPress={saveCheque} />
-          </ScrollView>
+      <ModalSheet visible={chequeModal} title="Record Cheque" onClose={() => setChequeModal(false)}>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          {(['received', 'issued'] as const).map((t) => (
+            <TouchableOpacity
+              key={t}
+              onPress={() => setChqType(t)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: chqType === t }}
+              style={{ flex: 1, minHeight: 44, justifyContent: 'center', paddingVertical: 9, borderRadius: 8, borderWidth: 1, borderColor: chqType === t ? BG_COLORS.blue : BG_COLORS.border, backgroundColor: chqType === t ? BG_COLORS.blueSoft : BG_COLORS.white, alignItems: 'center' }}
+            >
+              <Text style={{ fontSize: 12.5, fontWeight: '700', color: BG_COLORS.navy }}>{t === 'received' ? 'Cheque Received' : 'Cheque Issued'}</Text>
+            </TouchableOpacity>
+          ))}
         </View>
-      </Modal>
+        <BgInput label="Cheque Number *" value={chqNo} onChangeText={setChqNo} />
+        <BgInput label="Party Name *" value={chqParty} onChangeText={setChqParty} />
+        <BgInput label="Amount (INR) *" value={chqAmt} onChangeText={setChqAmt} keyboardType="numeric" />
+        <BgInput label="Cheque Date (YYYY-MM-DD)" value={chqDate} onChangeText={setChqDate} />
+        <BgInput label="Drawee Bank Name" value={chqBank} onChangeText={setChqBank} />
+        <PrimaryButton title="Save Cheque" loading={busy} onPress={saveCheque} />
+      </ModalSheet>
 
-      {/* Bounce Cheque Modal */}
-      <Modal visible={Boolean(bounceTarget)} transparent animationType="slide">
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
-          <View style={{ backgroundColor: BG_COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 10 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.red }}>Process Cheque Bounce #{bounceTarget?.chequeNumber}</Text>
-              <TouchableOpacity onPress={() => setBounceTarget(null)}><X size={20} color={BG_COLORS.navy} /></TouchableOpacity>
-            </View>
-            <Text style={{ fontSize: 12, color: BG_COLORS.muted }}>
-              Automatically creates reversal journal entries, posts bank charges, and reopens linked invoice balances.
-            </Text>
-            <BgInput label="Bounce Reason *" value={bounceReason} onChangeText={setBounceReason} />
-            <BgInput label="Bank Penalty Charges (INR)" value={bounceCharges} onChangeText={setBounceCharges} keyboardType="numeric" />
-            <PrimaryButton title="Confirm Bounce & Post Reversal" loading={busy} color={BG_COLORS.red} onPress={confirmBounce} />
-          </View>
-        </View>
-      </Modal>
+      <ModalSheet
+        visible={Boolean(bounceTarget)}
+        title={`Process Cheque Bounce #${bounceTarget?.chequeNumber || ''}`}
+        headerColor={BG_COLORS.red}
+        onClose={() => setBounceTarget(null)}
+      >
+        <Text style={{ fontSize: 12, color: BG_COLORS.muted }}>
+          Automatically creates reversal journal entries, posts bank charges, and reopens linked invoice balances.
+        </Text>
+        <BgInput label="Bounce Reason *" value={bounceReason} onChangeText={setBounceReason} />
+        <BgInput label="Bank Penalty Charges (INR)" value={bounceCharges} onChangeText={setBounceCharges} keyboardType="numeric" />
+        <PrimaryButton title="Confirm Bounce & Post Reversal" loading={busy} color={BG_COLORS.red} onPress={confirmBounce} />
+      </ModalSheet>
 
-      {/* Fund Transfer Modal */}
-      <Modal visible={trfModal} transparent animationType="slide">
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
-          <ScrollView style={{ maxHeight: '85%', backgroundColor: BG_COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20 }} contentContainerStyle={{ padding: 18, gap: 10 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>Internal Fund Transfer (Contra)</Text>
-              <TouchableOpacity onPress={() => setTrfModal(false)}><X size={20} color={BG_COLORS.navy} /></TouchableOpacity>
-            </View>
-            <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>From Account</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              {allFundAccounts.map((a) => (
-                <TouchableOpacity key={a.key} onPress={() => setSrcKey(a.key)} style={{ paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8, borderWidth: 1, borderColor: srcKey === a.key ? BG_COLORS.blue : BG_COLORS.border, backgroundColor: srcKey === a.key ? BG_COLORS.blueSoft : BG_COLORS.white }}>
-                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: BG_COLORS.navy }}>{a.label} ({formatINRCurrency(a.balance)})</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>To Account</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              {allFundAccounts.filter((a) => a.key !== srcKey).map((a) => (
-                <TouchableOpacity key={a.key} onPress={() => setDestKey(a.key)} style={{ paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8, borderWidth: 1, borderColor: destKey === a.key ? BG_COLORS.orange : BG_COLORS.border, backgroundColor: destKey === a.key ? BG_COLORS.orangeSoft : BG_COLORS.white }}>
-                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: BG_COLORS.navy }}>{a.label}</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            <BgInput label="Amount (INR) *" value={trfAmt} onChangeText={setTrfAmt} keyboardType="numeric" />
-            <BgInput label="Narration" value={trfNarration} onChangeText={setTrfNarration} placeholder="e.g. Cash deposit into HDFC" />
-            <PrimaryButton title="Execute Transfer" loading={busy} onPress={submitFundTransfer} />
-          </ScrollView>
-        </View>
-      </Modal>
+      <ModalSheet visible={trfModal} title="Internal Fund Transfer (Contra)" onClose={() => setTrfModal(false)}>
+        <SearchableSelectField
+          label="From Account *"
+          valueId={srcKey}
+          modalTitle="Select Source Account"
+          options={allFundAccounts.map((a) => ({
+            id: a.key,
+            label: a.label,
+            subtitle: `Balance: ${formatINRCurrency(a.balance || 0)}`,
+          }))}
+          onSelect={setSrcKey}
+        />
+        <SearchableSelectField
+          label="To Account *"
+          valueId={destKey}
+          modalTitle="Select Destination Account"
+          options={allFundAccounts
+            .filter((a) => a.key !== srcKey)
+            .map((a) => ({
+              id: a.key,
+              label: a.label,
+              subtitle: `Balance: ${formatINRCurrency(a.balance || 0)}`,
+            }))}
+          onSelect={setDestKey}
+        />
+        <BgInput label="Amount (INR) *" value={trfAmt} onChangeText={setTrfAmt} keyboardType="numeric" />
+        <BgInput label="Narration" value={trfNarration} onChangeText={setTrfNarration} placeholder="e.g. Cash deposit into HDFC" />
+        <PrimaryButton title="Execute Transfer" loading={busy} onPress={submitFundTransfer} />
+      </ModalSheet>
 
-      {/* Manual Statement Match Modal */}
-      <Modal visible={Boolean(matchLineTarget)} transparent animationType="slide">
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
-          <View style={{ maxHeight: '70%', backgroundColor: BG_COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 10 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-              <Text style={{ fontSize: 15, fontWeight: '800', color: BG_COLORS.navy }}>Select Book Transaction to Match</Text>
-              <TouchableOpacity onPress={() => setMatchLineTarget(null)}><X size={20} color={BG_COLORS.navy} /></TouchableOpacity>
-            </View>
-            <ScrollView contentContainerStyle={{ gap: 8 }}>
-              {(reconWs?.bookTransactions || []).map((bt: any) => (
-                <TouchableOpacity
-                  key={bt.id}
-                  onPress={() => handleMatchAction(matchLineTarget.id, 'match', bt.id, bt.type)}
-                  style={{ padding: 10, borderRadius: 8, borderWidth: 1, borderColor: BG_COLORS.border, backgroundColor: BG_COLORS.surface }}
-                >
-                  <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>{bt.referenceNumber} • {bt.particulars}</Text>
-                  <Text style={{ fontSize: 11.5, color: BG_COLORS.muted }}>{bt.date} • Dr {bt.debit} • Cr {bt.credit}</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
+      <ModalSheet
+        visible={Boolean(matchLineTarget)}
+        title="Select Book Transaction to Match"
+        onClose={() => setMatchLineTarget(null)}
+      >
+        <SearchableSelectField
+          label="Search Book Vouchers & Invoices"
+          modalTitle="Pick Book Transaction"
+          searchPlaceholder="Search by reference, particulars, date, amount..."
+          options={(reconWs?.bookTransactions || []).map((bt: any) => ({
+            id: `${bt.type}::${bt.id}`,
+            label: `${bt.referenceNumber} • ${bt.particulars}`,
+            subtitle: `${bt.date} • Dr ${bt.debit} • Cr ${bt.credit}`,
+          }))}
+          onSelect={(val) => {
+            if (!matchLineTarget || !val) return;
+            const [btType, ...rest] = val.split('::');
+            const btId = rest.join('::');
+            void handleMatchAction(matchLineTarget.id, 'match', btId, btType);
+          }}
+        />
+      </ModalSheet>
     </ScreenShell>
   );
 }
@@ -730,8 +701,13 @@ export default function BankingHubScreen() {
 function MiniBtn({ label, onPress, tone = 'blue' }: { label: string; onPress: () => void; tone?: 'blue' | 'green' | 'red' }) {
   const col = tone === 'red' ? BG_COLORS.red : tone === 'green' ? BG_COLORS.green : BG_COLORS.blue;
   return (
-    <TouchableOpacity onPress={onPress} style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 7, borderWidth: 1, borderColor: col }}>
-      <Text style={{ fontSize: 11, fontWeight: '700', color: col }}>{label}</Text>
+    <TouchableOpacity
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={{ minHeight: 38, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: col }}
+    >
+      <Text style={{ fontSize: 12, fontWeight: '700', color: col }}>{label}</Text>
     </TouchableOpacity>
   );
 }

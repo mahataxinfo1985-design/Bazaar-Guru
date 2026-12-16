@@ -22,6 +22,9 @@ import { formatCurrency, formatDate } from '../../utils/formatters';
 import { CustomerBranch, CustomerGroup, HierarchicalParty } from '../../types/hierarchy';
 import { computeHierarchicalAgeingReport } from '../../services/accounting/hierarchicalLedger';
 import { convertToCSV, downloadCSV } from '../../utils/exportHelpers';
+import type { BusinessRole } from '../../types/workspace';
+import { isPostedTransactionDocument } from '../../utils/gstDocumentFilter';
+import { isPurchaseScopeDocumentType } from '../../services/auth/rbacService';
 
 interface ReportsViewProps {
   businessProfile?: Partial<BusinessProfile>;
@@ -33,6 +36,7 @@ interface ReportsViewProps {
   journalEntries: JournalEntry[];
   branches?: CustomerBranch[];
   customerGroups?: CustomerGroup[];
+  userRole?: BusinessRole | null;
   onExportSalesExcel: () => void;
   onExportSalesCSV: () => void;
   onExportPurchaseExcel: () => void;
@@ -49,6 +53,7 @@ export default function ReportsView({
   journalEntries,
   branches = [],
   customerGroups = [],
+  userRole = 'owner',
   onExportSalesExcel,
   onExportSalesCSV,
   onExportPurchaseExcel,
@@ -152,8 +157,8 @@ export default function ReportsView({
   let itcIgst = 0;
 
   invoices.forEach((inv) => {
-    if (inv.status === 'Cancelled' || inv.deleted) return;
-    const isPurchase = inv.type.includes('Purchase') || inv.type === 'Purchase Return';
+    if (!isPostedTransactionDocument(inv)) return;
+    const isPurchase = isPurchaseScopeDocumentType(inv.type);
     if (isPurchase) {
       itcCgst += inv.cgst;
       itcSgst += inv.sgst;
@@ -673,6 +678,8 @@ export default function ReportsView({
           invoices={invoices}
           expenses={expenses}
           parties={parties as Party[]}
+          journalEntries={journalEntries}
+          userRole={userRole}
           dateFrom={dateFrom || undefined}
           dateTo={dateTo || undefined}
         />

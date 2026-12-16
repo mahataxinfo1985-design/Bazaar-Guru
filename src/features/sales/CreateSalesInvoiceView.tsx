@@ -3,6 +3,7 @@ import { Plus, Trash2, ArrowLeft, Save } from 'lucide-react';
 import { Invoice, InvoiceItem, Party, Item, BusinessProfile, InvoiceType, PaymentMode, InvoiceStatus } from '../../types';
 import { calculateGstDocument } from '../../utils/gstEngine';
 import { ALLOWED_GST_RATES, GstSupplyCategory } from '../../services/gst/gstConstants';
+import { listBusinessLuts, type GstLutRecordDTO } from '../../services/gst/gstClientService';
 import { round2, safeSub } from '../../utils/decimal';
 import HsnSelector from '../../components/shared/HsnSelector';
 import { validateDocumentViaBackend } from '../../services/hsn/hsnClientService';
@@ -68,7 +69,20 @@ export default function CreateSalesInvoiceView({
   const [taxInclusiveDefault, setTaxInclusiveDefault] = useState(Boolean(businessProfile.taxInclusiveDefault));
   const [exportType, setExportType] = useState<'with_payment' | 'without_payment'>('without_payment');
   const [lutNumber, setLutNumber] = useState('');
+  const [availableLuts, setAvailableLuts] = useState<GstLutRecordDTO[]>([]);
   const [shippingBillNo, setShippingBillNo] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    listBusinessLuts()
+      .then((rows) => {
+        if (active) setAvailableLuts(rows.filter((r) => r.status === 'active'));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const [shippingBillDate, setShippingBillDate] = useState('');
   const [portCode, setPortCode] = useState('');
   const [destinationCountry, setDestinationCountry] = useState('');
@@ -546,13 +560,29 @@ export default function CreateSalesInvoiceView({
                 </div>
                 <div>
                   <label className="block text-[12px] font-medium text-[#3E5368] mb-1">LUT Number</label>
-                  <input
-                    type="text"
-                    placeholder="AD27..."
-                    value={lutNumber}
-                    onChange={(e) => setLutNumber(e.target.value.toUpperCase())}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs font-mono"
-                  />
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      placeholder="AD27..."
+                      value={lutNumber}
+                      onChange={(e) => setLutNumber(e.target.value.toUpperCase())}
+                      className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs font-mono"
+                    />
+                    {availableLuts.length > 0 && (
+                      <select
+                        value={availableLuts.some((l) => l.lutNumber === lutNumber) ? lutNumber : ''}
+                        onChange={(e) => e.target.value && setLutNumber(e.target.value)}
+                        className="h-9 rounded-lg border border-[#E8DFCF] px-2 text-xs bg-white max-w-[140px]"
+                      >
+                        <option value="">Active LUTs</option>
+                        {availableLuts.map((l) => (
+                          <option key={l.id} value={l.lutNumber}>
+                            {l.lutNumber} ({l.financialYear})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
                 </div>
                 <div>
                   <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Shipping Bill / Endorsement</label>
@@ -686,8 +716,8 @@ export default function CreateSalesInvoiceView({
                     <div>
                       <span className="font-semibold text-[#12263A]">Place of supply: </span>
                       {partyState} (
-                      {partyState.toLowerCase() === businessProfile.state.toLowerCase()
-                        ? 'Intrastate CGST + SGST'
+                      {calculationResults.isIntrastate
+                        ? 'Intrastate CGST + SGST/UTGST'
                         : 'Interstate IGST'}
                       )
                     </div>
@@ -700,132 +730,7 @@ export default function CreateSalesInvoiceView({
                   </div>
                 </div>
               )}
-              <div>
-                <label className="block text-[13px] font-medium text-[#12263A] mb-1">Supply Tax Category</label>
-                <select
-                  value={supplyCategory}
-                  onChange={(e) => setSupplyCategory(e.target.value as GstSupplyCategory)}
-                  className="w-full h-10 rounded-lg border border-[#E8DFCF] px-3 text-[13px] text-[#12263A] bg-white focus:border-[#1F86CC] focus:outline-hidden"
-                >
-                  <option value="taxable">Taxable Supply</option>
-                  <option value="nil_rated">Nil-Rated (0%)</option>
-                  <option value="exempt">Exempt Supply</option>
-                  <option value="non_gst">Non-GST Supply</option>
-                  <option value="zero_rated_export">Export Zero-Rated</option>
-                  <option value="sez_supply">SEZ Supply</option>
-                </select>
-              </div>
-
-              <div className="flex flex-col justify-end gap-1.5 pb-1">
-                <label className="flex items-center gap-2 text-[12px] font-medium text-[#12263A] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={isReverseCharge}
-                    onChange={(e) => setIsReverseCharge(e.target.checked)}
-                    className="w-4 h-4 rounded text-[#E0771A]"
-                  />
-                  <span>Reverse Charge (RCM)</span>
-                </label>
-                <label className="flex items-center gap-2 text-[12px] font-medium text-[#12263A] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={taxInclusiveDefault}
-                    onChange={(e) => setTaxInclusiveDefault(e.target.checked)}
-                    className="w-4 h-4 rounded text-[#E0771A]"
-                  />
-                  <span>Tax-Inclusive Unit Rates</span>
-                </label>
-              </div>
-
-              <div>
-                <label className="block text-[13px] font-medium text-[#12263A] mb-1">Invoice Cess (%) & Extra Disc (₹)</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.1"
-                    placeholder="Cess %"
-                    value={cessRate || ''}
-                    onChange={(e) => setCessRate(parseFloat(e.target.value) || 0)}
-                    className="w-full h-10 rounded-lg border border-[#E8DFCF] px-2.5 text-[13px] text-[#12263A]"
-                  />
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="Disc ₹"
-                    value={invoiceLevelDiscount || ''}
-                    onChange={(e) => setInvoiceLevelDiscount(parseFloat(e.target.value) || 0)}
-                    className="w-full h-10 rounded-lg border border-[#E8DFCF] px-2.5 text-[13px] text-[#12263A]"
-                  />
-                </div>
-              </div>
             </div>
-
-            {(invoiceType === 'Export Invoice' || invoiceType === 'SEZ Invoice') && (
-              <div className="pt-3 border-t border-[#E8DFCF] grid grid-cols-1 sm:grid-cols-3 gap-3 text-[13px]">
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Zero-Rated Option</label>
-                  <select
-                    value={exportType}
-                    onChange={(e) => setExportType(e.target.value as any)}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs bg-white"
-                  >
-                    <option value="without_payment">Without Tax Payment (Under LUT)</option>
-                    <option value="with_payment">With IGST Payment</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">LUT Number</label>
-                  <input
-                    type="text"
-                    placeholder="AD27..."
-                    value={lutNumber}
-                    onChange={(e) => setLutNumber(e.target.value.toUpperCase())}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Shipping Bill / Endorsement</label>
-                  <input
-                    type="text"
-                    placeholder="SB Number"
-                    value={shippingBillNo}
-                    onChange={(e) => setShippingBillNo(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Shipping Bill Date</label>
-                  <input
-                    type="date"
-                    value={shippingBillDate}
-                    onChange={(e) => setShippingBillDate(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Port Code</label>
-                  <input
-                    type="text"
-                    placeholder="INNSA1"
-                    value={portCode}
-                    onChange={(e) => setPortCode(e.target.value.toUpperCase())}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Destination Country</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. UAE / USA"
-                    value={destinationCountry}
-                    onChange={(e) => setDestinationCountry(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs"
-                  />
-                </div>
-              </div>
-            )}
           </div>
 
           {/* Line Items Card */}
@@ -970,132 +875,7 @@ export default function CreateSalesInvoiceView({
                   ))
                 )}
               </div>
-              <div>
-                <label className="block text-[13px] font-medium text-[#12263A] mb-1">Supply Tax Category</label>
-                <select
-                  value={supplyCategory}
-                  onChange={(e) => setSupplyCategory(e.target.value as GstSupplyCategory)}
-                  className="w-full h-10 rounded-lg border border-[#E8DFCF] px-3 text-[13px] text-[#12263A] bg-white focus:border-[#1F86CC] focus:outline-hidden"
-                >
-                  <option value="taxable">Taxable Supply</option>
-                  <option value="nil_rated">Nil-Rated (0%)</option>
-                  <option value="exempt">Exempt Supply</option>
-                  <option value="non_gst">Non-GST Supply</option>
-                  <option value="zero_rated_export">Export Zero-Rated</option>
-                  <option value="sez_supply">SEZ Supply</option>
-                </select>
-              </div>
-
-              <div className="flex flex-col justify-end gap-1.5 pb-1">
-                <label className="flex items-center gap-2 text-[12px] font-medium text-[#12263A] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={isReverseCharge}
-                    onChange={(e) => setIsReverseCharge(e.target.checked)}
-                    className="w-4 h-4 rounded text-[#E0771A]"
-                  />
-                  <span>Reverse Charge (RCM)</span>
-                </label>
-                <label className="flex items-center gap-2 text-[12px] font-medium text-[#12263A] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={taxInclusiveDefault}
-                    onChange={(e) => setTaxInclusiveDefault(e.target.checked)}
-                    className="w-4 h-4 rounded text-[#E0771A]"
-                  />
-                  <span>Tax-Inclusive Unit Rates</span>
-                </label>
-              </div>
-
-              <div>
-                <label className="block text-[13px] font-medium text-[#12263A] mb-1">Invoice Cess (%) & Extra Disc (₹)</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.1"
-                    placeholder="Cess %"
-                    value={cessRate || ''}
-                    onChange={(e) => setCessRate(parseFloat(e.target.value) || 0)}
-                    className="w-full h-10 rounded-lg border border-[#E8DFCF] px-2.5 text-[13px] text-[#12263A]"
-                  />
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="Disc ₹"
-                    value={invoiceLevelDiscount || ''}
-                    onChange={(e) => setInvoiceLevelDiscount(parseFloat(e.target.value) || 0)}
-                    className="w-full h-10 rounded-lg border border-[#E8DFCF] px-2.5 text-[13px] text-[#12263A]"
-                  />
-                </div>
-              </div>
             </div>
-
-            {(invoiceType === 'Export Invoice' || invoiceType === 'SEZ Invoice') && (
-              <div className="pt-3 border-t border-[#E8DFCF] grid grid-cols-1 sm:grid-cols-3 gap-3 text-[13px]">
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Zero-Rated Option</label>
-                  <select
-                    value={exportType}
-                    onChange={(e) => setExportType(e.target.value as any)}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs bg-white"
-                  >
-                    <option value="without_payment">Without Tax Payment (Under LUT)</option>
-                    <option value="with_payment">With IGST Payment</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">LUT Number</label>
-                  <input
-                    type="text"
-                    placeholder="AD27..."
-                    value={lutNumber}
-                    onChange={(e) => setLutNumber(e.target.value.toUpperCase())}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Shipping Bill / Endorsement</label>
-                  <input
-                    type="text"
-                    placeholder="SB Number"
-                    value={shippingBillNo}
-                    onChange={(e) => setShippingBillNo(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Shipping Bill Date</label>
-                  <input
-                    type="date"
-                    value={shippingBillDate}
-                    onChange={(e) => setShippingBillDate(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Port Code</label>
-                  <input
-                    type="text"
-                    placeholder="INNSA1"
-                    value={portCode}
-                    onChange={(e) => setPortCode(e.target.value.toUpperCase())}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Destination Country</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. UAE / USA"
-                    value={destinationCountry}
-                    onChange={(e) => setDestinationCountry(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs"
-                  />
-                </div>
-              </div>
-            )}
           </div>
         </div>
 
@@ -1186,132 +966,7 @@ export default function CreateSalesInvoiceView({
                   ₹{balanceDue.toFixed(2)}
                 </span>
               </div>
-              <div>
-                <label className="block text-[13px] font-medium text-[#12263A] mb-1">Supply Tax Category</label>
-                <select
-                  value={supplyCategory}
-                  onChange={(e) => setSupplyCategory(e.target.value as GstSupplyCategory)}
-                  className="w-full h-10 rounded-lg border border-[#E8DFCF] px-3 text-[13px] text-[#12263A] bg-white focus:border-[#1F86CC] focus:outline-hidden"
-                >
-                  <option value="taxable">Taxable Supply</option>
-                  <option value="nil_rated">Nil-Rated (0%)</option>
-                  <option value="exempt">Exempt Supply</option>
-                  <option value="non_gst">Non-GST Supply</option>
-                  <option value="zero_rated_export">Export Zero-Rated</option>
-                  <option value="sez_supply">SEZ Supply</option>
-                </select>
-              </div>
-
-              <div className="flex flex-col justify-end gap-1.5 pb-1">
-                <label className="flex items-center gap-2 text-[12px] font-medium text-[#12263A] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={isReverseCharge}
-                    onChange={(e) => setIsReverseCharge(e.target.checked)}
-                    className="w-4 h-4 rounded text-[#E0771A]"
-                  />
-                  <span>Reverse Charge (RCM)</span>
-                </label>
-                <label className="flex items-center gap-2 text-[12px] font-medium text-[#12263A] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={taxInclusiveDefault}
-                    onChange={(e) => setTaxInclusiveDefault(e.target.checked)}
-                    className="w-4 h-4 rounded text-[#E0771A]"
-                  />
-                  <span>Tax-Inclusive Unit Rates</span>
-                </label>
-              </div>
-
-              <div>
-                <label className="block text-[13px] font-medium text-[#12263A] mb-1">Invoice Cess (%) & Extra Disc (₹)</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.1"
-                    placeholder="Cess %"
-                    value={cessRate || ''}
-                    onChange={(e) => setCessRate(parseFloat(e.target.value) || 0)}
-                    className="w-full h-10 rounded-lg border border-[#E8DFCF] px-2.5 text-[13px] text-[#12263A]"
-                  />
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="Disc ₹"
-                    value={invoiceLevelDiscount || ''}
-                    onChange={(e) => setInvoiceLevelDiscount(parseFloat(e.target.value) || 0)}
-                    className="w-full h-10 rounded-lg border border-[#E8DFCF] px-2.5 text-[13px] text-[#12263A]"
-                  />
-                </div>
-              </div>
             </div>
-
-            {(invoiceType === 'Export Invoice' || invoiceType === 'SEZ Invoice') && (
-              <div className="pt-3 border-t border-[#E8DFCF] grid grid-cols-1 sm:grid-cols-3 gap-3 text-[13px]">
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Zero-Rated Option</label>
-                  <select
-                    value={exportType}
-                    onChange={(e) => setExportType(e.target.value as any)}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs bg-white"
-                  >
-                    <option value="without_payment">Without Tax Payment (Under LUT)</option>
-                    <option value="with_payment">With IGST Payment</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">LUT Number</label>
-                  <input
-                    type="text"
-                    placeholder="AD27..."
-                    value={lutNumber}
-                    onChange={(e) => setLutNumber(e.target.value.toUpperCase())}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Shipping Bill / Endorsement</label>
-                  <input
-                    type="text"
-                    placeholder="SB Number"
-                    value={shippingBillNo}
-                    onChange={(e) => setShippingBillNo(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Shipping Bill Date</label>
-                  <input
-                    type="date"
-                    value={shippingBillDate}
-                    onChange={(e) => setShippingBillDate(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Port Code</label>
-                  <input
-                    type="text"
-                    placeholder="INNSA1"
-                    value={portCode}
-                    onChange={(e) => setPortCode(e.target.value.toUpperCase())}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Destination Country</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. UAE / USA"
-                    value={destinationCountry}
-                    onChange={(e) => setDestinationCountry(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs"
-                  />
-                </div>
-              </div>
-            )}
           </div>
 
           {/* Notes & Terms Card */}
@@ -1336,132 +991,7 @@ export default function CreateSalesInvoiceView({
                 placeholder="Payment terms..."
                 className="w-full rounded-lg border border-[#E8DFCF] p-2.5 text-[13px] text-[#12263A] focus:border-[#1F86CC] focus:outline-hidden"
               />
-              <div>
-                <label className="block text-[13px] font-medium text-[#12263A] mb-1">Supply Tax Category</label>
-                <select
-                  value={supplyCategory}
-                  onChange={(e) => setSupplyCategory(e.target.value as GstSupplyCategory)}
-                  className="w-full h-10 rounded-lg border border-[#E8DFCF] px-3 text-[13px] text-[#12263A] bg-white focus:border-[#1F86CC] focus:outline-hidden"
-                >
-                  <option value="taxable">Taxable Supply</option>
-                  <option value="nil_rated">Nil-Rated (0%)</option>
-                  <option value="exempt">Exempt Supply</option>
-                  <option value="non_gst">Non-GST Supply</option>
-                  <option value="zero_rated_export">Export Zero-Rated</option>
-                  <option value="sez_supply">SEZ Supply</option>
-                </select>
-              </div>
-
-              <div className="flex flex-col justify-end gap-1.5 pb-1">
-                <label className="flex items-center gap-2 text-[12px] font-medium text-[#12263A] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={isReverseCharge}
-                    onChange={(e) => setIsReverseCharge(e.target.checked)}
-                    className="w-4 h-4 rounded text-[#E0771A]"
-                  />
-                  <span>Reverse Charge (RCM)</span>
-                </label>
-                <label className="flex items-center gap-2 text-[12px] font-medium text-[#12263A] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={taxInclusiveDefault}
-                    onChange={(e) => setTaxInclusiveDefault(e.target.checked)}
-                    className="w-4 h-4 rounded text-[#E0771A]"
-                  />
-                  <span>Tax-Inclusive Unit Rates</span>
-                </label>
-              </div>
-
-              <div>
-                <label className="block text-[13px] font-medium text-[#12263A] mb-1">Invoice Cess (%) & Extra Disc (₹)</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.1"
-                    placeholder="Cess %"
-                    value={cessRate || ''}
-                    onChange={(e) => setCessRate(parseFloat(e.target.value) || 0)}
-                    className="w-full h-10 rounded-lg border border-[#E8DFCF] px-2.5 text-[13px] text-[#12263A]"
-                  />
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="Disc ₹"
-                    value={invoiceLevelDiscount || ''}
-                    onChange={(e) => setInvoiceLevelDiscount(parseFloat(e.target.value) || 0)}
-                    className="w-full h-10 rounded-lg border border-[#E8DFCF] px-2.5 text-[13px] text-[#12263A]"
-                  />
-                </div>
-              </div>
             </div>
-
-            {(invoiceType === 'Export Invoice' || invoiceType === 'SEZ Invoice') && (
-              <div className="pt-3 border-t border-[#E8DFCF] grid grid-cols-1 sm:grid-cols-3 gap-3 text-[13px]">
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Zero-Rated Option</label>
-                  <select
-                    value={exportType}
-                    onChange={(e) => setExportType(e.target.value as any)}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs bg-white"
-                  >
-                    <option value="without_payment">Without Tax Payment (Under LUT)</option>
-                    <option value="with_payment">With IGST Payment</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">LUT Number</label>
-                  <input
-                    type="text"
-                    placeholder="AD27..."
-                    value={lutNumber}
-                    onChange={(e) => setLutNumber(e.target.value.toUpperCase())}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Shipping Bill / Endorsement</label>
-                  <input
-                    type="text"
-                    placeholder="SB Number"
-                    value={shippingBillNo}
-                    onChange={(e) => setShippingBillNo(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Shipping Bill Date</label>
-                  <input
-                    type="date"
-                    value={shippingBillDate}
-                    onChange={(e) => setShippingBillDate(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Port Code</label>
-                  <input
-                    type="text"
-                    placeholder="INNSA1"
-                    value={portCode}
-                    onChange={(e) => setPortCode(e.target.value.toUpperCase())}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Destination Country</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. UAE / USA"
-                    value={destinationCountry}
-                    onChange={(e) => setDestinationCountry(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-[#E8DFCF] px-2.5 text-xs"
-                  />
-                </div>
-              </div>
-            )}
           </div>
         </div>
       </div>

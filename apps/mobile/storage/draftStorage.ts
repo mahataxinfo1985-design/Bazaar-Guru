@@ -30,6 +30,17 @@ export interface LocalInvoiceDraft {
 
 const memoryDrafts = new Map<string, LocalInvoiceDraft[]>();
 
+function getWebDraftStorage(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage;
+    }
+  } catch {
+    // ignore storage blocks
+  }
+  return null;
+}
+
 function draftFileName(businessId: string): string {
   const safeBiz = businessId.replace(/[^a-zA-Z0-9_-]/g, '');
   return `bg_unconfirmed_drafts_${safeBiz}.json`;
@@ -62,6 +73,16 @@ async function persistDraftsJson(businessId: string, list: LocalInvoiceDraft[]):
 export async function loadUnconfirmedDrafts(businessId: string): Promise<LocalInvoiceDraft[]> {
   if (!businessId) return [];
   if (Platform.OS === 'web') {
+    const store = getWebDraftStorage();
+    if (store) {
+      try {
+        const raw = store.getItem(draftFileName(businessId));
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
     return memoryDrafts.get(businessId) || [];
   }
   try {
@@ -89,6 +110,15 @@ export async function saveUnconfirmedDraft(draft: LocalInvoiceDraft): Promise<Lo
   const existing = await loadUnconfirmedDrafts(draft.businessId);
   const next = [draft, ...existing.filter((d) => d.draftId !== draft.draftId)];
   if (Platform.OS === 'web') {
+    const store = getWebDraftStorage();
+    if (store) {
+      try {
+        store.setItem(draftFileName(draft.businessId), JSON.stringify(next));
+        return next;
+      } catch {
+        // fallback below
+      }
+    }
     memoryDrafts.set(draft.businessId, next);
     return next;
   }
@@ -100,9 +130,41 @@ export async function removeUnconfirmedDraft(businessId: string, draftId: string
   const existing = await loadUnconfirmedDrafts(businessId);
   const next = existing.filter((d) => d.draftId !== draftId);
   if (Platform.OS === 'web') {
+    const store = getWebDraftStorage();
+    if (store) {
+      try {
+        store.setItem(draftFileName(businessId), JSON.stringify(next));
+        return next;
+      } catch {
+        // ignore
+      }
+    }
     memoryDrafts.set(businessId, next);
     return next;
   }
   await persistDraftsJson(businessId, next);
   return next;
+}
+
+export async function clearDraftsForBusiness(businessId: string): Promise<void> {
+  if (!businessId) return;
+  if (Platform.OS === 'web') {
+    memoryDrafts.delete(businessId);
+    const store = getWebDraftStorage();
+    if (store) {
+      try {
+        store.removeItem(draftFileName(businessId));
+      } catch {
+        // ignore
+      }
+    }
+    return;
+  }
+  try {
+    const modernFile = new File(Paths.document, draftFileName(businessId));
+    if (modernFile.exists) modernFile.delete();
+  } catch {
+    // ignore
+  }
+  await FileSystem.deleteAsync(draftFilePath(businessId), { idempotent: true }).catch(() => {});
 }

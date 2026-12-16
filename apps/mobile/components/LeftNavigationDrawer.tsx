@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   Animated,
-  Dimensions,
   Image,
   Modal,
   Pressable,
@@ -9,6 +9,7 @@ import {
   StyleSheet,
   Text,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -36,49 +37,25 @@ import { useAuthBusiness } from '../providers/AuthBusinessProvider';
 import { useAppStore } from '../store/useAppStore';
 import { BG_COLORS } from '../theme/tokens';
 
-const DRAWER_WIDTH = Math.min(Math.round(Dimensions.get('window').width * 0.74), 282);
-
-interface NavLeafItem {
-  key: string;
-  label: string;
-  icon: any;
-  route: string;
-  params?: Record<string, string>;
-  visible: boolean;
-}
-
-interface NavGroupItem {
-  key: string;
-  label: string;
-  icon: any;
-  visible: boolean;
-  children?: Array<{
-    key: string;
-    label: string;
-    route: string;
-    params?: Record<string, string>;
-  }>;
-  route?: string;
-  params?: Record<string, string>;
-}
-
 export function LeftNavigationDrawer() {
+  const { width } = useWindowDimensions();
+  const drawerWidth = Math.min(Math.round(width * 0.78), 300);
   const router = useRouter();
   const pathname = usePathname();
   const drawerOpen = useAppStore((s) => s.drawerOpen);
   const setDrawerOpen = useAppStore((s) => s.setDrawerOpen);
 
   const { user, can, signOut } = useAuthBusiness();
-  const translateX = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
+  const translateX = useRef(new Animated.Value(-drawerWidth)).current;
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     Animated.timing(translateX, {
-      toValue: drawerOpen ? 0 : -DRAWER_WIDTH,
+      toValue: drawerOpen ? 0 : -drawerWidth,
       duration: 210,
       useNativeDriver: true,
     }).start();
-  }, [drawerOpen, translateX]);
+  }, [drawerOpen, drawerWidth, translateX]);
 
   const navigateTo = (route: string, params?: Record<string, string>) => {
     setDrawerOpen(false);
@@ -217,7 +194,7 @@ export function LeftNavigationDrawer() {
       label: 'Client Collaboration',
       icon: FolderKanban,
       route: '/screens/client-collaboration',
-      visible: true,
+      visible: can('view', 'team') || can('manage_settings', 'settings') || can('view', 'accounting'),
     },
     {
       key: 'expenses',
@@ -238,7 +215,7 @@ export function LeftNavigationDrawer() {
       label: 'Settings Centre',
       icon: Settings,
       route: '/screens/settings',
-      visible: true,
+      visible: can('view', 'settings') || can('manage_settings', 'settings'),
     },
   ];
 
@@ -270,18 +247,19 @@ export function LeftNavigationDrawer() {
         <Animated.View
           style={[
             styles.drawerPanel,
-            { width: DRAWER_WIDTH, transform: [{ translateX }] },
+            { width: drawerWidth, transform: [{ translateX }] },
           ]}
         >
           <SafeAreaView style={styles.drawerSafe} edges={['top', 'left', 'bottom']}>
             {/* Centered Logo Header */}
             <View style={styles.header}>
-              <View style={{ width: 32 }} />
-              <Image source={require('../assets/logo.png')} style={styles.logo} />
+              <View style={{ width: 44 }} />
+              <Image source={require('../assets/logo.png')} style={styles.logo} accessibilityLabel="Bazaar-Guru Logo" />
               <TouchableOpacity
                 onPress={() => setDrawerOpen(false)}
                 style={styles.closeBtn}
-                accessibilityLabel="Close menu"
+                accessibilityRole="button"
+                accessibilityLabel="Close navigation menu"
               >
                 <X size={20} color={BG_COLORS.muted} />
               </TouchableOpacity>
@@ -306,6 +284,9 @@ export function LeftNavigationDrawer() {
                           onPress={() => toggleGroup(item.key)}
                           style={[styles.navRow, anyChildActive && styles.navRowActive]}
                           activeOpacity={0.75}
+                          accessibilityRole="button"
+                          accessibilityState={{ expanded: groupOpen, selected: anyChildActive }}
+                          accessibilityLabel={item.label}
                         >
                           <Icon
                             size={19}
@@ -330,6 +311,9 @@ export function LeftNavigationDrawer() {
                                   onPress={() => navigateTo(child.route, child.params)}
                                   style={[styles.subNavRow, childActive && styles.subNavRowActive]}
                                   activeOpacity={0.75}
+                                  accessibilityRole="button"
+                                  accessibilityState={{ selected: childActive }}
+                                  accessibilityLabel={child.label}
                                 >
                                   <View
                                     style={[
@@ -361,6 +345,9 @@ export function LeftNavigationDrawer() {
                       onPress={() => navigateTo(item.route!, item.params)}
                       style={[styles.navRow, active && styles.navRowActive]}
                       activeOpacity={0.75}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      accessibilityLabel={item.label}
                     >
                       <Icon size={19} color={active ? BG_COLORS.blue : BG_COLORS.muted} />
                       <Text style={[styles.navLabel, active && styles.navLabelActive]}>
@@ -377,12 +364,23 @@ export function LeftNavigationDrawer() {
                 {user?.email || 'Authenticated User'}
               </Text>
               <TouchableOpacity
-                onPress={() => {
-                  setDrawerOpen(false);
-                  void signOut();
-                }}
+                onPress={() =>
+                  Alert.alert('Sign Out?', 'Clear your session from this device?', [
+                    { text: 'Cancel', style: 'cancel' },
+                    {
+                      text: 'Sign Out',
+                      style: 'destructive',
+                      onPress: () => {
+                        setDrawerOpen(false);
+                        void signOut();
+                      },
+                    },
+                  ])
+                }
                 style={styles.signOutBtn}
                 activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel="Sign Out"
               >
                 <LogOut size={16} color={BG_COLORS.red} />
                 <Text style={styles.signOutText}>Sign Out</Text>
@@ -429,8 +427,11 @@ const styles = StyleSheet.create({
     resizeMode: 'contain',
   },
   closeBtn: {
-    padding: 6,
-    borderRadius: 8,
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
     backgroundColor: BG_COLORS.surface,
   },
   navList: {
@@ -438,11 +439,12 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   navRow: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
     paddingHorizontal: 12,
-    paddingVertical: 11,
+    paddingVertical: 10,
     borderRadius: 10,
   },
   navRowActive: {
@@ -467,6 +469,7 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   subNavRow: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
@@ -502,11 +505,12 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   signOutBtn: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    paddingVertical: 9,
+    paddingVertical: 10,
     borderRadius: 9,
     borderWidth: 1,
     borderColor: '#F3C7C1',

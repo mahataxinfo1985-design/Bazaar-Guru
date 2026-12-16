@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { AppState, AppStateStatus } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
 import * as Linking from 'expo-linking';
 import NetInfo from '@react-native-community/netinfo';
@@ -9,6 +10,7 @@ import { API_BASE_URL, mobileApi } from '../lib/api';
 import { useAppStore } from '../store/useAppStore';
 import { hasPermission } from '@permissions';
 import type { ActionPermission, BusinessRole, ResourceScope } from '@shared-types';
+import { clearDraftsForBusiness } from '../storage/draftStorage';
 import {
   authenticateWithBiometrics,
   getBiometricPreference,
@@ -41,6 +43,7 @@ interface AuthBusinessContextValue {
   isOnline: boolean;
   biometricEnabled: boolean;
   isLocked: boolean;
+  biometricError: string | null;
   unlockWithBiometrics: () => Promise<boolean>;
   toggleBiometrics: (enabled: boolean) => Promise<void>;
   refreshBusinesses: () => Promise<void>;
@@ -72,6 +75,7 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
   const [businesses, setBusinesses] = useState<UserBusinessEntry[]>([]);
   const [businessError, setBusinessError] = useState<string | null>(null);
   const [pushToken, setPushToken] = useState<string | null>(null);
+  const [biometricError, setBiometricError] = useState<string | null>(null);
 
   const {
     activeBusinessId,
@@ -86,6 +90,15 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
     setLocked,
     resetOnSignOut,
   } = useAppStore();
+
+  const activeBusinessIdRef = useRef<string | null>(activeBusinessId);
+  activeBusinessIdRef.current = activeBusinessId;
+  const sessionRef = useRef<Session | null>(session);
+  sessionRef.current = session;
+  const biometricEnabledRef = useRef<boolean>(biometricEnabled);
+  biometricEnabledRef.current = biometricEnabled;
+  const appStateRef = useRef<AppStateStatus>(AppState.currentState);
+  const lastBackgroundAtRef = useRef<number | null>(null);
 
   // Monitor network connectivity cleanly
   useEffect(() => {
@@ -131,8 +144,53 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
     };
   }, [queryClient, resetOnSignOut, setBiometricEnabled, setLocked]);
 
-  const refreshBusinesses = async () => {
-    if (!session?.user) return;
+  // Foreground/background lifecycle: re-lock biometrics on resume after backgrounding & revalidate session
+  useEffect(() => {
+    const handleAppState = async (nextState: AppStateStatus) => {
+      const prevState = appStateRef.current;
+      appStateRef.current = nextState;
+
+      if (nextState === 'background' || nextState === 'inactive') {
+        lastBackgroundAtRef.current = Date.now();
+        return;
+      }
+
+      if (nextState === 'active' && (prevState === 'background' || prevState === 'inactive')) {
+        const bgDuration = lastBackgroundAtRef.current ? Date.now() - lastBackgroundAtRef.current : 0;
+        lastBackgroundAtRef.current = null;
+        if (sessionRef.current && biometricEnabledRef.current && bgDuration >= 5_000) {
+          setBiometricError(null);
+          setLocked(true);
+        }
+        if (sessionRef.current) {
+          try {
+            const { data, error } = await supabase.auth.getSession();
+            if (error || !data.session) {
+              setSession(null);
+              return;
+            }
+            const expMs = (data.session.expires_at ?? 0) * 1000;
+            if (expMs > 0 && expMs - Date.now() < 120_000) {
+              const refreshed = await supabase.auth.refreshSession();
+              if (refreshed.error || !refreshed.data.session) {
+                setSession(null);
+              }
+            }
+          } catch {
+            // Keep session on transient offline resume; next online call re-verifies
+          }
+        }
+      }
+    };
+
+    const sub = AppState.addEventListener('change', (nextState) => {
+      void handleAppState(nextState);
+    });
+    return () => sub.remove();
+  }, [setLocked]);
+
+  const refreshBusinesses = useCallback(async () => {
+    if (!sessionRef.current?.user) return;
     setBusinessError(null);
     try {
       const res = await mobileApi.listBusinesses();
@@ -143,7 +201,7 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
         return;
       }
       const chosen =
-        list.find((b) => b.businessId === activeBusinessId) ||
+        list.find((b) => b.businessId === activeBusinessIdRef.current) ||
         list.find((b) => b.isActiveContext) ||
         list[0];
       setActiveBusiness({
@@ -154,43 +212,56 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
     } catch (err: any) {
       setBusinessError(err?.message || 'Unable to verify authorized business membership.');
     }
-  };
+  }, [setActiveBusiness]);
 
   useEffect(() => {
     if (session?.user) {
-      refreshBusinesses();
+      void refreshBusinesses();
     }
-  }, [session?.user?.id]);
+  }, [session?.user?.id, refreshBusinesses]);
 
   // Register push token cleanly per active business + tear down on business switch / signout
   useEffect(() => {
     if (!session?.user || !activeBusinessId) return;
     let active = true;
+    let registeredTok: string | null = null;
     registerDeviceForPushNotifications(activeBusinessId)
       .then((tok) => {
-        if (active && tok) setPushToken(tok);
+        if (active && tok) {
+          registeredTok = tok;
+          setPushToken(tok);
+        } else if (!active && tok) {
+          void unregisterDevicePushToken(tok);
+        }
       })
       .catch(() => {
         // Never allow push token setup failure to crash the workspace
       });
     return () => {
       active = false;
+      if (registeredTok) {
+        void unregisterDevicePushToken(registeredTok);
+      }
     };
   }, [session?.user?.id, activeBusinessId]);
 
-  // Business-scoped Supabase Realtime subscription across core & portal tables
+  // Business-scoped Supabase Realtime subscription across core & portal tables (debounced 300ms)
   useEffect(() => {
     if (!session?.user || !activeBusinessId) return;
     const channelName = `bg-mobile-sync-${activeBusinessId}`;
     const filter = `business_id=eq.${activeBusinessId}`;
 
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     const invalidateAll = () => {
-      queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
-      queryClient.invalidateQueries({ queryKey: ['team', activeBusinessId] });
-      queryClient.invalidateQueries({ queryKey: ['portal-staff', activeBusinessId] });
-      queryClient.invalidateQueries({ queryKey: ['accounting-hierarchy', activeBusinessId] });
-      queryClient.invalidateQueries({ queryKey: ['operations', activeBusinessId] });
-      queryClient.invalidateQueries({ queryKey: ['backup-history', activeBusinessId] });
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+        queryClient.invalidateQueries({ queryKey: ['team', activeBusinessId] });
+        queryClient.invalidateQueries({ queryKey: ['portal-staff', activeBusinessId] });
+        queryClient.invalidateQueries({ queryKey: ['accounting-hierarchy', activeBusinessId] });
+        queryClient.invalidateQueries({ queryKey: ['operations', activeBusinessId] });
+        queryClient.invalidateQueries({ queryKey: ['backup-history', activeBusinessId] });
+      }, 300);
     };
 
     const channel = supabase
@@ -211,7 +282,7 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
       .on('postgres_changes', { event: '*', schema: 'public', table: 'backup_history', filter }, invalidateAll)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses', filter }, invalidateAll)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'business_members', filter }, () => {
-        refreshBusinesses();
+        void refreshBusinesses();
         invalidateAll();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'business_invitations', filter }, invalidateAll)
@@ -220,9 +291,10 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
       .subscribe();
 
     return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
-  }, [session?.user?.id, activeBusinessId, queryClient]);
+  }, [session?.user?.id, activeBusinessId, queryClient, refreshBusinesses]);
 
   const selectBusiness = async (businessId: string) => {
     const res = await mobileApi.switchBusiness(businessId);
@@ -345,12 +417,35 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
   };
 
   const unlockWithBiometrics = async (): Promise<boolean> => {
+    setBiometricError(null);
     const res = await authenticateWithBiometrics();
-    if (res.success) {
-      setLocked(false);
-      return true;
+    if (!res.success) {
+      setBiometricError(res.error || 'Authentication failed or cancelled. Please try again.');
+      return false;
     }
-    return false;
+    try {
+      const { data, error } = await supabase.auth.getSession();
+      if (error || !data.session) {
+        setSession(null);
+        setLocked(false);
+        setBiometricError('Session expired. Please sign in again.');
+        return false;
+      }
+      const expMs = (data.session.expires_at ?? 0) * 1000;
+      if (expMs > 0 && expMs - Date.now() < 60_000) {
+        const refreshed = await supabase.auth.refreshSession().catch(() => null);
+        if (refreshed?.error) {
+          setSession(null);
+          setLocked(false);
+          setBiometricError('Session expired. Please sign in again.');
+          return false;
+        }
+      }
+    } catch {
+      // Offline resume still requires valid local session; sessionRef was verified on mount
+    }
+    setLocked(false);
+    return true;
   };
 
   const toggleBiometrics = async (enabled: boolean) => {
@@ -359,10 +454,22 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
   };
 
   const signOut = async () => {
-    await unregisterDevicePushToken(pushToken);
+    const bizIds = Array.from(
+      new Set([activeBusinessId, ...businesses.map((b) => b.businessId)].filter(Boolean) as string[])
+    );
+    await unregisterDevicePushToken(pushToken).catch(() => {});
     setPushToken(null);
-    await supabase.auth.signOut();
+    try {
+      await supabase.auth.signOut();
+    } catch {
+      // Clear local credentials cleanly even if network/signout fails
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+    }
+    for (const id of bizIds) {
+      await clearDraftsForBusiness(id).catch(() => {});
+    }
     setBusinesses([]);
+    setBiometricError(null);
     resetOnSignOut();
     queryClient.clear();
   };
@@ -381,6 +488,7 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
         isOnline,
         biometricEnabled,
         isLocked,
+        biometricError,
         unlockWithBiometrics,
         toggleBiometrics,
         refreshBusinesses,

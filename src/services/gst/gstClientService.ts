@@ -26,6 +26,24 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   return json as T;
 }
 
+export interface BusinessGstRegistrationDTO {
+  id: string;
+  businessId: string;
+  gstin: string;
+  legalName: string;
+  tradeName?: string;
+  stateCode: string;
+  stateName: string;
+  registrationType: 'regular' | 'composition' | 'sez_unit' | 'sez_developer' | 'isd' | 'casual';
+  isPrimary: boolean;
+  isActive: boolean;
+  effectiveFrom?: string;
+  effectiveTo?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface GstLutRecordDTO {
   id: string;
   businessId: string;
@@ -35,6 +53,7 @@ export interface GstLutRecordDTO {
   validFrom: string;
   validTo: string;
   arnNumber?: string;
+  registrationGstin?: string;
   status: 'active' | 'expired' | 'revoked';
   notes?: string;
   createdAt: string;
@@ -59,6 +78,9 @@ export interface GstChallanRecordDTO {
   penaltyAmount: number;
   totalAmount: number;
   status: 'recorded' | 'verified_by_user';
+  registrationGstin?: string;
+  journalEntryId?: string;
+  postJournalEntry?: boolean;
   notes?: string;
   createdAt: string;
 }
@@ -85,6 +107,8 @@ export interface EwayBillPrepDTO {
   fromPlace?: string;
   toPlace?: string;
   status: 'draft' | 'ready' | 'exported';
+  externalEwbNumber?: string;
+  externalEwbDate?: string;
   validationErrors: string[];
   validationWarnings: string[];
   offlineJson: Record<string, unknown>;
@@ -130,6 +154,35 @@ export async function validateGstinViaApi(gstin: string, strictChecksum = true) 
   return parseJsonOrThrow<any>(res);
 }
 
+export async function listBusinessGstRegistrations(): Promise<BusinessGstRegistrationDTO[]> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/gst/registrations', { headers });
+  const data = await parseJsonOrThrow<{ registrations: BusinessGstRegistrationDTO[] }>(res);
+  return data.registrations || [];
+}
+
+export async function saveBusinessGstRegistration(
+  payload: Partial<BusinessGstRegistrationDTO>
+): Promise<BusinessGstRegistrationDTO> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/gst/registrations', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonOrThrow<{ registration: BusinessGstRegistrationDTO }>(res);
+  return data.registration;
+}
+
+export async function deleteBusinessGstRegistration(id: string): Promise<void> {
+  const headers = await getAuthHeaders();
+  const res = await fetch(`/api/gst/registrations/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers,
+  });
+  await parseJsonOrThrow(res);
+}
+
 export async function listBusinessLuts(): Promise<GstLutRecordDTO[]> {
   const headers = await getAuthHeaders();
   const res = await fetch('/api/gst/luts', { headers });
@@ -146,6 +199,15 @@ export async function saveBusinessLut(payload: Partial<GstLutRecordDTO>): Promis
   });
   const data = await parseJsonOrThrow<{ lut: GstLutRecordDTO }>(res);
   return data.lut;
+}
+
+export async function deleteBusinessLut(id: string): Promise<void> {
+  const headers = await getAuthHeaders();
+  const res = await fetch(`/api/gst/luts/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers,
+  });
+  await parseJsonOrThrow(res);
 }
 
 export async function listGstChallans(): Promise<GstChallanRecordDTO[]> {
@@ -181,6 +243,7 @@ export async function saveGstReturnDraft(payload: {
   financialYear?: string;
   dateFrom?: string;
   dateTo?: string;
+  registrationGstin?: string;
   status?: 'draft' | 'reviewed' | 'locked';
 }) {
   const headers = await getAuthHeaders();
@@ -190,6 +253,27 @@ export async function saveGstReturnDraft(payload: {
     body: JSON.stringify(payload),
   });
   return parseJsonOrThrow<{ draft: any }>(res);
+}
+
+export async function previewGstReturn(
+  returnType: 'GSTR1' | 'GSTR3B' | 'GSTR4' | 'GSTR9' | 'GSTR9C',
+  params?: {
+    period?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    financialYear?: string;
+    registrationGstin?: string;
+  }
+) {
+  const headers = await getAuthHeaders();
+  const qs = new URLSearchParams();
+  if (params?.period) qs.set('period', params.period);
+  if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
+  if (params?.dateTo) qs.set('dateTo', params.dateTo);
+  if (params?.financialYear) qs.set('financialYear', params.financialYear);
+  if (params?.registrationGstin) qs.set('registrationGstin', params.registrationGstin);
+  const res = await fetch(`/api/gst/returns/preview/${returnType}?${qs.toString()}`, { headers });
+  return parseJsonOrThrow<{ returnType: string; preparationOnly: boolean; data: any }>(res);
 }
 
 export async function listGstReturnDrafts() {
@@ -209,27 +293,7 @@ export async function transitionGstReturnStatus(id: string, status: 'draft' | 'r
   return parseJsonOrThrow<{ draft: any }>(res);
 }
 
-export async function downloadGstReturnFile(params: {
-  returnType: 'GSTR1' | 'GSTR3B' | 'GSTR4' | 'GSTR9';
-  format: 'json' | 'xlsx' | 'csv';
-  period?: string;
-  dateFrom?: string;
-  dateTo?: string;
-  financialYear?: string;
-}) {
-  const headers = await getAuthHeaders();
-  const qs = new URLSearchParams({ format: params.format });
-  if (params.period) qs.set('period', params.period);
-  if (params.dateFrom) qs.set('dateFrom', params.dateFrom);
-  if (params.dateTo) qs.set('dateTo', params.dateTo);
-  if (params.financialYear) qs.set('financialYear', params.financialYear);
-
-  const res = await fetch(`/api/gst/returns/export/${params.returnType}?${qs.toString()}`, {
-    headers: {
-      Authorization: headers.Authorization,
-      ...(headers['x-business-id'] ? { 'x-business-id': headers['x-business-id'] } : {}),
-    },
-  });
+async function triggerBlobDownload(res: Response, fallbackFileName: string) {
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err?.error || `Export failed (${res.status})`);
@@ -237,7 +301,7 @@ export async function downloadGstReturnFile(params: {
   const blob = await res.blob();
   const disp = res.headers.get('content-disposition') || '';
   const m = disp.match(/filename="([^"]+)"/);
-  const fileName = m?.[1] || `${params.returnType}_OfflinePrep.${params.format}`;
+  const fileName = m?.[1] || fallbackFileName;
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -248,12 +312,73 @@ export async function downloadGstReturnFile(params: {
   URL.revokeObjectURL(url);
 }
 
+export async function downloadGstReturnFile(params: {
+  returnType: 'GSTR1' | 'GSTR3B' | 'GSTR4' | 'GSTR9' | 'GSTR9C';
+  format: 'json' | 'xlsx' | 'csv' | 'pdf';
+  period?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  financialYear?: string;
+  registrationGstin?: string;
+}) {
+  const headers = await getAuthHeaders();
+  const qs = new URLSearchParams({ format: params.format });
+  if (params.period) qs.set('period', params.period);
+  if (params.dateFrom) qs.set('dateFrom', params.dateFrom);
+  if (params.dateTo) qs.set('dateTo', params.dateTo);
+  if (params.financialYear) qs.set('financialYear', params.financialYear);
+  if (params.registrationGstin) qs.set('registrationGstin', params.registrationGstin);
+
+  const res = await fetch(`/api/gst/returns/export/${params.returnType}?${qs.toString()}`, {
+    headers: {
+      Authorization: headers.Authorization,
+      ...(headers['x-business-id'] ? { 'x-business-id': headers['x-business-id'] } : {}),
+    },
+  });
+  await triggerBlobDownload(res, `${params.returnType}_OfflinePrep.${params.format}`);
+}
+
+export async function fetchGstRegisters(
+  registerType: string,
+  filters?: { dateFrom?: string; dateTo?: string; partyId?: string; registrationGstin?: string }
+) {
+  const headers = await getAuthHeaders();
+  const qs = new URLSearchParams({ type: registerType });
+  if (filters?.dateFrom) qs.set('dateFrom', filters.dateFrom);
+  if (filters?.dateTo) qs.set('dateTo', filters.dateTo);
+  if (filters?.partyId) qs.set('partyId', filters.partyId);
+  if (filters?.registrationGstin) qs.set('registrationGstin', filters.registrationGstin);
+  const res = await fetch(`/api/gst/registers?${qs.toString()}`, { headers });
+  return parseJsonOrThrow<{ registerType: string; rows: any[]; summary: any }>(res);
+}
+
+export async function downloadGstRegisterFile(
+  registerType: string,
+  format: 'json' | 'xlsx' | 'csv' | 'pdf',
+  filters?: { dateFrom?: string; dateTo?: string; partyId?: string; registrationGstin?: string }
+) {
+  const headers = await getAuthHeaders();
+  const qs = new URLSearchParams({ type: registerType, format });
+  if (filters?.dateFrom) qs.set('dateFrom', filters.dateFrom);
+  if (filters?.dateTo) qs.set('dateTo', filters.dateTo);
+  if (filters?.partyId) qs.set('partyId', filters.partyId);
+  if (filters?.registrationGstin) qs.set('registrationGstin', filters.registrationGstin);
+  const res = await fetch(`/api/gst/registers/export?${qs.toString()}`, {
+    headers: {
+      Authorization: headers.Authorization,
+      ...(headers['x-business-id'] ? { 'x-business-id': headers['x-business-id'] } : {}),
+    },
+  });
+  await triggerBlobDownload(res, `GST_Register_${registerType}.${format}`);
+}
+
 export async function importGstr2bFile(payload: {
   period: string;
   fileName: string;
   textContent?: string;
   base64Content?: string;
   commit?: boolean;
+  toleranceRupees?: number;
 }) {
   const headers = await getAuthHeaders();
   const res = await fetch('/api/gst/gstr2b/import', {
@@ -269,6 +394,47 @@ export async function listGstr2bBatches() {
   const res = await fetch('/api/gst/gstr2b/batches', { headers });
   const data = await parseJsonOrThrow<{ batches: any[] }>(res);
   return data.batches || [];
+}
+
+export async function getGstr2bBatchDetail(batchId: string) {
+  const headers = await getAuthHeaders();
+  const res = await fetch(`/api/gst/gstr2b/batches/${encodeURIComponent(batchId)}`, { headers });
+  const data = await parseJsonOrThrow<{ batch: any }>(res);
+  return data.batch;
+}
+
+export async function resolveGstr2bMatch(
+  matchId: string,
+  patch: {
+    status?: string;
+    decisionNotes?: string;
+    itcClaimDecision?: string;
+    bookInvoiceId?: string | null;
+    bookExpenseId?: string | null;
+    manualOverride?: boolean;
+  }
+) {
+  const headers = await getAuthHeaders();
+  const res = await fetch(`/api/gst/gstr2b/matches/${encodeURIComponent(matchId)}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify(patch),
+  });
+  return parseJsonOrThrow<{ match: any }>(res);
+}
+
+export async function downloadGstr2bReconFile(batchId: string, format: 'json' | 'xlsx' | 'csv' | 'pdf') {
+  const headers = await getAuthHeaders();
+  const res = await fetch(
+    `/api/gst/gstr2b/batches/${encodeURIComponent(batchId)}/export?format=${format}`,
+    {
+      headers: {
+        Authorization: headers.Authorization,
+        ...(headers['x-business-id'] ? { 'x-business-id': headers['x-business-id'] } : {}),
+      },
+    }
+  );
+  await triggerBlobDownload(res, `GSTR2B_Recon_${batchId}.${format}`);
 }
 
 export async function listEwayBillPreps(): Promise<EwayBillPrepDTO[]> {
@@ -289,25 +455,33 @@ export async function saveEwayBillPrep(payload: Record<string, any>): Promise<Ew
   return data.ewayBill;
 }
 
-export async function downloadEwayBillJsonFile(ewbId: string, invoiceNumber: string) {
+export async function deleteEwayBillPrep(ewbId: string): Promise<void> {
   const headers = await getAuthHeaders();
-  const res = await fetch(`/api/gst/eway-bills/${encodeURIComponent(ewbId)}/export`, {
+  const res = await fetch(`/api/gst/eway-bills/${encodeURIComponent(ewbId)}`, {
+    method: 'DELETE',
+    headers,
+  });
+  await parseJsonOrThrow(res);
+}
+
+export async function downloadEwayBillFile(
+  ewbId: string,
+  invoiceNumber: string,
+  format: 'json' | 'pdf' = 'json'
+) {
+  const headers = await getAuthHeaders();
+  const res = await fetch(`/api/gst/eway-bills/${encodeURIComponent(ewbId)}/export?format=${format}`, {
     headers: {
       Authorization: headers.Authorization,
       ...(headers['x-business-id'] ? { 'x-business-id': headers['x-business-id'] } : {}),
     },
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err?.error || `Export failed (${res.status})`);
-  }
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `EWB_Prep_${invoiceNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  await triggerBlobDownload(
+    res,
+    `EWB_Prep_${invoiceNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.${format}`
+  );
+}
+
+export async function downloadEwayBillJsonFile(ewbId: string, invoiceNumber: string) {
+  return downloadEwayBillFile(ewbId, invoiceNumber, 'json');
 }

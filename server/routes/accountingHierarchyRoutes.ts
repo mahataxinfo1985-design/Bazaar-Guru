@@ -7,6 +7,7 @@ import {
   requirePermission,
 } from '../auth/authMiddleware';
 import { getSupabaseAdmin } from '../lib/supabaseAdmin';
+import { hasPermission } from '../../src/services/auth/rbacService';
 import { Invoice } from '../../src/types';
 import { JournalEntry, PaymentVoucher } from '../../src/types/accounting';
 import { CustomerBranch, CustomerGroup, CustomerGroupMember, HierarchicalParty } from '../../src/types/hierarchy';
@@ -209,7 +210,18 @@ export function createAccountingHierarchyRouter(options?: {
   router.get(
     '/ledger/:partyId',
     requireAuth,
-    requirePermission('view', 'accounting'),
+    (req: AuthenticatedRequest, res, next) => {
+      const ok =
+        hasPermission(req.businessRole, 'view', 'accounting') ||
+        hasPermission(req.businessRole, 'view', 'reports');
+      if (!ok) {
+        return res.status(403).json({
+          error: `Unauthorized: Role '${req.businessRole}' cannot view party ledger.`,
+          code: 'PERMISSION_DENIED',
+        });
+      }
+      return next();
+    },
     async (req: AuthenticatedRequest, res) => {
       try {
         const bizId = req.businessId!;
@@ -263,7 +275,18 @@ export function createAccountingHierarchyRouter(options?: {
   router.get(
     '/outstanding/:partyId',
     requireAuth,
-    requirePermission('view', 'accounting'),
+    (req: AuthenticatedRequest, res, next) => {
+      const ok =
+        hasPermission(req.businessRole, 'view', 'accounting') ||
+        hasPermission(req.businessRole, 'view', 'reports');
+      if (!ok) {
+        return res.status(403).json({
+          error: `Unauthorized: Role '${req.businessRole}' cannot view party outstanding.`,
+          code: 'PERMISSION_DENIED',
+        });
+      }
+      return next();
+    },
     async (req: AuthenticatedRequest, res) => {
       try {
         const bizId = req.businessId!;

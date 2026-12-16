@@ -265,10 +265,18 @@ export default function AccountingReportsScreen() {
               <Badge label={d.isBalanced ? 'BALANCED' : 'OUT OF BALANCE'} tone={d.isBalanced ? 'green' : 'red'} />
             </View>
             <Row label="Total Assets" value={formatINRCurrency(d.assets?.totalAssets || 0)} bold />
-            <Row label="Current Assets" value={formatINRCurrency(d.assets?.currentAssets?.total || 0)} />
+            <Row
+              label="Current Assets (Cash, AR, Inv, GST)"
+              value={formatINRCurrency(
+                Number(d.assets?.cashAndBank?.total || 0) +
+                  Number(d.assets?.accountsReceivable?.total || 0) +
+                  Number(d.assets?.inventory?.total || 0) +
+                  Number(d.assets?.otherCurrentAssets?.total || 0)
+              )}
+            />
             <Row label="Fixed Assets" value={formatINRCurrency(d.assets?.fixedAssets?.total || 0)} />
             <Row label="Total Liabilities" value={formatINRCurrency(d.liabilities?.totalLiabilities || 0)} bold />
-            <Row label="Total Equity + Profit" value={formatINRCurrency(d.equity?.total || 0)} />
+            <Row label="Total Equity + Profit" value={formatINRCurrency(d.equity?.totalEquity ?? d.equity?.total ?? 0)} />
             <Row label="Liabilities + Equity" value={formatINRCurrency(d.totalLiabilitiesAndEquity || 0)} bold />
           </BgCard>
         ) : null}
@@ -276,11 +284,11 @@ export default function AccountingReportsScreen() {
         {!loading && d && tab === 'cash_flow' ? (
           <BgCard style={{ gap: 8 }}>
             <Text style={{ fontSize: 14.5, fontWeight: '800', color: BG_COLORS.navy }}>Cash Flow (Indirect Method)</Text>
-            <Row label="Opening Cash & Bank" value={formatINRCurrency(d.openingCashBalance || 0)} />
-            <Row label="Net Operating Activities" value={formatINRCurrency(d.operatingActivities?.netOperatingCash || 0)} />
-            <Row label="Net Investing Activities" value={formatINRCurrency(d.investingActivities?.netInvestingCash || 0)} />
-            <Row label="Net Financing Activities" value={formatINRCurrency(d.financingActivities?.netFinancingCash || 0)} />
-            <Row label="Closing Cash & Bank" value={formatINRCurrency(d.closingCashBalance || 0)} valueColor={BG_COLORS.blue} bold />
+            <Row label="Opening Cash & Bank" value={formatINRCurrency(d.openingCashAndBank ?? d.openingCashBalance ?? 0)} />
+            <Row label="Net Operating Activities" value={formatINRCurrency(d.operatingActivities?.netCashFlow ?? d.operatingActivities?.netOperatingCash ?? 0)} />
+            <Row label="Net Investing Activities" value={formatINRCurrency(d.investingActivities?.netCashFlow ?? d.investingActivities?.netInvestingCash ?? 0)} />
+            <Row label="Net Financing Activities" value={formatINRCurrency(d.financingActivities?.netCashFlow ?? d.financingActivities?.netFinancingCash ?? 0)} />
+            <Row label="Closing Cash & Bank" value={formatINRCurrency(d.closingCashAndBank ?? d.closingCashBalance ?? 0)} valueColor={BG_COLORS.blue} bold />
           </BgCard>
         ) : null}
 
@@ -311,14 +319,18 @@ export default function AccountingReportsScreen() {
             </View>
             <Row label="Total Debit" value={formatINRCurrency(d.totalDebit || 0)} bold />
             <Row label="Total Credit" value={formatINRCurrency(d.totalCredit || 0)} bold />
-            {(d.rows || []).map((r: any) => (
-              <View key={r.accountId} style={{ flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 5 }}>
-                <Text style={{ fontSize: 12, color: BG_COLORS.navy, flex: 1 }}>{r.accountCode} {r.accountName}</Text>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: r.debitBalance > 0 ? BG_COLORS.green : BG_COLORS.blue }}>
-                  {r.debitBalance > 0 ? `Dr ${formatINRCurrency(r.debitBalance)}` : `Cr ${formatINRCurrency(r.creditBalance)}`}
-                </Text>
-              </View>
-            ))}
+            {(d.rows || []).map((r: any) => {
+              const dr = Number(r.debit ?? r.debitBalance ?? 0);
+              const cr = Number(r.credit ?? r.creditBalance ?? 0);
+              return (
+                <View key={r.accountId} style={{ flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 5 }}>
+                  <Text style={{ fontSize: 12, color: BG_COLORS.navy, flex: 1 }}>{r.accountCode} {r.accountName}</Text>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: dr > 0 ? BG_COLORS.green : BG_COLORS.blue }}>
+                    {dr > 0 ? `Dr ${formatINRCurrency(dr)}` : `Cr ${formatINRCurrency(cr)}`}
+                  </Text>
+                </View>
+              );
+            })}
           </BgCard>
         ) : null}
 
@@ -359,17 +371,20 @@ export default function AccountingReportsScreen() {
             {d.length === 0 ? (
               <Text style={{ color: BG_COLORS.muted, fontSize: 12.5 }}>No sold item metrics in this range.</Text>
             ) : (
-              d.map((r: any) => (
-                <View key={r.productId} style={{ borderBottomWidth: 1, borderBottomColor: BG_COLORS.border, paddingBottom: 6 }}>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                    <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>{r.productName}</Text>
-                    <Badge label={`${Number(r.profitMarginPercentage || 0).toFixed(1)}%`} tone={r.grossProfit >= 0 ? 'green' : 'red'} />
+              d.map((r: any) => {
+                const margin = Number(r.grossMarginPercentage ?? r.profitMarginPercentage ?? 0);
+                return (
+                  <View key={r.productId} style={{ borderBottomWidth: 1, borderBottomColor: BG_COLORS.border, paddingBottom: 6 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>{r.productName}</Text>
+                      <Badge label={`${margin.toFixed(1)}%`} tone={r.grossProfit >= 0 ? 'green' : 'red'} />
+                    </View>
+                    <Text style={{ fontSize: 11.5, color: BG_COLORS.muted }}>
+                      Qty: {r.quantitySold} • Rev: {formatINRCurrency(r.salesRevenue)} • Profit: {formatINRCurrency(r.grossProfit)}
+                    </Text>
                   </View>
-                  <Text style={{ fontSize: 11.5, color: BG_COLORS.muted }}>
-                    Qty: {r.quantitySold} • Rev: {formatINRCurrency(r.salesRevenue)} • Profit: {formatINRCurrency(r.grossProfit)}
-                  </Text>
-                </View>
-              ))
+                );
+              })
             )}
           </BgCard>
         ) : null}

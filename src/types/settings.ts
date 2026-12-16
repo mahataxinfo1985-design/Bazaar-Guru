@@ -105,9 +105,7 @@ export interface TaxGstSettings {
   defaultSacCode?: string;
   tdsTcsApplicable: boolean;
   defaultTdsRate: number;
-  sandboxMode: boolean;
-  irpApiKey?: string;
-  ewayBillUsername?: string;
+  sandboxMode?: boolean;
 }
 
 // SECTION E: Inventory Settings Types
@@ -333,7 +331,7 @@ export const DEFAULT_COMPLETE_SETTINGS: CompleteBusinessSettings = {
     defaultSacCode: '998311',
     tdsTcsApplicable: false,
     defaultTdsRate: 1.0,
-    sandboxMode: true
+    sandboxMode: false
   },
   inventory: {
     defaultValuationMethod: 'weighted_average',

@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Modal,
   RefreshControl,
   ScrollView,
   Text,
@@ -11,13 +10,15 @@ import {
 } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { BookOpen, Lock, LockOpen, Plus, RotateCcw, X } from 'lucide-react-native';
+import { BookOpen, Lock, LockOpen, Plus, RotateCcw } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
 import { generateIdempotencyKey } from '@api-client';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { mobileApi } from '../../lib/api';
 import { BG_COLORS } from '../../theme/tokens';
 import { Badge, BgCard, BgInput, OutlineButton, PrimaryButton, ScreenShell, SectionHeader } from '../../components/ui';
+import { ModalSheet } from '../../components/ModalSheet';
+import { SearchableSelectField } from '../../components/SearchableSelectModal';
 
 type AccOpsTab = 'journals' | 'periods';
 
@@ -332,90 +333,77 @@ export default function AccountingOpsScreen() {
         </ScrollView>
       )}
 
-      {/* Manual JV Builder Modal */}
-      <Modal visible={jvModal} transparent animationType="slide">
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
-          <ScrollView style={{ maxHeight: '88%', backgroundColor: BG_COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20 }} contentContainerStyle={{ padding: 18, gap: 10 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>
-                {editJvId ? 'Edit Draft Journal' : 'Manual Journal Voucher'}
-              </Text>
-              <TouchableOpacity onPress={() => setJvModal(false)}><X size={20} color={BG_COLORS.navy} /></TouchableOpacity>
-            </View>
-            <BgInput label="Voucher Date (YYYY-MM-DD)" value={jvDate} onChangeText={setJvDate} />
-            <BgInput label="Narration *" value={jvNarration} onChangeText={setJvNarration} placeholder="e.g. Monthly office rent accrual" />
+      <ModalSheet
+        visible={jvModal}
+        title={editJvId ? 'Edit Draft Journal' : 'Manual Journal Voucher'}
+        onClose={() => setJvModal(false)}
+      >
+        <BgInput label="Voucher Date (YYYY-MM-DD)" value={jvDate} onChangeText={setJvDate} />
+        <BgInput label="Narration *" value={jvNarration} onChangeText={setJvNarration} placeholder="e.g. Monthly office rent accrual" />
 
-            {jvLines.map((line, idx) => (
-              <BgCard key={idx} style={{ gap: 6, backgroundColor: BG_COLORS.surface }}>
-                <Text style={{ fontSize: 11.5, fontWeight: '700', color: BG_COLORS.navy }}>Line {idx + 1} Account</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                  {accounts.filter((a) => a.isActive !== false).map((acc) => (
-                    <TouchableOpacity
-                      key={acc.id}
-                      onPress={() => setJvLines((prev) => prev.map((l, i) => (i === idx ? { ...l, accountId: acc.id } : l)))}
-                      style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 7, borderWidth: 1, borderColor: line.accountId === acc.id ? BG_COLORS.blue : BG_COLORS.border, backgroundColor: line.accountId === acc.id ? BG_COLORS.blueSoft : BG_COLORS.white }}
-                    >
-                      <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.navy }}>{acc.code} {acc.name}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-                <View style={{ flexDirection: 'row', gap: 8 }}>
-                  <View style={{ flex: 1 }}>
-                    <BgInput label="Debit" value={line.debit} onChangeText={(v) => setJvLines((p) => p.map((l, i) => (i === idx ? { ...l, debit: v, credit: Number(v) > 0 ? '0' : l.credit } : l)))} keyboardType="numeric" />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <BgInput label="Credit" value={line.credit} onChangeText={(v) => setJvLines((p) => p.map((l, i) => (i === idx ? { ...l, credit: v, debit: Number(v) > 0 ? '0' : l.debit } : l)))} keyboardType="numeric" />
-                  </View>
-                </View>
-              </BgCard>
-            ))}
-
-            <OutlineButton
-              title="+ Add Line"
-              onPress={() => accounts[0] && setJvLines((p) => [...p, { accountId: accounts[0].id, debit: '0', credit: '0', description: '' }])}
+        {jvLines.map((line, idx) => (
+          <BgCard key={idx} style={{ gap: 8, backgroundColor: BG_COLORS.surface }}>
+            <SearchableSelectField
+              label={`Line ${idx + 1} Account *`}
+              valueId={line.accountId}
+              modalTitle="Select Ledger Account"
+              options={accounts
+                .filter((a) => a.isActive !== false)
+                .map((acc) => ({
+                  id: acc.id,
+                  label: `${acc.code} ${acc.name}`,
+                  subtitle: acc.type,
+                }))}
+              onSelect={(accId) =>
+                setJvLines((prev) => prev.map((l, i) => (i === idx ? { ...l, accountId: accId } : l)))
+              }
             />
-
-            <BgCard style={{ backgroundColor: isBalanced ? BG_COLORS.greenSoft : BG_COLORS.redSoft }}>
-              <Text style={{ fontSize: 12.5, fontWeight: '800', color: isBalanced ? BG_COLORS.green : BG_COLORS.red }}>
-                Dr: {formatINRCurrency(totalDr)} • Cr: {formatINRCurrency(totalCr)} • {isBalanced ? 'Balanced' : 'Unbalanced'}
-              </Text>
-            </BgCard>
-
             <View style={{ flexDirection: 'row', gap: 8 }}>
-              <View style={{ flex: 1 }}><OutlineButton title="Save Draft" onPress={() => saveJv('draft')} /></View>
-              <View style={{ flex: 1 }}><PrimaryButton title="Post Voucher" loading={busy} onPress={() => saveJv('posted')} /></View>
+              <View style={{ flex: 1 }}>
+                <BgInput label="Debit" value={line.debit} onChangeText={(v) => setJvLines((p) => p.map((l, i) => (i === idx ? { ...l, debit: v, credit: Number(v) > 0 ? '0' : l.credit } : l)))} keyboardType="numeric" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <BgInput label="Credit" value={line.credit} onChangeText={(v) => setJvLines((p) => p.map((l, i) => (i === idx ? { ...l, credit: v, debit: Number(v) > 0 ? '0' : l.debit } : l)))} keyboardType="numeric" />
+              </View>
             </View>
-          </ScrollView>
-        </View>
-      </Modal>
+          </BgCard>
+        ))}
 
-      {/* Reverse Modal */}
-      <Modal visible={Boolean(reverseTarget)} transparent animationType="slide">
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
-          <View style={{ backgroundColor: BG_COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 10 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.red }}>Reverse {reverseTarget?.entryNumber}</Text>
-              <TouchableOpacity onPress={() => setReverseTarget(null)}><X size={20} color={BG_COLORS.navy} /></TouchableOpacity>
-            </View>
-            <BgInput label="Audit Reason *" value={reverseReason} onChangeText={setReverseReason} placeholder="e.g. Incorrect account allocation" />
-            <PrimaryButton title="Create Reversal Entry" color={BG_COLORS.red} loading={busy} onPress={confirmReverse} />
-          </View>
-        </View>
-      </Modal>
+        <OutlineButton
+          title="+ Add Line"
+          onPress={() => accounts[0] && setJvLines((p) => [...p, { accountId: accounts[0].id, debit: '0', credit: '0', description: '' }])}
+        />
 
-      {/* Unlock Period Modal */}
-      <Modal visible={Boolean(unlockTarget)} transparent animationType="slide">
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
-          <View style={{ backgroundColor: BG_COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 10 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>Unlock {unlockTarget?.name}</Text>
-              <TouchableOpacity onPress={() => setUnlockTarget(null)}><X size={20} color={BG_COLORS.navy} /></TouchableOpacity>
-            </View>
-            <BgInput label="Audit Reason (min 5 chars) *" value={unlockReason} onChangeText={setUnlockReason} placeholder="e.g. Audit adjustment approved by owner" />
-            <PrimaryButton title="Confirm Unlock" loading={busy} onPress={confirmUnlock} />
-          </View>
+        <BgCard style={{ backgroundColor: isBalanced ? BG_COLORS.greenSoft : BG_COLORS.redSoft }}>
+          <Text style={{ fontSize: 12.5, fontWeight: '800', color: isBalanced ? BG_COLORS.green : BG_COLORS.red }}>
+            Dr: {formatINRCurrency(totalDr)} • Cr: {formatINRCurrency(totalCr)} • {isBalanced ? 'Balanced' : 'Unbalanced'}
+          </Text>
+        </BgCard>
+
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flex: 1 }}><OutlineButton title="Save Draft" onPress={() => saveJv('draft')} /></View>
+          <View style={{ flex: 1 }}><PrimaryButton title="Post Voucher" loading={busy} onPress={() => saveJv('posted')} /></View>
         </View>
-      </Modal>
+      </ModalSheet>
+
+      <ModalSheet
+        visible={Boolean(reverseTarget)}
+        title={`Reverse ${reverseTarget?.entryNumber || ''}`}
+        headerColor={BG_COLORS.red}
+        onClose={() => setReverseTarget(null)}
+      >
+        <BgInput label="Audit Reason *" value={reverseReason} onChangeText={setReverseReason} placeholder="e.g. Incorrect account allocation" />
+        <PrimaryButton title="Create Reversal Entry" color={BG_COLORS.red} loading={busy} onPress={confirmReverse} />
+      </ModalSheet>
+
+      <ModalSheet
+        visible={Boolean(unlockTarget)}
+        title={`Unlock ${unlockTarget?.name || 'Period'}`}
+        onClose={() => setUnlockTarget(null)}
+      >
+        <BgInput label="Audit Reason (min 5 chars) *" value={unlockReason} onChangeText={setUnlockReason} placeholder="e.g. Audit adjustment approved by owner" />
+        <PrimaryButton title="Confirm Unlock" loading={busy} onPress={confirmUnlock} />
+      </ModalSheet>
     </ScreenShell>
   );
 }

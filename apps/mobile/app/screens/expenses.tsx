@@ -1,13 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import {
-  Alert,
-  Modal,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { Alert, Linking, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
 import { Download, Pencil, Plus, Trash2, X } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
@@ -46,18 +38,23 @@ export default function ExpensesScreen() {
   const { data } = useWorkspaceData();
 
   const [query, setQuery] = useState('');
+  const [catFilter, setCatFilter] = useState<'ALL' | ExpenseCategory>('ALL');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
+  const [expDate, setExpDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [expCategory, setExpCategory] = useState<ExpenseCategory>('Others');
   const [vendorName, setVendorName] = useState('');
   const [expDesc, setExpDesc] = useState('');
   const [expAmount, setExpAmount] = useState('');
   const [gstRate, setGstRate] = useState<number>(0);
   const [gstAmount, setGstAmount] = useState('');
+  const [cessAmount, setCessAmount] = useState('');
+  const [hsnSacCode, setHsnSacCode] = useState('');
+  const [placeOfSupplyState, setPlaceOfSupplyState] = useState('');
   const [vendorGstin, setVendorGstin] = useState('');
-  const [itcEligibility, setItcEligibility] = useState<'eligible' | 'ineligible'>('eligible');
+  const [itcEligibility, setItcEligibility] = useState<'eligible' | 'ineligible' | 'partial'>('eligible');
   const [reverseChargeApplicable, setReverseChargeApplicable] = useState(false);
-  const [mode, setMode] = useState<'Cash' | 'UPI' | 'Bank Transfer' | 'Cheque'>('Cash');
+  const [mode, setMode] = useState<'Cash' | 'UPI' | 'Bank Transfer' | 'Cheque' | 'Card'>('Cash');
   const [receiptPath, setReceiptPath] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -65,14 +62,16 @@ export default function ExpensesScreen() {
   const expenses = useMemo(() => {
     const q = query.trim().toLowerCase();
     return (data?.expenses || []).filter((e: any) => {
+      if (catFilter !== 'ALL' && e.category !== catFilter) return false;
       if (!q) return true;
       return (
         String(e.category || '').toLowerCase().includes(q) ||
         String(e.description || '').toLowerCase().includes(q) ||
-        String(e.vendorName || '').toLowerCase().includes(q)
+        String(e.vendorName || '').toLowerCase().includes(q) ||
+        String(e.hsnSacCode || '').toLowerCase().includes(q)
       );
     });
-  }, [data?.expenses, query]);
+  }, [data?.expenses, query, catFilter]);
 
   const totalSpent = useMemo(
     () =>
@@ -88,12 +87,16 @@ export default function ExpensesScreen() {
 
   const openCreateModal = () => {
     setEditingExpenseId(null);
+    setExpDate(new Date().toISOString().slice(0, 10));
     setExpCategory('Others');
     setVendorName('');
     setExpDesc('');
     setExpAmount('');
     setGstRate(0);
     setGstAmount('');
+    setCessAmount('');
+    setHsnSacCode('');
+    setPlaceOfSupplyState('');
     setVendorGstin('');
     setItcEligibility('eligible');
     setReverseChargeApplicable(false);
@@ -104,14 +107,24 @@ export default function ExpensesScreen() {
 
   const openEditModal = (row: any) => {
     setEditingExpenseId(row.id);
+    setExpDate(row.date || new Date().toISOString().slice(0, 10));
     setExpCategory(row.category || 'Others');
     setVendorName(row.vendorName || '');
     setExpDesc(row.description || '');
     setExpAmount(String(row.amount || 0));
     setGstRate(Number(row.gstRate || 0));
     setGstAmount(row.gstAmount ? String(row.gstAmount) : '');
+    setCessAmount(row.cess ? String(row.cess) : '');
+    setHsnSacCode(row.hsnSacCode || '');
+    setPlaceOfSupplyState(row.placeOfSupply || row.placeOfSupplyCode || '');
     setVendorGstin(row.vendorGstin || '');
-    setItcEligibility(row.itcEligibility === 'ineligible' ? 'ineligible' : 'eligible');
+    setItcEligibility(
+      row.itcEligibility === 'ineligible'
+        ? 'ineligible'
+        : row.itcEligibility === 'partial'
+          ? 'partial'
+          : 'eligible'
+    );
     setReverseChargeApplicable(Boolean(row.reverseChargeApplicable));
     setMode((row.paymentMode as any) || 'Cash');
     setReceiptPath(row.receiptUrl || null);
@@ -125,17 +138,19 @@ export default function ExpensesScreen() {
       return;
     }
     const manualGst = Number(gstAmount || 0);
+    const cessVal = Number(cessAmount || 0);
     const derivedGst =
       manualGst > 0
         ? manualGst
         : gstRate > 0
           ? Math.round(((totalNum * gstRate) / (100 + gstRate)) * 100) / 100
           : 0;
-    const taxableVal = Math.max(0, Math.round((totalNum - derivedGst) * 100) / 100);
+    const taxableVal = Math.max(0, Math.round((totalNum - derivedGst - cessVal) * 100) / 100);
     setBusy(true);
     try {
       await mobileApi.saveExpense({
         ...(editingExpenseId ? { id: editingExpenseId } : {}),
+        date: expDate.trim() || new Date().toISOString().slice(0, 10),
         category: expCategory,
         vendorName: vendorName.trim() || 'Vendor',
         description: expDesc.trim(),
@@ -143,6 +158,9 @@ export default function ExpensesScreen() {
         taxableAmount: taxableVal,
         gstRate: gstRate > 0 ? gstRate : undefined,
         gstAmount: derivedGst,
+        cess: cessVal > 0 ? cessVal : undefined,
+        hsnSacCode: hsnSacCode.trim() || undefined,
+        placeOfSupply: placeOfSupplyState.trim() || undefined,
         vendorGstin: vendorGstin.trim().toUpperCase() || undefined,
         itcEligibility,
         reverseChargeApplicable,
@@ -232,8 +250,22 @@ export default function ExpensesScreen() {
       <BgInput
         value={query}
         onChangeText={setQuery}
-        placeholder="Search by category, description, or vendor..."
+        placeholder="Search by category, description, HSN/SAC, or vendor..."
       />
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+        {(['ALL', ...EXPENSE_CATEGORIES] as const).map((c) => (
+          <TouchableOpacity
+            key={c}
+            onPress={() => setCatFilter(c)}
+            style={[styles.chip, catFilter === c && styles.chipActive]}
+          >
+            <Text style={{ fontSize: 11, fontWeight: '700', color: catFilter === c ? '#FFF' : BG_COLORS.muted }}>
+              {c}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
 
       {expenses.length === 0 ? (
         <BgCard>
@@ -252,6 +284,11 @@ export default function ExpensesScreen() {
                 <Text style={{ fontSize: 11.5, color: BG_COLORS.muted }}>
                   {row.date} • {row.vendorName || 'Vendor'} • {row.paymentMode}
                 </Text>
+                {Number(row.gstAmount || 0) > 0 || row.reverseChargeApplicable ? (
+                  <Text style={{ fontSize: 10.5, color: BG_COLORS.blue, fontWeight: '700' }}>
+                    Taxable: {formatINRCurrency(row.taxableAmount ?? Math.max(0, Number(row.amount || 0) - Number(row.gstAmount || 0)))} • GST: {formatINRCurrency(row.gstAmount || 0)} • ITC: {row.itcEligibility || 'eligible'}{row.reverseChargeApplicable ? ' • RCM' : ''}
+                  </Text>
+                ) : null}
               </View>
               <Text style={{ fontSize: 15, fontWeight: '800', color: BG_COLORS.navy }}>
                 {formatINRCurrency(
@@ -325,9 +362,24 @@ export default function ExpensesScreen() {
               ))}
             </ScrollView>
 
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <BgInput label="Expense Date *" value={expDate} onChangeText={setExpDate} placeholder="YYYY-MM-DD" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <BgInput label="HSN / SAC" value={hsnSacCode} onChangeText={setHsnSacCode} placeholder="e.g. 996511" />
+              </View>
+            </View>
             <BgInput label="Vendor / Payee" value={vendorName} onChangeText={setVendorName} placeholder="e.g. MSEB / Landlord" />
             <BgInput label="Description *" value={expDesc} onChangeText={setExpDesc} placeholder="e.g. Electricity / Freight" />
-            <BgInput label="Total Amount (₹) *" keyboardType="numeric" value={expAmount} onChangeText={setExpAmount} />
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 1.2 }}>
+                <BgInput label="Total Amount (₹) *" keyboardType="numeric" value={expAmount} onChangeText={setExpAmount} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <BgInput label="Place of Supply" value={placeOfSupplyState} onChangeText={setPlaceOfSupplyState} placeholder="Maharashtra" />
+              </View>
+            </View>
 
             <Text style={styles.label}>GST Rate (Optional)</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
@@ -357,17 +409,24 @@ export default function ExpensesScreen() {
                 <BgInput label="GST Amount (₹)" keyboardType="numeric" value={gstAmount} onChangeText={setGstAmount} placeholder="0" />
               </View>
               <View style={{ flex: 1 }}>
+                <BgInput label="Cess (₹)" keyboardType="numeric" value={cessAmount} onChangeText={setCessAmount} placeholder="0" />
+              </View>
+              <View style={{ flex: 1.2 }}>
                 <BgInput label="Vendor GSTIN" value={vendorGstin} onChangeText={setVendorGstin} placeholder="Optional" />
               </View>
             </View>
 
-            <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
               <TouchableOpacity
-                onPress={() => setItcEligibility((prev) => (prev === 'eligible' ? 'ineligible' : 'eligible'))}
+                onPress={() =>
+                  setItcEligibility((prev) =>
+                    prev === 'eligible' ? 'partial' : prev === 'partial' ? 'ineligible' : 'eligible'
+                  )
+                }
                 style={[styles.chip, itcEligibility === 'ineligible' && { backgroundColor: '#FEF2F2', borderColor: '#FCA5A5' }]}
               >
                 <Text style={{ fontSize: 11.5, fontWeight: '700', color: itcEligibility === 'ineligible' ? BG_COLORS.red : BG_COLORS.navy }}>
-                  ITC: {itcEligibility === 'eligible' ? 'Eligible' : 'Ineligible'}
+                  ITC: {itcEligibility === 'eligible' ? 'Eligible' : itcEligibility === 'partial' ? 'Partial' : 'Ineligible'}
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
@@ -382,7 +441,7 @@ export default function ExpensesScreen() {
 
             <Text style={styles.label}>Payment Mode</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-              {(['Cash', 'UPI', 'Bank Transfer', 'Cheque'] as const).map((m) => (
+              {(['Cash', 'UPI', 'Bank Transfer', 'Cheque', 'Card'] as const).map((m) => (
                 <TouchableOpacity
                   key={m}
                   onPress={() => setMode(m)}
@@ -396,9 +455,15 @@ export default function ExpensesScreen() {
             <Text style={styles.label}>Attach Receipt Photo / PDF</Text>
             <DocumentCaptureButton onUploaded={(doc) => setReceiptPath(doc.storagePath)} />
             {receiptPath ? (
-              <Text style={{ fontSize: 11, color: BG_COLORS.green, fontWeight: '700' }}>
-                Uploaded privately: {receiptPath.split('/').pop()}
-              </Text>
+              <TouchableOpacity
+                onPress={() => {
+                  if (/^https?:\/\//i.test(receiptPath)) void Linking.openURL(receiptPath);
+                }}
+              >
+                <Text style={{ fontSize: 11, color: BG_COLORS.green, fontWeight: '700' }}>
+                  Uploaded privately: {receiptPath.split('/').pop()}
+                </Text>
+              </TouchableOpacity>
             ) : null}
 
             <PrimaryButton

@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { ArrowLeft, CheckCircle2, KeyRound, MailCheck, ShieldCheck } from 'lucide-react-native';
 import { mobileApi } from '../../lib/api';
 import { BG_COLORS } from '../../theme/tokens';
@@ -121,15 +122,21 @@ export default function ForgotPasswordScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={styles.flex}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
-        <TouchableOpacity onPress={() => router.replace('/(auth)/login')} style={styles.backRow}>
-          <ArrowLeft size={16} color={BG_COLORS.blue} />
-          <Text style={styles.backText}>Back to Sign In</Text>
-        </TouchableOpacity>
+    <SafeAreaView style={styles.flex}>
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+          <TouchableOpacity
+            onPress={() => router.replace('/(auth)/login')}
+            style={styles.backRow}
+            accessibilityRole="button"
+            accessibilityLabel="Back to Sign In"
+          >
+            <ArrowLeft size={16} color={BG_COLORS.blue} />
+            <Text style={styles.backText}>Back to Sign In</Text>
+          </TouchableOpacity>
 
         <View style={styles.logoWrap}>
           <Image source={require('../../assets/logo.png')} style={styles.logo} />
@@ -250,15 +257,16 @@ export default function ForgotPasswordScreen() {
             </>
           ) : null}
         </BgCard>
-      </ScrollView>
-    </KeyboardAvoidingView>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1, backgroundColor: BG_COLORS.background },
   container: { flexGrow: 1, justifyContent: 'center', padding: 20, gap: 16 },
-  backRow: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start' },
+  backRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', paddingHorizontal: 4 },
   backText: { fontSize: 13, fontWeight: '700', color: BG_COLORS.blue },
   logoWrap: { alignItems: 'center', marginBottom: 4 },
   logo: { width: 150, height: 48, resizeMode: 'contain' },

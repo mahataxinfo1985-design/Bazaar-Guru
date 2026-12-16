@@ -151,6 +151,12 @@ export async function saveCompleteSettings(settings: CompleteBusinessSettings): 
     bankBranch: updatedSettings.primaryBank.bankBranch,
     upiId: updatedSettings.primaryBank.upiId,
     termsTemplate: updatedSettings.invoiceDefaults.termsConditions,
+    registrationType: updatedSettings.taxGst?.registrationType,
+    isComposition: updatedSettings.taxGst?.registrationType === 'composition',
+    defaultGstRate: updatedSettings.taxGst?.defaultGstRate ?? 18,
+    roundOffTaxMode: updatedSettings.taxGst?.roundOffTaxMode ?? 'total',
+    taxInclusiveDefault: updatedSettings.taxGst?.priceTaxMode === 'inclusive',
+    ewayBillThreshold: updatedSettings.taxGst?.ewayBillThreshold ?? 50000,
     inventoryConfig: {
       defaultValuationMethod: updatedSettings.inventory.defaultValuationMethod,
       allowNegativeStock: updatedSettings.inventory.allowNegativeStock,

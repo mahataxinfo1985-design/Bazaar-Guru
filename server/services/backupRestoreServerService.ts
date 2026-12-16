@@ -347,11 +347,20 @@ export class SupabaseBackupAdapter implements BackupPersistenceAdapter {
     mode: RestoreMode
   ): Promise<{ appliedCounts: Record<string, number>; skippedCounts: Record<string, number> }> {
     const admin = getSupabaseAdmin();
-    const { data, error } = await admin.rpc('restore_business_backup_atomic', {
+    let { data, error } = await admin.rpc('restore_business_backup_atomic_v2', {
       p_business_id: businessId,
       p_mode: mode,
       p_payload: incoming as any,
     });
+    if (error && (error.code === '42883' || error.code === 'PGRST202')) {
+      const legacy = await admin.rpc('restore_business_backup_atomic', {
+        p_business_id: businessId,
+        p_mode: mode,
+        p_payload: incoming as any,
+      });
+      data = legacy.data;
+      error = legacy.error;
+    }
 
     if (error) {
       throw new ParityError(

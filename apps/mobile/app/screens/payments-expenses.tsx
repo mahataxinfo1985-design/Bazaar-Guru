@@ -20,11 +20,14 @@ export default function PaymentsExpensesScreen() {
 
   const [section, setSection] = useState<'payment' | 'bank'>('payment');
   const [payType, setPayType] = useState<'payment_in' | 'payment_out'>('payment_in');
+  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [accountId, setAccountId] = useState('');
   const [partyId, setPartyId] = useState('');
   const [invoiceId, setInvoiceId] = useState('');
   const [amount, setAmount] = useState('');
   const [mode, setMode] = useState<'Cash' | 'UPI' | 'Bank Transfer' | 'Cheque'>('Cash');
   const [refNo, setRefNo] = useState('');
+  const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -50,13 +53,17 @@ export default function PaymentsExpensesScreen() {
           type: payType,
           amount: Number(amount),
           paymentMode: mode,
+          date: date.trim() || undefined,
+          accountId: accountId || undefined,
           invoiceId: invoiceId || undefined,
           referenceNumber: refNo.trim() || undefined,
-        },
+          notes: notes.trim() || undefined,
+        } as any,
         generateIdempotencyKey('mob_pay')
       );
       setAmount('');
       setRefNo('');
+      setNotes('');
       setInvoiceId('');
       await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
       Alert.alert('Payment Recorded', 'Voucher posted and synchronized.');
@@ -164,8 +171,35 @@ export default function PaymentsExpensesScreen() {
             </>
           ) : null}
 
-          <BgInput label="Amount (₹) *" keyboardType="numeric" value={amount} onChangeText={setAmount} />
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flex: 1 }}>
+              <BgInput label="Payment Date" value={date} onChangeText={setDate} placeholder="YYYY-MM-DD" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <BgInput label="Amount (₹) *" keyboardType="numeric" value={amount} onChangeText={setAmount} />
+            </View>
+          </View>
+          {(data?.bankAccounts || []).length > 0 ? (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+              <TouchableOpacity
+                onPress={() => setAccountId('')}
+                style={[styles.partyChip, !accountId && { backgroundColor: BG_COLORS.blueSoft, borderColor: BG_COLORS.blue }]}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.navy }}>Default Account</Text>
+              </TouchableOpacity>
+              {(data?.bankAccounts || []).map((b: any) => (
+                <TouchableOpacity
+                  key={b.id}
+                  onPress={() => setAccountId(b.id)}
+                  style={[styles.partyChip, accountId === b.id && { backgroundColor: BG_COLORS.blueSoft, borderColor: BG_COLORS.blue }]}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.navy }}>{b.accountName}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          ) : null}
           <BgInput label="UTR / Reference #" value={refNo} onChangeText={setRefNo} placeholder="Optional reference" />
+          <BgInput label="Notes" value={notes} onChangeText={setNotes} placeholder="Optional remarks" />
 
           {can('create', 'banking') ? (
             <PrimaryButton title="Record Payment Voucher" loading={busy} onPress={handleRecordPayment} />

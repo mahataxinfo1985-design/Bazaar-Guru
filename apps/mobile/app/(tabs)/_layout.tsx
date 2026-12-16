@@ -119,6 +119,8 @@ export default function TabsLayout() {
             <TouchableOpacity
               onPress={() => router.push({ pathname: '/(tabs)/invoices', params: { filter: 'SALES' } })}
               style={[styles.sideBtn, isSalesActive && styles.sideBtnActiveSales]}
+              accessibilityRole="button"
+              accessibilityState={{ selected: Boolean(isSalesActive) }}
               accessibilityLabel="Sales Invoices"
             >
               <BadgeIndianRupee
@@ -133,6 +135,7 @@ export default function TabsLayout() {
             <TouchableOpacity
               onPress={() => setQuickOpen(true)}
               style={styles.centerPlusBtn}
+              accessibilityRole="button"
               accessibilityLabel="Open Quick Actions New Menu"
             >
               <Plus size={20} color={BG_COLORS.white} strokeWidth={2.8} />
@@ -142,6 +145,8 @@ export default function TabsLayout() {
             <TouchableOpacity
               onPress={() => router.push({ pathname: '/(tabs)/invoices', params: { filter: 'PURCHASE' } })}
               style={[styles.sideBtn, isPurchaseActive && styles.sideBtnActivePurchase]}
+              accessibilityRole="button"
+              accessibilityState={{ selected: Boolean(isPurchaseActive) }}
               accessibilityLabel="Purchase Bills"
             >
               <ShoppingCart
@@ -164,12 +169,16 @@ export default function TabsLayout() {
               onPress={() => setDrawerOpen(true)}
               style={{
                 marginLeft: 12,
-                padding: 7,
-                borderRadius: 9,
+                minWidth: 44,
+                minHeight: 44,
+                alignItems: 'center',
+                justifyContent: 'center',
+                borderRadius: 10,
                 backgroundColor: BG_COLORS.surface,
                 borderWidth: 1,
                 borderColor: BG_COLORS.border,
               }}
+              accessibilityRole="button"
               accessibilityLabel="Open left navigation menu"
             >
               <Menu size={20} color={BG_COLORS.navy} />
@@ -209,20 +218,6 @@ export default function TabsLayout() {
             tabBarIcon: ({ color, size }) => <Boxes size={size} color={color} />,
           }}
         />
-        <Tabs.Screen
-          name="more"
-          options={{
-            title: 'All Modules',
-            tabBarLabel: 'Menu',
-            tabBarIcon: ({ color, size }) => <Landmark size={size} color={color} />,
-          }}
-          listeners={{
-            tabPress: (e) => {
-              e.preventDefault();
-              setDrawerOpen(true);
-            },
-          }}
-        />
       </Tabs>
 
       <Modal
@@ -246,8 +241,13 @@ export default function TabsLayout() {
                 <Text style={styles.modalTitle}>Quick Actions</Text>
                 <Text style={styles.modalSub}>Create invoices, purchases, payments or items</Text>
               </View>
-              <TouchableOpacity onPress={() => setQuickOpen(false)} style={styles.closeBtn}>
-                <X size={18} color={BG_COLORS.muted} />
+              <TouchableOpacity
+                onPress={() => setQuickOpen(false)}
+                style={styles.closeBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Close Quick Actions"
+              >
+                <X size={20} color={BG_COLORS.muted} />
               </TouchableOpacity>
             </View>
 
@@ -332,7 +332,7 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.18,
     shadowRadius: 8,
     elevation: 5,
-    marginTop: -12,
+    marginTop: -6,
   },
   centerPlusLabel: {
     fontSize: 13,
@@ -371,8 +371,11 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   closeBtn: {
-    padding: 6,
-    borderRadius: 8,
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
     backgroundColor: BG_COLORS.surface,
   },
   grid: {

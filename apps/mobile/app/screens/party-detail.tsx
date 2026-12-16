@@ -1,15 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
+import { Plus, Trash2, X } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
 import { mobileApi } from '../../lib/api';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
+import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { BG_COLORS } from '../../theme/tokens';
-import { Badge, BgCard, ScreenShell } from '../../components/ui';
+import { Badge, BgCard, BgInput, PrimaryButton, ScreenShell } from '../../components/ui';
 
 export default function PartyDetailScreen() {
   const { partyId } = useLocalSearchParams<{ partyId: string }>();
-  const { isOnline } = useAuthBusiness();
+  const { isOnline, can } = useAuthBusiness();
+  const { data } = useWorkspaceData();
 
   const [mode, setMode] = useState<'entity' | 'parent_consolidated' | 'branch'>('entity');
   const [branchId, setBranchId] = useState<string | undefined>(undefined);
@@ -17,6 +20,25 @@ export default function PartyDetailScreen() {
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<any>(null);
   const [ledger, setLedger] = useState<any>(null);
+  const [allGroups, setAllGroups] = useState<any[]>([]);
+
+  // Modal state for Branch, GST Registration, Contact, Group, or Parent Link
+  const [modalType, setModalType] = useState<'branch' | 'gst' | 'contact' | 'group' | 'parent' | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const [branchName, setBranchName] = useState('');
+  const [branchState, setBranchState] = useState('Maharashtra');
+  const [branchAddress, setBranchAddress] = useState('');
+
+  const [regGstin, setRegGstin] = useState('');
+  const [regType, setRegType] = useState('regular');
+
+  const [contactName, setContactName] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
+  const [contactEmail, setContactEmail] = useState('');
+  const [contactRole, setContactRole] = useState('Accounts');
+
+  const [newGroupName, setNewGroupName] = useState('');
 
   const loadPartyLedger = () => {
     if (!partyId) return;
@@ -25,10 +47,12 @@ export default function PartyDetailScreen() {
     Promise.all([
       mobileApi.getCustomerDetail(partyId),
       mobileApi.getPartyHierarchicalLedger(partyId, mode, mode === 'branch' ? branchId : undefined),
+      mobileApi.listCustomerGroups().catch(() => ({ groups: [] })),
     ])
-      .then(([d, l]) => {
+      .then(([d, l, g]) => {
         setDetail(d);
         setLedger(l);
+        setAllGroups(g?.groups || []);
         if (!branchId && d?.branches?.length > 0) {
           setBranchId(d.branches[0].id);
         }
@@ -42,6 +66,71 @@ export default function PartyDetailScreen() {
   useEffect(() => {
     loadPartyLedger();
   }, [partyId, mode, branchId]);
+
+  const canEditCustomer = can('edit', 'parties') || can('edit', 'customers');
+  const candidateParents = (data?.parties || []).filter(
+    (p: any) => p.id !== partyId && !p.parentPartyId
+  );
+
+  const handleSaveModal = async () => {
+    if (!partyId) return;
+    setSaving(true);
+    try {
+      if (modalType === 'branch') {
+        if (!branchName.trim() || !branchAddress.trim()) {
+          Alert.alert('Required', 'Branch name and address are required.');
+          return;
+        }
+        await mobileApi.addCustomerBranch(partyId, {
+          branchName: branchName.trim(),
+          address: branchAddress.trim(),
+          state: branchState.trim() || 'Maharashtra',
+        });
+        setBranchName('');
+        setBranchAddress('');
+      } else if (modalType === 'gst') {
+        if (!regGstin.trim()) {
+          Alert.alert('GSTIN Required', 'Enter a valid 15-digit GSTIN.');
+          return;
+        }
+        await mobileApi.addCustomerGstRegistration(partyId, {
+          gstin: regGstin.trim().toUpperCase(),
+          registrationType: regType,
+        });
+        setRegGstin('');
+      } else if (modalType === 'contact') {
+        if (!contactName.trim()) {
+          Alert.alert('Name Required', 'Enter contact person name.');
+          return;
+        }
+        await mobileApi.addCustomerContact(partyId, {
+          contactName: contactName.trim(),
+          phone: contactPhone.trim() || undefined,
+          email: contactEmail.trim() || undefined,
+          role: contactRole.trim() || undefined,
+        });
+        setContactName('');
+        setContactPhone('');
+        setContactEmail('');
+      } else if (modalType === 'group') {
+        if (!newGroupName.trim()) {
+          Alert.alert('Group Name Required', 'Enter a customer group name.');
+          return;
+        }
+        const created = await mobileApi.createCustomerGroup({ name: newGroupName.trim() });
+        if (created?.group?.id) {
+          await mobileApi.assignCustomerToGroup(created.group.id, partyId);
+        }
+        setNewGroupName('');
+      }
+      setModalType(null);
+      loadPartyLedger();
+    } catch (err: any) {
+      Alert.alert('Save Failed', err?.message || 'Unable to save hierarchy record.');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <ScreenShell isOnline={isOnline}>
@@ -65,38 +154,122 @@ export default function PartyDetailScreen() {
       ) : (
         <>
           <BgCard style={{ gap: 6 }}>
-            <Text style={{ fontSize: 18, fontWeight: '800', color: BG_COLORS.navy }}>
-              {detail?.party?.name || ledger?.ledger?.party?.name || 'Party Account'}
-            </Text>
-            <Text style={{ fontSize: 12, color: BG_COLORS.muted }}>
-              {detail?.party?.gstin ? `GSTIN: ${detail.party.gstin}` : 'Unregistered'} • {detail?.party?.state || 'Maharashtra'}
-            </Text>
-            {detail?.branches?.length > 0 ? (
-              <View style={{ marginTop: 8, gap: 4 }}>
-                <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.navy }}>
-                  Branches ({detail.branches.length})
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 18, fontWeight: '800', color: BG_COLORS.navy }}>
+                  {detail?.party?.name || ledger?.ledger?.party?.name || 'Party Account'}
                 </Text>
-                {detail.branches.map((b: any) => (
-                  <TouchableOpacity key={b.id} onPress={() => { setBranchId(b.id); setMode('branch'); }}>
+                <Text style={{ fontSize: 12, color: BG_COLORS.muted }}>
+                  {detail?.party?.gstin ? `GSTIN: ${detail.party.gstin}` : 'Unregistered'} • {detail?.party?.state || 'Maharashtra'}
+                </Text>
+                {(detail?.party as any)?.pan ? (
+                  <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>PAN: {(detail.party as any).pan}</Text>
+                ) : null}
+              </View>
+              {canEditCustomer ? (
+                <TouchableOpacity onPress={() => setModalType('parent')} style={styles.smallBtn}>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.blue }}>
+                    {detail?.party?.parentPartyId ? 'Change Parent' : '+ Link Parent'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+
+            {/* Branches */}
+            <View style={{ marginTop: 8, gap: 4, borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 8 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.navy }}>
+                  Branches ({(detail?.branches || []).length})
+                </Text>
+                {canEditCustomer ? (
+                  <TouchableOpacity onPress={() => setModalType('branch')} style={styles.smallBtn}>
+                    <Plus size={11} color={BG_COLORS.blue} />
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.blue }}>Add Branch</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+              {(detail?.branches || []).map((b: any) => (
+                <View key={b.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <TouchableOpacity onPress={() => { setBranchId(b.id); setMode('branch'); }} style={{ flex: 1 }}>
                     <Text style={{ fontSize: 11.5, fontWeight: branchId === b.id && mode === 'branch' ? '800' : '500', color: branchId === b.id && mode === 'branch' ? BG_COLORS.blue : BG_COLORS.muted }}>
                       • {b.branchName} ({b.state})
                     </Text>
                   </TouchableOpacity>
-                ))}
-              </View>
-            ) : null}
-            {detail?.gstRegistrations?.length > 0 ? (
-              <View style={{ marginTop: 6, gap: 4 }}>
+                  {canEditCustomer ? (
+                    <TouchableOpacity onPress={() => mobileApi.deleteCustomerBranch(partyId!, b.id).then(loadPartyLedger)}>
+                      <Trash2 size={12} color={BG_COLORS.red} />
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              ))}
+            </View>
+
+            {/* Multi-GST Registrations */}
+            <View style={{ marginTop: 6, gap: 4, borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 8 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                 <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.navy }}>
-                  GST Registrations ({detail.gstRegistrations.length})
+                  GST Registrations ({(detail?.gstRegistrations || []).length})
                 </Text>
-                {detail.gstRegistrations.map((g: any) => (
-                  <Text key={g.id} style={{ fontSize: 11, color: BG_COLORS.muted }}>
-                    • {g.gstin} ({g.status})
+                {canEditCustomer ? (
+                  <TouchableOpacity onPress={() => setModalType('gst')} style={styles.smallBtn}>
+                    <Plus size={11} color={BG_COLORS.blue} />
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.blue }}>Add GSTIN</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+              {(detail?.gstRegistrations || []).map((g: any) => (
+                <View key={g.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
+                    • {g.gstin} ({g.registrationType || g.status || 'regular'})
                   </Text>
+                  {canEditCustomer ? (
+                    <TouchableOpacity onPress={() => mobileApi.deleteCustomerGstRegistration(partyId!, g.id).then(loadPartyLedger)}>
+                      <Trash2 size={12} color={BG_COLORS.red} />
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              ))}
+            </View>
+
+            {/* Contacts */}
+            <View style={{ marginTop: 6, gap: 4, borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 8 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.navy }}>
+                  Contacts ({(detail?.contacts || []).length})
+                </Text>
+                {canEditCustomer ? (
+                  <TouchableOpacity onPress={() => setModalType('contact')} style={styles.smallBtn}>
+                    <Plus size={11} color={BG_COLORS.blue} />
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.blue }}>Add Contact</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+              {(detail?.contacts || []).map((c: any) => (
+                <Text key={c.id} style={{ fontSize: 11, color: BG_COLORS.muted }}>
+                  • {c.contactName} {c.role ? `(${c.role})` : ''} {c.phone ? `• ${c.phone}` : ''}
+                </Text>
+              ))}
+            </View>
+
+            {/* Customer Groups */}
+            <View style={{ marginTop: 6, gap: 4, borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 8 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.navy }}>
+                  Customer Groups ({(detail?.groups || []).length})
+                </Text>
+                {canEditCustomer ? (
+                  <TouchableOpacity onPress={() => setModalType('group')} style={styles.smallBtn}>
+                    <Plus size={11} color={BG_COLORS.blue} />
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.blue }}>Assign Group</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {(detail?.groups || []).map((grp: any) => (
+                  <Badge key={grp.id} label={grp.name} tone="orange" />
                 ))}
               </View>
-            ) : null}
+            </View>
           </BgCard>
 
           <View style={{ flexDirection: 'row', gap: 6 }}>
@@ -142,7 +315,7 @@ export default function PartyDetailScreen() {
                 No ledger entries posted yet for this view.
               </Text>
             ) : (
-              (ledger?.entries || []).slice(0, 25).map((e: any, idx: number) => (
+              (ledger?.entries || []).slice(0, 30).map((e: any, idx: number) => (
                 <View
                   key={e.id || idx}
                   style={{
@@ -155,9 +328,11 @@ export default function PartyDetailScreen() {
                 >
                   <View style={{ flex: 1 }}>
                     <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>
-                      {e.particulars || e.docType}
+                      {e.narration || e.referenceNumber || e.particulars || e.type || 'Ledger Entry'}
                     </Text>
-                    <Text style={{ fontSize: 10, color: BG_COLORS.muted }}>{e.date}</Text>
+                    <Text style={{ fontSize: 10, color: BG_COLORS.muted }}>
+                      {e.date}{e.referenceNumber ? ` • ${e.referenceNumber}` : ''}
+                    </Text>
                   </View>
                   <Text style={{ fontSize: 12, fontWeight: '700', color: e.debit > 0 ? BG_COLORS.navy : BG_COLORS.green }}>
                     {e.debit > 0 ? `Dr ${formatINRCurrency(e.debit)}` : `Cr ${formatINRCurrency(e.credit)}`}
@@ -166,8 +341,120 @@ export default function PartyDetailScreen() {
               ))
             )}
           </BgCard>
+
+          {/* Hierarchy CRUD Modal */}
+          <Modal visible={Boolean(modalType)} transparent animationType="slide" onRequestClose={() => setModalType(null)}>
+            <View style={styles.backdrop}>
+              <ScrollView contentContainerStyle={styles.sheet} keyboardShouldPersistTaps="handled">
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>
+                    {modalType === 'branch'
+                      ? 'Add Branch Location'
+                      : modalType === 'gst'
+                        ? 'Add Customer GSTIN'
+                        : modalType === 'contact'
+                          ? 'Add Contact Person'
+                          : modalType === 'group'
+                            ? 'Assign / Create Customer Group'
+                            : 'Select Parent Organization'}
+                  </Text>
+                  <TouchableOpacity onPress={() => setModalType(null)}>
+                    <X size={20} color={BG_COLORS.muted} />
+                  </TouchableOpacity>
+                </View>
+
+                {modalType === 'branch' && (
+                  <>
+                    <BgInput label="Branch Name *" value={branchName} onChangeText={setBranchName} placeholder="e.g. Pune Chakan Plant" />
+                    <BgInput label="State *" value={branchState} onChangeText={setBranchState} placeholder="Maharashtra" />
+                    <BgInput label="Address *" value={branchAddress} onChangeText={setBranchAddress} placeholder="Plot 12, MIDC" />
+                    <PrimaryButton title="Save Branch" loading={saving} onPress={handleSaveModal} />
+                  </>
+                )}
+                {modalType === 'gst' && (
+                  <>
+                    <BgInput label="15-Digit GSTIN *" autoCapitalize="characters" maxLength={15} value={regGstin} onChangeText={setRegGstin} placeholder="27..." />
+                    <BgInput label="Registration Type" value={regType} onChangeText={setRegType} placeholder="regular" />
+                    <PrimaryButton title="Save GSTIN" loading={saving} onPress={handleSaveModal} />
+                  </>
+                )}
+                {modalType === 'contact' && (
+                  <>
+                    <BgInput label="Contact Name *" value={contactName} onChangeText={setContactName} placeholder="e.g. Ramesh Kulkarni" />
+                    <BgInput label="Phone" keyboardType="phone-pad" value={contactPhone} onChangeText={setContactPhone} />
+                    <BgInput label="Email" autoCapitalize="none" value={contactEmail} onChangeText={setContactEmail} />
+                    <BgInput label="Role / Department" value={contactRole} onChangeText={setContactRole} />
+                    <PrimaryButton title="Save Contact" loading={saving} onPress={handleSaveModal} />
+                  </>
+                )}
+                {modalType === 'group' && (
+                  <>
+                    {allGroups.length > 0 && (
+                      <View style={{ gap: 6 }}>
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.muted }}>Existing Groups (Tap to Assign)</Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                          {allGroups.map((g: any) => (
+                            <TouchableOpacity
+                              key={g.id}
+                              onPress={() => mobileApi.assignCustomerToGroup(g.id, partyId!).then(() => { setModalType(null); loadPartyLedger(); })}
+                              style={styles.smallBtn}
+                            >
+                              <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>+ {g.name}</Text>
+                            </TouchableOpacity>
+                          ))}
+                        </View>
+                      </View>
+                    )}
+                    <BgInput label="Or Create New Group *" value={newGroupName} onChangeText={setNewGroupName} placeholder="e.g. Tier-1 Distributors" />
+                    <PrimaryButton title="Create & Assign Group" loading={saving} onPress={handleSaveModal} />
+                  </>
+                )}
+                {modalType === 'parent' && (
+                  <View style={{ gap: 6 }}>
+                    <TouchableOpacity
+                      onPress={() => mobileApi.setParentCustomer(partyId!, null).then(() => { setModalType(null); loadPartyLedger(); })}
+                      style={[styles.smallBtn, { alignSelf: 'flex-start' }]}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.red }}>Clear Parent (Make Standalone)</Text>
+                    </TouchableOpacity>
+                    {candidateParents.map((p: any) => (
+                      <TouchableOpacity
+                        key={p.id}
+                        onPress={() => mobileApi.setParentCustomer(partyId!, p.id).then(() => { setModalType(null); loadPartyLedger(); })}
+                        style={{ padding: 10, borderRadius: 8, borderWidth: 1, borderColor: BG_COLORS.border, backgroundColor: BG_COLORS.surface }}
+                      >
+                        <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>{p.name}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                )}
+              </ScrollView>
+            </View>
+          </Modal>
         </>
       )}
     </ScreenShell>
   );
 }
+
+const styles = StyleSheet.create({
+  smallBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: BG_COLORS.border,
+    backgroundColor: BG_COLORS.surface,
+  },
+  backdrop: { flex: 1, backgroundColor: 'rgba(18,38,58,0.45)', justifyContent: 'flex-end' },
+  sheet: {
+    backgroundColor: BG_COLORS.card,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 18,
+    gap: 10,
+  },
+});

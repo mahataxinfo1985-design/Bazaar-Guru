@@ -20,7 +20,7 @@ import { BG_COLORS } from '../theme/tokens';
 WebBrowser.maybeCompleteAuthSession();
 
 function RootNavigationGate() {
-  const { session, authLoading, isLocked, unlockWithBiometrics, signOut } = useAuthBusiness();
+  const { session, authLoading, isLocked, biometricError, unlockWithBiometrics, signOut } = useAuthBusiness();
   const workspaceConfirmed = useAppStore((s) => s.workspaceConfirmed);
   const segments = useSegments();
   const router = useRouter();
@@ -106,7 +106,9 @@ function RootNavigationGate() {
         <Stack.Screen name="screens/create-invoice" options={{ title: 'New Document' }} />
         <Stack.Screen name="screens/invoice-detail" options={{ title: 'Invoice Details & PDF' }} />
         <Stack.Screen name="screens/party-detail" options={{ title: 'Customer Hierarchy & Ledger' }} />
-        <Stack.Screen name="screens/payments-expenses" options={{ title: 'Payments & Expenses' }} />
+        <Stack.Screen name="screens/payments-expenses" options={{ title: 'Payments & Bank Transfers' }} />
+        <Stack.Screen name="screens/expenses" options={{ title: 'Expenses & ITC' }} />
+        <Stack.Screen name="screens/gst-workbench" options={{ title: 'GST Compliance Workbench' }} />
         <Stack.Screen name="screens/banking-hub" options={{ title: 'Advanced Banking Hub' }} />
         <Stack.Screen name="screens/inventory-ops" options={{ title: 'Godowns, Transfers & Batches' }} />
         <Stack.Screen name="screens/accounting-reports" options={{ title: 'Accounting & Reports' }} />
@@ -121,6 +123,7 @@ function RootNavigationGate() {
 
       <BiometricLockOverlay
         visible={Boolean(session && isLocked)}
+        error={biometricError}
         onUnlock={unlockWithBiometrics}
         onSignOut={signOut}
       />

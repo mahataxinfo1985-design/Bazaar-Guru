@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScanBarcode, X } from 'lucide-react-native';
 import { BG_COLORS } from '../theme/tokens';
 import { PrimaryButton } from './ui';
@@ -19,6 +20,7 @@ export function BarcodeScannerModal({
 }) {
   const [permission, requestPermission] = useCameraPermissions();
   const [locked, setLocked] = useState(false);
+  const insets = useSafeAreaInsets();
 
   const handleScan = async (result: { data: string }) => {
     if (locked) return;
@@ -33,12 +35,17 @@ export function BarcodeScannerModal({
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <View style={styles.container}>
-        <View style={styles.topBar}>
+        <View style={[styles.topBar, { paddingTop: Math.max(insets.top + 8, 16) }]}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <ScanBarcode size={20} color="#FFFFFF" />
             <Text style={styles.title}>{title}</Text>
           </View>
-          <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+          <TouchableOpacity
+            onPress={onClose}
+            style={styles.closeBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Close barcode scanner"
+          >
             <X size={20} color="#FFFFFF" />
           </TouchableOpacity>
         </View>
@@ -64,7 +71,7 @@ export function BarcodeScannerModal({
               }}
               onBarcodeScanned={handleScan}
             />
-            <View style={styles.overlayBottom}>
+            <View style={[styles.overlayBottom, { bottom: Math.max(insets.bottom + 16, 28) }]}>
               <Text style={styles.hint}>
                 Align the barcode inside the frame. Scanning looks up catalog items without deducting stock automatically.
               </Text>
@@ -79,7 +86,6 @@ export function BarcodeScannerModal({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0B1622' },
   topBar: {
-    paddingTop: 48,
     paddingHorizontal: 16,
     paddingBottom: 14,
     backgroundColor: BG_COLORS.navy,
@@ -88,7 +94,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   title: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
-  closeBtn: { padding: 6 },
+  closeBtn: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   centerBox: {
     flex: 1,
     justifyContent: 'center',

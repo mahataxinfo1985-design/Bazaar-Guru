@@ -52,24 +52,36 @@ export default function PartiesTab() {
       setPhone('');
       setEmail('');
       setGstin('');
+      setPan('');
       setAddress('');
+      setShippingAddress('');
       setOpeningBalance('');
+      setOpeningBalanceType(tab === 'supplier' ? 'credit' : 'debit');
+      setCreditLimit('');
+      setCreditPeriodDays('');
+      setDualRole(false);
       setAddOpen(true);
     }
-  }, [params.add, params.ts]);
+  }, [params.add, params.ts, tab]);
 
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [gstin, setGstin] = useState('');
+  const [pan, setPan] = useState('');
   const [address, setAddress] = useState('');
+  const [shippingAddress, setShippingAddress] = useState('');
   const [stateName, setStateName] = useState('Maharashtra');
   const [openingBalance, setOpeningBalance] = useState('');
+  const [openingBalanceType, setOpeningBalanceType] = useState<'debit' | 'credit'>('debit');
+  const [creditLimit, setCreditLimit] = useState('');
+  const [creditPeriodDays, setCreditPeriodDays] = useState('');
+  const [dualRole, setDualRole] = useState(false);
 
   const parties = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return (data?.parties || []).filter((p) => {
-      if (p.type !== tab) return false;
+    return (data?.parties || []).filter((p: any) => {
+      if (p.type !== tab && !(p.dualRole === true)) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -95,18 +107,25 @@ export default function PartiesTab() {
     setSaving(true);
     try {
       const opening = Number(openingBalance || 0);
+      const cLimit = Number(creditLimit || 0);
+      const cDays = Number(creditPeriodDays || 0);
       const res = await mobileApi.saveParty({
         ...(editingPartyId ? { id: editingPartyId, version: editingVersion } : {}),
         name: name.trim(),
         type: tab,
+        dualRole,
         phone: phone.trim(),
         email: email.trim(),
         gstin: gstin.trim().toUpperCase(),
+        pan: pan.trim().toUpperCase() || undefined,
         billingAddress: address.trim(),
+        shippingAddress: shippingAddress.trim() || undefined,
         state: stateName.trim() || 'Maharashtra',
         openingBalance: Number.isFinite(opening) ? opening : 0,
-        openingBalanceType: tab === 'supplier' ? 'credit' : 'debit',
-      });
+        openingBalanceType,
+        creditLimit: Number.isFinite(cLimit) && cLimit > 0 ? cLimit : undefined,
+        creditPeriodDays: Number.isFinite(cDays) && cDays > 0 ? cDays : undefined,
+      } as any);
       if (res?.party) {
         queryClient.setQueryData(['bootstrap', activeBusinessId], (prev: any) => {
           if (!prev) return prev;
@@ -168,9 +187,15 @@ export default function PartiesTab() {
                   setPhone('');
                   setEmail('');
                   setGstin('');
+                  setPan('');
                   setAddress('');
+                  setShippingAddress('');
                   setStateName('Maharashtra');
                   setOpeningBalance('');
+                  setOpeningBalanceType(tab === 'supplier' ? 'credit' : 'debit');
+                  setCreditLimit('');
+                  setCreditPeriodDays('');
+                  setDualRole(false);
                   setAddOpen(true);
                 }}
               />
@@ -308,9 +333,15 @@ export default function PartiesTab() {
                         setPhone(p.phone || '');
                         setEmail(p.email || '');
                         setGstin(p.gstin || '');
+                        setPan((p as any).pan || '');
                         setAddress(p.billingAddress || '');
+                        setShippingAddress(p.shippingAddress || '');
                         setStateName(p.state || 'Maharashtra');
                         setOpeningBalance(String(p.openingBalance || 0));
+                        setOpeningBalanceType(p.openingBalanceType === 'credit' ? 'credit' : 'debit');
+                        setCreditLimit((p as any).creditLimit ? String((p as any).creditLimit) : '');
+                        setCreditPeriodDays((p as any).creditPeriodDays ? String((p as any).creditPeriodDays) : '');
+                        setDualRole(Boolean((p as any).dualRole));
                         setAddOpen(true);
                       }}
                       hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -363,12 +394,76 @@ export default function PartiesTab() {
               </TouchableOpacity>
             </View>
             <BgInput label="Party Name *" value={name} onChangeText={setName} placeholder="e.g. Acrosil Products Pvt Ltd" />
-            <BgInput label="Phone" keyboardType="phone-pad" value={phone} onChangeText={setPhone} placeholder="+91 98..." />
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <BgInput label="Phone" keyboardType="phone-pad" value={phone} onChangeText={setPhone} placeholder="+91 98..." />
+              </View>
+              <View style={{ flex: 1 }}>
+                <BgInput label="PAN (Optional)" autoCapitalize="characters" maxLength={10} value={pan} onChangeText={setPan} placeholder="AAACR1234F" />
+              </View>
+            </View>
             <BgInput label="Email (Optional)" autoCapitalize="none" keyboardType="email-address" value={email} onChangeText={setEmail} placeholder="accounts@party.in" />
-            <BgInput label="GSTIN (Optional)" autoCapitalize="characters" value={gstin} onChangeText={setGstin} placeholder="27..." />
-            <BgInput label="State" value={stateName} onChangeText={setStateName} placeholder="Maharashtra" />
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 1.3 }}>
+                <BgInput label="GSTIN (Optional)" autoCapitalize="characters" maxLength={15} value={gstin} onChangeText={setGstin} placeholder="27..." />
+              </View>
+              <View style={{ flex: 1 }}>
+                <BgInput label="State" value={stateName} onChangeText={setStateName} placeholder="Maharashtra" />
+              </View>
+            </View>
             <BgInput label="Billing Address" value={address} onChangeText={setAddress} placeholder="Street, City, PIN" />
-            <BgInput label="Opening Balance (₹)" keyboardType="numeric" value={openingBalance} onChangeText={setOpeningBalance} placeholder="0" />
+            <BgInput label="Shipping Address (Optional)" value={shippingAddress} onChangeText={setShippingAddress} placeholder="If different from billing" />
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <BgInput label="Opening Balance (₹)" keyboardType="numeric" value={openingBalance} onChangeText={setOpeningBalance} placeholder="0" />
+              </View>
+              <View style={{ flex: 1, justifyContent: 'flex-end', paddingBottom: 4 }}>
+                <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.muted, marginBottom: 4 }}>Balance Type</Text>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  {(['debit', 'credit'] as const).map((bt) => (
+                    <TouchableOpacity
+                      key={bt}
+                      onPress={() => setOpeningBalanceType(bt)}
+                      style={[
+                        styles.tabBtn,
+                        { paddingVertical: 8 },
+                        openingBalanceType === bt && styles.tabBtnActive,
+                      ]}
+                    >
+                      <Text style={{ fontSize: 11.5, fontWeight: '800', color: openingBalanceType === bt ? '#FFF' : BG_COLORS.muted }}>
+                        {bt === 'debit' ? 'Dr' : 'Cr'}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <BgInput label="Credit Limit (₹)" keyboardType="numeric" value={creditLimit} onChangeText={setCreditLimit} placeholder="Optional" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <BgInput label="Credit Period (Days)" keyboardType="numeric" value={creditPeriodDays} onChangeText={setCreditPeriodDays} placeholder="e.g. 30" />
+              </View>
+            </View>
+            <TouchableOpacity
+              onPress={() => setDualRole((prev) => !prev)}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: 10,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: dualRole ? BG_COLORS.blue : BG_COLORS.border,
+                backgroundColor: dualRole ? BG_COLORS.blueSoft : BG_COLORS.surface,
+              }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>
+                Dual Role (Both Customer & Supplier)
+              </Text>
+              <Badge label={dualRole ? 'YES' : 'NO'} tone={dualRole ? 'blue' : 'neutral'} />
+            </TouchableOpacity>
             <PrimaryButton title={`Save ${tab === 'customer' ? 'Customer' : 'Supplier'}`} loading={saving} onPress={handleSaveParty} />
           </ScrollView>
         </View>

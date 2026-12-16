@@ -59,10 +59,24 @@ export default function CreateInvoiceScreen() {
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [paymentMode, setPaymentMode] = useState<'Cash' | 'Bank Transfer' | 'UPI' | 'Cheque' | 'Credit'>('Credit');
   const [amountReceived, setAmountReceived] = useState('');
+  const [dueDate, setDueDate] = useState('');
+  const [poNumber, setPoNumber] = useState('');
+  const [terms, setTerms] = useState('');
+  const [placeOfSupplyState, setPlaceOfSupplyState] = useState('');
+  const [invoiceDiscount, setInvoiceDiscount] = useState('');
+  const [branchId, setBranchId] = useState('');
+  const [partyBranches, setPartyBranches] = useState<any[]>([]);
+  const [exportType, setExportType] = useState<'without_payment' | 'with_payment'>('without_payment');
+  const [lutNumber, setLutNumber] = useState('');
+  const [shippingBillNo, setShippingBillNo] = useState('');
+  const [portCode, setPortCode] = useState('');
+  const [destinationCountry, setDestinationCountry] = useState('');
   const [isReverseCharge, setIsReverseCharge] = useState(false);
   const [taxInclusive, setTaxInclusive] = useState(false);
   const [notes, setNotes] = useState('');
-  const [lines, setLines] = useState<Array<DraftLine & { batchNumber?: string }>>([]);
+  const [lines, setLines] = useState<
+    Array<DraftLine & { batchNumber?: string; discount?: number; cessRate?: number }>
+  >([]);
   const [batches, setBatches] = useState<any[]>([]);
   const [scannerOpen, setScannerOpen] = useState(false);
 
@@ -198,14 +212,30 @@ export default function CreateInvoiceScreen() {
     docType === 'Debit Note' ||
     docType === 'Purchase Return';
 
+  useEffect(() => {
+    if (!partyId) {
+      setPartyBranches([]);
+      setBranchId('');
+      return;
+    }
+    mobileApi
+      .getCustomerDetail(partyId)
+      .then((res) => setPartyBranches(res.branches || []))
+      .catch(() => setPartyBranches([]));
+  }, [partyId]);
+
   const parties = useMemo(() => {
     const wantType = isSupplierDoc ? 'supplier' : 'customer';
-    return (data?.parties || []).filter((p) => p.type === wantType);
+    return (data?.parties || []).filter((p: any) => p.type === wantType || p.dualRole === true);
   }, [data?.parties, isSupplierDoc]);
 
   const selectedParty = parties.find((p) => p.id === partyId);
+  const selectedBranch = partyBranches.find((b) => b.id === branchId);
 
   const totals = useMemo(() => {
+    const isPurchaseSide =
+      docType.includes('Purchase') || docType === 'Debit Note' || docType === 'Import Invoice';
+    const explicitPos = placeOfSupplyState.trim() || undefined;
     const calc = calculateGstDocument(
       lines.map((l, idx) => ({
         id: `m_line_${idx}`,
@@ -217,20 +247,25 @@ export default function CreateInvoiceScreen() {
         qty: l.qty,
         unit: l.unit,
         unitPrice: l.rate,
-        discount: 0,
+        discount: Number(l.discount || 0),
         discountType: 'percentage' as const,
         gstRate: l.gstRate,
+        cessRate: Number(l.cessRate || 0),
         taxInclusive,
       })),
       {
-        businessState: data?.profile?.state || 'Maharashtra',
-        businessGstin: data?.profile?.gstin,
-        partyState: selectedParty?.state || data?.profile?.state || 'Maharashtra',
+        businessState: isPurchaseSide ? explicitPos || data?.profile?.state || 'Maharashtra' : data?.profile?.state || 'Maharashtra',
+        businessGstin: isPurchaseSide && explicitPos ? undefined : data?.profile?.gstin,
+        partyState: isPurchaseSide
+          ? selectedBranch?.state || selectedParty?.state || data?.profile?.state || 'Maharashtra'
+          : explicitPos || selectedBranch?.state || selectedParty?.state || data?.profile?.state || 'Maharashtra',
         partyGstin: selectedParty?.gstin,
         documentType: docType,
         businessRegime: data?.profile?.gstRegime || (data?.profile?.isComposition ? 'composition' : 'regular'),
         isReverseCharge,
         taxInclusiveDefault: taxInclusive,
+        invoiceDiscount: Number(invoiceDiscount || 0),
+        exportType: docType === 'Export Invoice' || docType === 'SEZ Invoice' ? exportType : undefined,
         roundOffTaxMode: data?.profile?.roundOffTaxMode || 'total',
       }
     );
@@ -241,10 +276,23 @@ export default function CreateInvoiceScreen() {
       sgst: calc.sgst,
       utgst: calc.utgst,
       igst: calc.igst,
+      cess: calc.cess,
       grand: calc.grandTotal,
       roundOff: calc.roundOff,
     };
-  }, [lines, data?.profile, selectedParty, docType, isReverseCharge, taxInclusive]);
+  }, [
+    lines,
+    data?.profile,
+    selectedParty,
+    selectedBranch,
+    placeOfSupplyState,
+    docType,
+    isReverseCharge,
+    taxInclusive,
+    invoiceDiscount,
+    exportType,
+    lutNumber,
+  ]);
 
   const addCatalogItem = (itemId: string) => {
     const item = data?.items.find((i) => i.id === itemId);
@@ -431,7 +479,18 @@ export default function CreateInvoiceScreen() {
       const payloadBody = {
         type: docType,
         partyId,
+        branchId: branchId || undefined,
         date,
+        dueDate: dueDate.trim() || undefined,
+        poNumber: poNumber.trim() || undefined,
+        terms: terms.trim() || undefined,
+        placeOfSupply: placeOfSupplyState.trim() || selectedBranch?.state || selectedParty?.state || undefined,
+        discount: Number(invoiceDiscount || 0) || undefined,
+        exportType: docType === 'Export Invoice' || docType === 'SEZ Invoice' ? exportType : undefined,
+        lutNumber: lutNumber.trim() || undefined,
+        shippingBillNo: shippingBillNo.trim() || undefined,
+        portCode: portCode.trim() || undefined,
+        destinationCountry: destinationCountry.trim() || undefined,
         paymentMode,
         amountReceived: received,
         isReverseCharge,
@@ -448,7 +507,10 @@ export default function CreateInvoiceScreen() {
           qty: l.qty,
           unit: l.unit,
           rate: l.rate,
+          discount: Number(l.discount || 0),
+          discountType: 'percentage' as const,
           gstRate: l.gstRate,
+          cessRate: Number(l.cessRate || 0),
           ...(l.batchNumber ? { batchNumber: l.batchNumber } : {}),
         })),
       };
@@ -499,6 +561,7 @@ export default function CreateInvoiceScreen() {
               { type: 'Sales Debit Note', label: 'Sales Debit Note' },
               { type: 'Purchase Invoice', label: 'Purchase Bill' },
               { type: 'Purchase Order', label: 'Purchase Order' },
+              { type: 'Purchase Return', label: 'Purchase Return' },
               { type: 'Debit Note', label: 'Debit Note' },
             ] as const
           )
@@ -562,9 +625,68 @@ export default function CreateInvoiceScreen() {
             })}
           </ScrollView>
           {selectedParty ? (
-            <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
-              State: {selectedParty.state} {selectedParty.gstin ? `• GSTIN: ${selectedParty.gstin}` : ''}
-            </Text>
+            <View style={{ gap: 6 }}>
+              <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
+                State: {selectedParty.state} {selectedParty.gstin ? `• GSTIN: ${selectedParty.gstin}` : ''}
+              </Text>
+              {partyBranches.length > 0 ? (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                  <TouchableOpacity
+                    onPress={() => setBranchId('')}
+                    style={[styles.modeChip, !branchId && { backgroundColor: BG_COLORS.blue, borderColor: BG_COLORS.blue }]}
+                  >
+                    <Text style={{ fontSize: 10.5, fontWeight: '700', color: !branchId ? '#FFF' : BG_COLORS.muted }}>
+                      Head Office
+                    </Text>
+                  </TouchableOpacity>
+                  {partyBranches.map((br) => (
+                    <TouchableOpacity
+                      key={br.id}
+                      onPress={() => setBranchId(br.id)}
+                      style={[styles.modeChip, branchId === br.id && { backgroundColor: BG_COLORS.blue, borderColor: BG_COLORS.blue }]}
+                    >
+                      <Text style={{ fontSize: 10.5, fontWeight: '700', color: branchId === br.id ? '#FFF' : BG_COLORS.muted }}>
+                        {br.branchName} ({br.state})
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              ) : null}
+            </View>
+          ) : null}
+          <BgInput label="Place of Supply State (Override)" value={placeOfSupplyState} onChangeText={setPlaceOfSupplyState} placeholder={selectedParty?.state || 'Maharashtra'} />
+          {(docType === 'Export Invoice' || docType === 'SEZ Invoice') ? (
+            <View style={{ gap: 6, borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 8 }}>
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                {(['without_payment', 'with_payment'] as const).map((et) => (
+                  <TouchableOpacity
+                    key={et}
+                    onPress={() => setExportType(et)}
+                    style={[styles.modeChip, exportType === et && { backgroundColor: BG_COLORS.blue, borderColor: BG_COLORS.blue }]}
+                  >
+                    <Text style={{ fontSize: 10.5, fontWeight: '700', color: exportType === et ? '#FFF' : BG_COLORS.muted }}>
+                      {et === 'without_payment' ? 'Under LUT' : 'With IGST'}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <BgInput label="LUT Number" value={lutNumber} onChangeText={setLutNumber} placeholder="AD27..." />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <BgInput label="Port Code" value={portCode} onChangeText={setPortCode} placeholder="INNSA1" />
+                </View>
+              </View>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <BgInput label="Shipping Bill No" value={shippingBillNo} onChangeText={setShippingBillNo} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <BgInput label="Destination Country" value={destinationCountry} onChangeText={setDestinationCountry} placeholder="USA / UAE" />
+                </View>
+              </View>
+            </View>
           ) : null}
         </BgCard>
 
@@ -652,6 +774,49 @@ export default function CreateInvoiceScreen() {
                   />
                 </View>
               </View>
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                <View style={{ flex: 1 }}>
+                  <BgInput
+                    label="Disc %"
+                    keyboardType="numeric"
+                    value={String(line.discount || 0)}
+                    onChangeText={(v) =>
+                      setLines((prev) =>
+                        prev.map((l, i) => (i === idx ? { ...l, discount: Math.max(0, Number(v) || 0) } : l))
+                      )
+                    }
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <BgInput
+                    label="Cess %"
+                    keyboardType="numeric"
+                    value={String(line.cessRate || 0)}
+                    onChangeText={(v) =>
+                      setLines((prev) =>
+                        prev.map((l, i) => (i === idx ? { ...l, cessRate: Math.max(0, Number(v) || 0) } : l))
+                      )
+                    }
+                  />
+                </View>
+                <View style={{ flex: 1.3 }}>
+                  <BgInput
+                    label={line.itemType === 'service' ? 'SAC Code' : 'HSN Code'}
+                    value={line.itemType === 'service' ? (line.sacCode || '') : (line.hsnCode || '')}
+                    onChangeText={(v) =>
+                      setLines((prev) =>
+                        prev.map((l, i) =>
+                          i === idx
+                            ? line.itemType === 'service'
+                              ? { ...l, sacCode: v.trim() }
+                              : { ...l, hsnCode: v.trim() }
+                            : l
+                        )
+                      )
+                    }
+                  />
+                </View>
+              </View>
               {batches.some((b) => b.productId === line.itemId) ? (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, marginTop: 4 }}>
                   {batches
@@ -692,7 +857,22 @@ export default function CreateInvoiceScreen() {
 
         {/* Payment & Summary */}
         <BgCard style={{ gap: 10 }}>
-          <BgInput label="Document Date (YYYY-MM-DD)" value={date} onChangeText={setDate} />
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flex: 1 }}>
+              <BgInput label="Document Date (YYYY-MM-DD)" value={date} onChangeText={setDate} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <BgInput label="Due Date (Optional)" value={dueDate} onChangeText={setDueDate} placeholder="YYYY-MM-DD" />
+            </View>
+          </View>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flex: 1 }}>
+              <BgInput label="PO / Reference No" value={poNumber} onChangeText={setPoNumber} placeholder="Optional" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <BgInput label="Extra Discount (₹)" keyboardType="numeric" value={invoiceDiscount} onChangeText={setInvoiceDiscount} placeholder="0" />
+            </View>
+          </View>
           <Text style={styles.label}>Payment Mode</Text>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
             {(['Cash', 'UPI', 'Bank Transfer', 'Credit'] as const).map((m) => (
@@ -715,6 +895,7 @@ export default function CreateInvoiceScreen() {
             placeholder="0 (Leave blank for Unpaid / Credit)"
           />
           <BgInput label="Notes" value={notes} onChangeText={setNotes} placeholder="Optional remarks" />
+          <BgInput label="Terms & Conditions" value={terms} onChangeText={setTerms} placeholder="Leave blank for business default terms" />
 
           <View style={styles.summaryRow}>
             <Text style={{ color: BG_COLORS.muted, fontSize: 12 }}>Taxable + GST</Text>

@@ -136,11 +136,26 @@ export default function InvoicesTab() {
   const filtered = useMemo(() => {
     const list = (data?.invoices || []).filter((inv) => !inv.deleted);
     return list.filter((inv) => {
-      if (filterType === 'SALES' && !['Tax Invoice', 'Non-GST Invoice', 'Bill of Supply'].includes(inv.type)) return false;
-      if (filterType === 'PURCHASE' && !['Purchase Invoice', 'Purchase Order'].includes(inv.type)) return false;
+      if (
+        filterType === 'SALES' &&
+        !['Tax Invoice', 'Non-GST Invoice', 'Bill of Supply', 'Export Invoice', 'SEZ Invoice'].includes(inv.type)
+      ) {
+        return false;
+      }
+      if (
+        filterType === 'PURCHASE' &&
+        !['Purchase Invoice', 'Purchase Order', 'Import Invoice', 'Reverse Charge'].includes(inv.type)
+      ) {
+        return false;
+      }
       if (filterType === 'QUOTATION' && !['Quotation', 'Proforma Invoice'].includes(inv.type)) return false;
       if (filterType === 'CHALLAN' && inv.type !== 'Delivery Challan') return false;
-      if (filterType === 'NOTE' && !['Credit Note', 'Debit Note', 'Purchase Return'].includes(inv.type)) return false;
+      if (
+        filterType === 'NOTE' &&
+        !['Credit Note', 'Debit Note', 'Sales Debit Note', 'Purchase Credit Note', 'Purchase Return'].includes(inv.type)
+      ) {
+        return false;
+      }
       const q = query.trim().toLowerCase();
       if (!q) return true;
       const party = data?.parties.find((p) => p.id === inv.partyId);

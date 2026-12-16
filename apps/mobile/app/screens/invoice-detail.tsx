@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { SvgXml } from 'react-native-svg';
-import { Download, Share2 } from 'lucide-react-native';
+import { Download, Printer, Share2 } from 'lucide-react-native';
 import {
   buildUpiPaymentUri,
   formatINRCurrency,
@@ -23,7 +23,9 @@ import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import {
   buildUpiQrSvg,
   generateInvoicePdfFile,
+  printInvoiceDocument,
   shareInvoicePdfFile,
+  type InvoiceCopyMark,
 } from '../../services/invoicePdf';
 import { BG_COLORS } from '../../theme/tokens';
 import { Badge, BgCard, OutlineButton, PrimaryButton, ScreenShell } from '../../components/ui';
@@ -55,9 +57,11 @@ export default function InvoiceDetailScreen() {
   const { data } = useWorkspaceData();
 
   const [theme, setTheme] = useState<InvoiceTheme>('classic');
+  const [copyMark, setCopyMark] = useState<InvoiceCopyMark>('ORIGINAL FOR RECIPIENT');
   const [generating, setGenerating] = useState(false);
   const [sharing, setSharing] = useState(false);
-  const [generatedPdf, setGeneratedPdf] = useState<{ uri: string; fileName: string; theme: InvoiceTheme } | null>(null);
+  const [printing, setPrinting] = useState(false);
+  const [generatedPdf, setGeneratedPdf] = useState<{ uri: string; fileName: string; theme: InvoiceTheme; copyMark: InvoiceCopyMark } | null>(null);
 
   const invoice = data?.invoices.find((i) => i.id === invoiceId);
   const party = invoice ? data?.parties.find((p) => p.id === invoice.partyId) : undefined;
@@ -99,8 +103,9 @@ export default function InvoiceDetailScreen() {
         business: data.profile,
         bankAccounts: data.bankAccounts,
         theme,
+        copyMark,
       });
-      setGeneratedPdf({ uri: result.uri, fileName: result.fileName, theme });
+      setGeneratedPdf({ uri: result.uri, fileName: result.fileName, theme, copyMark });
       Alert.alert(
         'PDF Generated',
         `${result.fileName} (${result.numberOfPages} page${result.numberOfPages > 1 ? 's' : ''}) is ready.`,
@@ -119,7 +124,10 @@ export default function InvoiceDetailScreen() {
   const handleSharePdf = async () => {
     setSharing(true);
     try {
-      let targetUri = generatedPdf && generatedPdf.theme === theme ? generatedPdf.uri : null;
+      let targetUri =
+        generatedPdf && generatedPdf.theme === theme && generatedPdf.copyMark === copyMark
+          ? generatedPdf.uri
+          : null;
       if (!targetUri) {
         const result = await generateInvoicePdfFile({
           invoice,
@@ -127,8 +135,9 @@ export default function InvoiceDetailScreen() {
           business: data.profile,
           bankAccounts: data.bankAccounts,
           theme,
+          copyMark,
         });
-        setGeneratedPdf({ uri: result.uri, fileName: result.fileName, theme });
+        setGeneratedPdf({ uri: result.uri, fileName: result.fileName, theme, copyMark });
         targetUri = result.uri;
       }
       await shareInvoicePdfFile(targetUri, invoice);
@@ -136,6 +145,24 @@ export default function InvoiceDetailScreen() {
       Alert.alert('Share PDF Failed', err?.message || 'Unable to share PDF.');
     } finally {
       setSharing(false);
+    }
+  };
+
+  const handlePrintPdf = async () => {
+    setPrinting(true);
+    try {
+      await printInvoiceDocument({
+        invoice,
+        party,
+        business: data.profile,
+        bankAccounts: data.bankAccounts,
+        theme,
+        copyMark,
+      });
+    } catch (err: any) {
+      Alert.alert('Print Failed', err?.message || 'Unable to print document.');
+    } finally {
+      setPrinting(false);
     }
   };
 
@@ -379,11 +406,28 @@ export default function InvoiceDetailScreen() {
                 <Text style={styles.sumVal}>{formatINRCurrency(invoice.sgst)}</Text>
               </View>
             ) : null}
+            {Number(invoice.utgst || 0) > 0 ? (
+              <View style={styles.sumRow}>
+                <Text style={styles.sumLbl}>UTGST (Union Territory Tax)</Text>
+                <Text style={styles.sumVal}>{formatINRCurrency(Number(invoice.utgst || 0))}</Text>
+              </View>
+            ) : null}
             {invoice.igst > 0 ? (
               <View style={styles.sumRow}>
                 <Text style={styles.sumLbl}>IGST (Integrated Tax)</Text>
                 <Text style={styles.sumVal}>{formatINRCurrency(invoice.igst)}</Text>
               </View>
+            ) : null}
+            {Number(invoice.cess || 0) > 0 ? (
+              <View style={styles.sumRow}>
+                <Text style={styles.sumLbl}>GST Cess</Text>
+                <Text style={styles.sumVal}>{formatINRCurrency(Number(invoice.cess || 0))}</Text>
+              </View>
+            ) : null}
+            {invoice.isReverseCharge ? (
+              <Text style={{ fontSize: 10, fontWeight: '800', color: BG_COLORS.orange }}>
+                Tax payable under Reverse Charge (RCM)
+              </Text>
             ) : null}
             {invoice.roundOff !== 0 ? (
               <View style={styles.sumRow}>
@@ -439,11 +483,35 @@ export default function InvoiceDetailScreen() {
         </View>
       </View>
 
-      {/* Separate PDF Generation & Share Controls (Clean Preview Actions Only) */}
+      {/* Separate PDF Generation, Print, Copy Mark & Share Controls */}
       <BgCard style={{ gap: 10 }}>
+        <Text style={{ fontSize: 11.5, fontWeight: '800', color: BG_COLORS.navy }}>Copy Mark Label</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+          {(
+            [
+              'ORIGINAL FOR RECIPIENT',
+              'DUPLICATE FOR TRANSPORTER',
+              'TRIPLICATE FOR SUPPLIER',
+            ] as const
+          ).map((cm) => (
+            <TouchableOpacity
+              key={cm}
+              onPress={() => setCopyMark(cm)}
+              style={[
+                styles.themeChip,
+                copyMark === cm && { backgroundColor: BG_COLORS.blue, borderColor: BG_COLORS.blue },
+              ]}
+            >
+              <Text style={{ fontSize: 10.5, fontWeight: '700', color: copyMark === cm ? '#FFF' : BG_COLORS.muted }}>
+                {cm.split(' ')[0]}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+
         {generatedPdf ? (
           <Text style={{ fontSize: 11.5, color: BG_COLORS.green, fontWeight: '700' }}>
-            Ready: {generatedPdf.fileName} ({generatedPdf.theme} theme)
+            Ready: {generatedPdf.fileName} ({generatedPdf.theme} • {generatedPdf.copyMark})
           </Text>
         ) : null}
 
@@ -465,6 +533,12 @@ export default function InvoiceDetailScreen() {
             />
           </View>
         </View>
+        <OutlineButton
+          title={printing ? 'Opening Print Dialog...' : 'Print Document'}
+          color={BG_COLORS.navy}
+          icon={<Printer size={15} color={BG_COLORS.navy} />}
+          onPress={handlePrintPdf}
+        />
       </BgCard>
     </ScreenShell>
   );

@@ -254,10 +254,22 @@ export default function TeamMembersScreen() {
                       {inv.status === 'pending' ? (
                         <TouchableOpacity
                           onPress={() =>
-                            mobileApi
-                              .revokeInvitation(activeBusinessId!, inv.id)
-                              .then(load)
-                              .catch((e: any) => Alert.alert('Revoke Failed', e?.message))
+                            Alert.alert(
+                              'Revoke Invitation?',
+                              `Cancel invitation for ${inv.invitedEmail || inv.invitedName || 'this user'}?`,
+                              [
+                                { text: 'Keep', style: 'cancel' },
+                                {
+                                  text: 'Revoke',
+                                  style: 'destructive',
+                                  onPress: () =>
+                                    mobileApi
+                                      .revokeInvitation(activeBusinessId!, inv.id)
+                                      .then(load)
+                                      .catch((e: any) => Alert.alert('Revoke Failed', e?.message)),
+                                },
+                              ]
+                            )
                           }
                         >
                           <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.red }}>Revoke</Text>

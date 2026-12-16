@@ -362,6 +362,17 @@ export async function fetchBusinessMembers(businessId: string): Promise<Array<{
 
 // Profiles / Businesses
 function mapProfileToBusinessDb(profile: BusinessProfile, userId: string, bizId: string) {
+  const rawRegime = String(profile.registrationType || 'regular');
+  const validRegimes = new Set(['regular', 'composition', 'sez_unit', 'sez_developer', 'unregistered']);
+  const normalizedRegime = validRegimes.has(rawRegime) ? rawRegime : 'regular';
+  const validCompCategories = new Set(['trader_1pct', 'manufacturer_1pct', 'restaurant_5pct', 'service_6pct']);
+  const normalizedCompCategory =
+    profile.compositionCategory && validCompCategories.has(profile.compositionCategory)
+      ? profile.compositionCategory
+      : normalizedRegime === 'composition'
+        ? 'trader_1pct'
+        : null;
+
   return {
     id: bizId,
     owner_id: userId,
@@ -380,10 +391,11 @@ function mapProfileToBusinessDb(profile: BusinessProfile, userId: string, bizId:
     bank_branch: profile.bankBranch || '',
     terms_template: profile.termsTemplate || null,
     upi_id: profile.upiId || null,
+    gst_regime: normalizedRegime,
     gst_registration_type: profile.registrationType || 'regular',
     is_composition: Boolean(profile.isComposition || profile.registrationType === 'composition'),
-    composition_category: profile.compositionCategory || 'trader_manufacturer',
-    composition_rate: profile.compositionRate ?? null,
+    composition_category: normalizedCompCategory,
+    composition_rate: profile.compositionRate ?? 1.0,
     default_gst_rate: profile.defaultGstRate ?? 18,
     tax_inclusive_default: Boolean(profile.taxInclusiveDefault),
     gst_round_off_mode: profile.roundOffTaxMode || 'total',
