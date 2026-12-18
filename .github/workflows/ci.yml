@@ -60,9 +60,10 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install Mobile Dependencies
-        working-directory: apps/mobile
-        run: npm ci
+      - name: Install Root & Mobile Dependencies
+        run: |
+          npm ci
+          npm --prefix apps/mobile ci
 
       - name: Mobile TypeScript Check
         working-directory: apps/mobile
