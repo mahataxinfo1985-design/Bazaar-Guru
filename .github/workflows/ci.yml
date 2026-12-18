@@ -59,10 +59,15 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            apps/mobile/package-lock.json
 
-      - name: Install Mobile Dependencies
-        working-directory: apps/mobile
-        run: npm ci
+      - name: Install Root & Mobile Dependencies
+        run: |
+          npm ci
+          npm --prefix apps/mobile ci
 
       - name: Mobile TypeScript Check
         working-directory: apps/mobile
