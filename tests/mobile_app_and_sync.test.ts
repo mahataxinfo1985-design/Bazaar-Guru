@@ -819,7 +819,7 @@ describe('Bazaar-Guru Mobile (M1-M8) — Cross-Device Sync, RBAC, HSN, Concurren
     const checkDir = (dir: string) => {
       if (!fs.existsSync(dir)) return;
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (entry.name === 'node_modules' || entry.name === '.expo' || entry.name === '.expo-verify-dist') continue;
+        if (entry.name === 'node_modules' || entry.name === '.expo' || entry.name === '.expo-verify-dist' || entry.name === 'dist') continue;
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           checkDir(full);

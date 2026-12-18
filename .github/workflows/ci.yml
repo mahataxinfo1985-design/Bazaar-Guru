@@ -2,13 +2,13 @@ name: Bazaar-Guru CI Pipeline
 
 on:
   push:
-    branches: [ main, ui-redesign, staging ]
+    branches: [ main, ui-redesign, staging, development ]
   pull_request:
     branches: [ main ]
 
 jobs:
   test_and_build:
-    name: Test, Security Audit & Build
+    name: Backend & Desktop Test, Security & Build
     runs-on: ubuntu-latest
 
     env:
@@ -29,14 +29,49 @@ jobs:
       - name: Install Dependencies
         run: npm ci
 
+      - name: Environment & Secret Hygiene Check
+        run: npm run validate:env
+
       - name: TypeScript Type Checking (Lint)
         run: npm run lint
 
       - name: Run GST Calculation Tests
         run: npm run test:gst
 
-      - name: Run Comprehensive Accounting, Inventory & E2E Tests
+      - name: Run Comprehensive Regression, Security & Parity Suite
         run: npm run test
 
       - name: Production Bundle Build
         run: npm run build
+
+  mobile_checks:
+    name: Mobile TypeScript, Expo Config & Export Check
+    runs-on: ubuntu-latest
+
+    env:
+      EXPO_PUBLIC_ENV: development
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (LTS)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Mobile Dependencies
+        working-directory: apps/mobile
+        run: npm ci
+
+      - name: Mobile TypeScript Check
+        working-directory: apps/mobile
+        run: npm run lint
+
+      - name: Expo Project Doctor Check
+        working-directory: apps/mobile
+        run: npx expo-doctor
+
+      - name: Expo Android, iOS & Web Bundle Export
+        working-directory: apps/mobile
+        run: npx expo export --platform android --platform ios --platform web

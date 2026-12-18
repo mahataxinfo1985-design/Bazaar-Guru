@@ -130,7 +130,7 @@ export const PaymentOutModal: React.FC<PaymentOutModalProps> = ({
   }, [amount, unpaidPurchases, allocationMode, category]);
 
   const totalAllocated = useMemo(() => {
-    return Object.values(allocations).reduce((sum, v) => sum + (Number(v) || 0), 0);
+    return Object.values<number>(allocations).reduce((sum, v) => sum + (Number(v) || 0), 0);
   }, [allocations]);
 
   const advanceAmount = useMemo(() => {
@@ -180,14 +180,14 @@ export const PaymentOutModal: React.FC<PaymentOutModalProps> = ({
 
     const selectedSupplier = suppliers.find(s => s.id === selectedSupplierId);
 
-    const formattedAllocations = Object.entries(allocations)
-      .filter(([_, allocAmt]) => allocAmt > 0)
+    const formattedAllocations = (Object.entries(allocations) as Array<[string, number]>)
+      .filter(([_, allocAmt]) => Number(allocAmt) > 0)
       .map(([purId, allocAmt]) => {
         const pur = unpaidPurchases.find(p => p.id === purId);
         return {
           invoiceId: purId,
           invoiceNumber: pur?.invoiceNumber || pur?.id || 'BILL',
-          amountAllocated: allocAmt
+          amountAllocated: Number(allocAmt)
         };
       });
 

@@ -4,12 +4,12 @@ import { useAuthBusiness } from '../providers/AuthBusinessProvider';
 import { useAppStore } from '../store/useAppStore';
 
 export function useWorkspaceData() {
-  const { session, activeBusinessId } = useAuthBusiness();
+  const { session, activeBusinessId, isLocked } = useAuthBusiness();
   const setLastSyncedAt = useAppStore((s) => s.setLastSyncedAt);
 
   return useQuery({
     queryKey: ['bootstrap', activeBusinessId],
-    enabled: Boolean(session?.user && activeBusinessId),
+    enabled: Boolean(session?.user && activeBusinessId && !isLocked),
     queryFn: async () => {
       const res = await mobileApi.getBootstrap(activeBusinessId!);
       setLastSyncedAt(res.syncedAt);

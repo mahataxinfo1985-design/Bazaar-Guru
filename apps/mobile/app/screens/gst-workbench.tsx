@@ -13,6 +13,7 @@ import { Download, Edit3, FileSpreadsheet, ShieldCheck, Trash2, Upload } from 'l
 import { formatINRCurrency } from '@business-rules';
 import { validateGstinDetails } from '@validation';
 import { mobileApi } from '../../lib/api';
+import { confirmAction } from '../../lib/confirm';
 import { readPickerFileBytes, shareSavedFile, uint8ArrayToBase64, writeExportFile } from '../../lib/fileShare';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
@@ -26,6 +27,7 @@ import {
   ScreenShell,
   SectionHeader,
 } from '../../components/ui';
+import { SearchableSelectField } from '../../components/SearchableSelectModal';
 
 type GstMobileTab =
   | 'dashboard'
@@ -318,16 +320,20 @@ export default function GstWorkbenchScreen() {
           </ScrollView>
         ) : null}
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 40 }} contentContainerStyle={{ gap: 8 }}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 46 }} contentContainerStyle={{ gap: 8, alignItems: 'center' }}>
           {TABS.map((t) => {
             const active = tab === t.id;
             return (
               <TouchableOpacity
                 key={t.id}
                 onPress={() => setTab(t.id)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
                 style={{
-                  paddingHorizontal: 12,
-                  paddingVertical: 8,
+                  minHeight: 42,
+                  justifyContent: 'center',
+                  paddingHorizontal: 13,
+                  paddingVertical: 9,
                   borderRadius: 9,
                   borderWidth: 1,
                   borderColor: active ? BG_COLORS.blue : BG_COLORS.border,
@@ -414,8 +420,12 @@ export default function GstWorkbenchScreen() {
                     {d.periodKey} • {String(d.status).toUpperCase()}
                   </Text>
                   {canEditAccounting && d.status !== 'locked' ? (
-                    <TouchableOpacity onPress={() => mobileApi.transitionGstReturnStatus(d.id, 'locked').then(loadAll)}>
-                      <Text style={{ fontSize: 11, fontWeight: '800', color: BG_COLORS.blue }}>Lock Period</Text>
+                    <TouchableOpacity
+                      style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 8 }}
+                      accessibilityRole="button"
+                      onPress={() => mobileApi.transitionGstReturnStatus(d.id, 'locked').then(loadAll)}
+                    >
+                      <Text style={{ fontSize: 11.5, fontWeight: '800', color: BG_COLORS.blue }}>Lock Period</Text>
                     </TouchableOpacity>
                   ) : null}
                 </View>
@@ -479,17 +489,19 @@ export default function GstWorkbenchScreen() {
                         2B Tax: {formatINRCurrency(m.line2b?.totalTax || 0)} | Books: {formatINRCurrency(m.bookTotalTax || 0)} • ITC: {m.itcClaimDecision || 'review_required'}
                       </Text>
                       {canEditAccounting ? (
-                        <View style={{ flexDirection: 'row', gap: 10 }}>
+                        <View style={{ flexDirection: 'row', gap: 6 }}>
                           {(['eligible', 'ineligible'] as const).map((dec) => (
                             <TouchableOpacity
                               key={dec}
+                              style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 8 }}
+                              accessibilityRole="button"
                               onPress={() =>
                                 mobileApi
                                   .resolveGstr2bMatch(m.id, { itcClaimDecision: dec, manualOverride: true })
                                   .then(() => mobileApi.getGstr2bBatch(activeBatch.id).then((r) => setActiveBatch(r.batch)))
                               }
                             >
-                              <Text style={{ fontSize: 11, fontWeight: '700', color: dec === 'eligible' ? BG_COLORS.green : BG_COLORS.red }}>
+                              <Text style={{ fontSize: 11.5, fontWeight: '700', color: dec === 'eligible' ? BG_COLORS.green : BG_COLORS.red }}>
                                 Mark ITC {dec}
                               </Text>
                             </TouchableOpacity>
@@ -626,11 +638,24 @@ export default function GstWorkbenchScreen() {
                   />
                 ) : null}
                 {registrations.map((r) => (
-                  <View key={r.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 6 }}>
-                    <Text style={{ fontSize: 11.5, color: BG_COLORS.navy }}>{r.gstin} • {r.legalName}</Text>
+                  <View key={r.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 4 }}>
+                    <Text style={{ fontSize: 11.5, color: BG_COLORS.navy, flex: 1 }}>{r.gstin} • {r.legalName}</Text>
                     {canEditAccounting ? (
-                      <TouchableOpacity onPress={() => mobileApi.deleteGstRegistration(r.id).then(loadAll)}>
-                        <Trash2 size={14} color={BG_COLORS.red} />
+                      <TouchableOpacity
+                        style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Delete GSTIN ${r.gstin}`}
+                        onPress={() =>
+                          confirmAction({
+                            title: 'Delete GSTIN Registration?',
+                            message: `Remove ${r.gstin}?`,
+                            confirmText: 'Delete',
+                            destructive: true,
+                            onConfirm: () => mobileApi.deleteGstRegistration(r.id).then(loadAll),
+                          })
+                        }
+                      >
+                        <Trash2 size={15} color={BG_COLORS.red} />
                       </TouchableOpacity>
                     ) : null}
                   </View>
@@ -669,17 +694,35 @@ export default function GstWorkbenchScreen() {
                   />
                 ) : null}
                 {luts.map((l) => (
-                  <View key={l.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 6 }}>
+                  <View key={l.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 4 }}>
                     <Text style={{ fontSize: 11.5, color: BG_COLORS.navy, flex: 1 }}>
                       • {l.lutNumber} ({l.validFrom}..{l.validTo}) — {String(l.status).toUpperCase()}
                     </Text>
                     {canEditAccounting ? (
-                      <View style={{ flexDirection: 'row', gap: 10 }}>
-                        <TouchableOpacity onPress={() => { setLutEditId(l.id); setLutNo(l.lutNumber); }}>
-                          <Edit3 size={14} color={BG_COLORS.blue} />
+                      <View style={{ flexDirection: 'row', gap: 4 }}>
+                        <TouchableOpacity
+                          style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Edit LUT ${l.lutNumber}`}
+                          onPress={() => { setLutEditId(l.id); setLutNo(l.lutNumber); }}
+                        >
+                          <Edit3 size={15} color={BG_COLORS.blue} />
                         </TouchableOpacity>
-                        <TouchableOpacity onPress={() => mobileApi.deleteGstLut(l.id).then(loadAll)}>
-                          <Trash2 size={14} color={BG_COLORS.red} />
+                        <TouchableOpacity
+                          style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Delete LUT ${l.lutNumber}`}
+                          onPress={() =>
+                            confirmAction({
+                              title: 'Delete LUT?',
+                              message: `Remove LUT ${l.lutNumber}?`,
+                              confirmText: 'Delete',
+                              destructive: true,
+                              onConfirm: () => mobileApi.deleteGstLut(l.id).then(loadAll),
+                            })
+                          }
+                        >
+                          <Trash2 size={15} color={BG_COLORS.red} />
                         </TouchableOpacity>
                       </View>
                     ) : null}
@@ -762,8 +805,11 @@ export default function GstWorkbenchScreen() {
                       {c.challanDate} • {c.cpin || 'No CPIN'} • {formatINRCurrency(c.totalAmount)}
                     </Text>
                     {canEditAccounting ? (
-                      <View style={{ flexDirection: 'row', gap: 10 }}>
+                      <View style={{ flexDirection: 'row', gap: 4 }}>
                         <TouchableOpacity
+                          style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Edit challan ${c.cpin || c.challanDate}`}
                           onPress={() => {
                             setChallanEditId(c.id);
                             setCpin(c.cpin || '');
@@ -778,17 +824,24 @@ export default function GstWorkbenchScreen() {
                             setChallanPenalty(String(c.penaltyAmount || 0));
                           }}
                         >
-                          <Edit3 size={14} color={BG_COLORS.blue} />
+                          <Edit3 size={15} color={BG_COLORS.blue} />
                         </TouchableOpacity>
                         <TouchableOpacity
+                          style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Delete challan ${c.cpin || c.challanDate}`}
                           onPress={() =>
-                            Alert.alert('Delete Challan?', `Remove GST challan (${formatINRCurrency(c.totalAmount)})?`, [
-                              { text: 'Keep', style: 'cancel' },
-                              { text: 'Delete', style: 'destructive', onPress: () => mobileApi.deleteGstChallan(c.id).then(loadAll) },
-                            ])
+                            confirmAction({
+                              title: 'Delete Challan?',
+                              message: `Remove GST challan (${formatINRCurrency(c.totalAmount)})?`,
+                              confirmText: 'Delete',
+                              cancelText: 'Keep',
+                              destructive: true,
+                              onConfirm: () => mobileApi.deleteGstChallan(c.id).then(loadAll),
+                            })
                           }
                         >
-                          <Trash2 size={14} color="#C23B3B" />
+                          <Trash2 size={15} color="#C23B3B" />
                         </TouchableOpacity>
                       </View>
                     ) : null}
@@ -802,29 +855,24 @@ export default function GstWorkbenchScreen() {
           {!loading && tab === 'eway' ? (
             <BgCard style={{ gap: 8 }}>
               <SectionHeader title="Offline E-Way Bill Preparation" subtitle="Prepares NIC JSON & PDF Slip offline (No NIC API calls)" />
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                {(ws?.invoices || []).filter((i) => !i.deleted && i.status === 'Active').slice(0, 15).map((inv) => {
-                  const sel = ewbInvoiceId === inv.id;
-                  return (
-                    <TouchableOpacity
-                      key={inv.id}
-                      onPress={() => setEwbInvoiceId(inv.id)}
-                      style={{
-                        paddingHorizontal: 10,
-                        paddingVertical: 7,
-                        borderRadius: 8,
-                        borderWidth: 1,
-                        borderColor: sel ? BG_COLORS.orange : BG_COLORS.border,
-                        backgroundColor: sel ? BG_COLORS.orangeSoft : BG_COLORS.white,
-                      }}
-                    >
-                      <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.navy }}>
-                        {inv.invoiceNumber} ({formatINRCurrency(inv.grandTotal)})
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
+              <SearchableSelectField
+                label="Select Invoice *"
+                valueId={ewbInvoiceId}
+                placeholder="Tap to search & select invoice..."
+                modalTitle="Select Invoice for E-Way Bill"
+                searchPlaceholder="Search by invoice #, party, date..."
+                options={(ws?.invoices || [])
+                  .filter((i) => !i.deleted && i.status === 'Active')
+                  .map((inv) => {
+                    const p = ws?.parties.find((x) => x.id === inv.partyId);
+                    return {
+                      id: inv.id,
+                      label: `${inv.invoiceNumber} • ${formatINRCurrency(inv.grandTotal)}`,
+                      subtitle: `${p?.name || 'Party'} • ${inv.date} • ${inv.type}`,
+                    };
+                  })}
+                onSelect={setEwbInvoiceId}
+              />
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
                 {(['Road', 'Rail', 'Air', 'Ship'] as const).map((tm) => (
                   <TouchableOpacity
@@ -900,7 +948,9 @@ export default function GstWorkbenchScreen() {
                     <View style={{ flex: 1 }}><OutlineButton title="PDF Slip" onPress={() => downloadAndShareServerExport(`/api/gst/eway-bills/${encodeURIComponent(e.id)}/export?format=pdf`)} /></View>
                     {canPrepareEwb ? (
                       <TouchableOpacity
-                        style={{ justifyContent: 'center', paddingHorizontal: 8 }}
+                        style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Edit E-Way bill ${e.invoiceNumber}`}
                         onPress={() => {
                           setEwbEditId(e.id);
                           setEwbInvoiceId(e.invoiceId);
@@ -913,15 +963,25 @@ export default function GstWorkbenchScreen() {
                           setExternalEwbNo(e.externalEwbNumber || '');
                         }}
                       >
-                        <Edit3 size={15} color={BG_COLORS.blue} />
+                        <Edit3 size={16} color={BG_COLORS.blue} />
                       </TouchableOpacity>
                     ) : null}
                     {canPrepareEwb ? (
                       <TouchableOpacity
-                        style={{ justifyContent: 'center', paddingHorizontal: 8 }}
-                        onPress={() => mobileApi.deleteEwayBillPrep(e.id).then(loadAll)}
+                        style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Delete E-Way bill ${e.invoiceNumber}`}
+                        onPress={() =>
+                          confirmAction({
+                            title: 'Delete E-Way Prep?',
+                            message: `Remove offline E-Way preparation for ${e.invoiceNumber}?`,
+                            confirmText: 'Delete',
+                            destructive: true,
+                            onConfirm: () => mobileApi.deleteEwayBillPrep(e.id).then(loadAll),
+                          })
+                        }
                       >
-                        <Trash2 size={15} color={BG_COLORS.red} />
+                        <Trash2 size={16} color={BG_COLORS.red} />
                       </TouchableOpacity>
                     ) : null}
                   </View>

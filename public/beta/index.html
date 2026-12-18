@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Bazaar-Guru Mobile — Client Beta (Staging Preview)</title>
+    <style>
+      :root {
+        --bg: #FFF8EC;
+        --card: #FFFFFF;
+        --navy: #12263A;
+        --muted: #4A5E73;
+        --accent: #E0771A;
+        --border: #E8DFCF;
+        --warn-bg: #FFF4E5;
+        --warn-text: #8A4300;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 24px 16px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--navy);
+        line-height: 1.5;
+      }
+      .container { max-width: 720px; margin: 0 auto; }
+      .banner {
+        background: var(--warn-bg);
+        border: 1px solid #F2C08A;
+        color: var(--warn-text);
+        border-radius: 12px;
+        padding: 14px 16px;
+        font-size: 13px;
+        font-weight: 600;
+        margin-bottom: 18px;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 22px;
+        margin-bottom: 16px;
+        box-shadow: 0 6px 20px rgba(18, 38, 58, 0.05);
+      }
+      h1 { margin: 0 0 6px; font-size: 24px; }
+      h2 { margin: 0 0 10px; font-size: 17px; color: var(--navy); }
+      .meta { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0 18px; font-size: 13px; color: var(--muted); }
+      .pill { background: #F4EFE6; padding: 4px 10px; border-radius: 999px; font-weight: 600; color: var(--navy); }
+      .btn-disabled {
+        display: inline-block;
+        background: #9CA8B4;
+        color: #FFFFFF;
+        text-decoration: none;
+        font-weight: 700;
+        padding: 12px 18px;
+        border-radius: 10px;
+        font-size: 14px;
+      }
+      .btn-primary {
+        display: inline-block;
+        background: var(--accent);
+        color: #FFFFFF;
+        text-decoration: none;
+        font-weight: 700;
+        padding: 12px 18px;
+        border-radius: 10px;
+        font-size: 14px;
+      }
+      ul, ol { padding-left: 20px; margin: 8px 0; color: var(--muted); font-size: 14px; }
+      li { margin-bottom: 6px; }
+      code { background: #F4EFE6; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
+      .small { font-size: 12px; color: var(--muted); }
+    </style>
+  </head>
+  <body>
+    <main class="container">
+      <div class="banner">
+        STAGING / CLIENT BETA ONLY — Builds distributed from this page connect exclusively to the staging
+        backend &amp; database. Do not enter real production business or financial records here.
+      </div>
+
+      <section class="card">
+        <h1>Bazaar-Guru Mobile (Beta)</h1>
+        <p style="margin: 4px 0 0; color: var(--muted); font-size: 14px;">
+          Business Management, GST Invoicing, Inventory, Banking &amp; Accounting for Android
+        </p>
+        <div class="meta">
+          <span class="pill">Version: 1.0.0 (Staging Preview)</span>
+          <span class="pill">Channel: preview</span>
+          <span class="pill">Min Android: 8.0+ (API 26)</span>
+          <span class="pill">Format: Internal Signed APK</span>
+        </div>
+
+        <p class="small" style="margin-bottom: 12px;">
+          Download link status: <strong>Awaiting EAS Preview Build</strong> (set <code>EXPO_TOKEN</code> &amp;
+          <code>STAGING_*</code> GitHub secrets and trigger <code>Mobile Staging Preview Build</code> to generate
+          the internal EAS APK URL).
+        </p>
+        <a
+          id="apk-download-btn"
+          class="btn-disabled"
+          href="#eas-setup"
+          aria-disabled="true"
+        >
+          Staging APK Link Pending EAS Build
+        </a>
+        <p class="small" style="margin-top: 10px;">
+          OTA updates are not enabled automatically in this release; install updated APKs manually from EAS internal links.
+        </p>
+      </section>
+
+      <section class="card" id="eas-setup">
+        <h2>Android APK Installation Steps</h2>
+        <ol>
+          <li>Open this page or your EAS internal distribution link on an Android 8.0+ device.</li>
+          <li>Download the signed <code>preview</code> APK (never sideload builds from unverified sources).</li>
+          <li>If Android prompts, open <strong>Settings → Apps → Install unknown apps</strong> and allow your browser/file manager once.</li>
+          <li>Install and sign in using a <strong>staging test account</strong> (production data is isolated and unreachable from preview builds).</li>
+        </ol>
+      </section>
+
+      <section class="card">
+        <h2>Release Notes &amp; Known Limitations</h2>
+        <ul>
+          <li><strong>Mobile UX &amp; Navigation (Phase 7):</strong> Added Android back handling (<code>onRequestClose</code>) and keyboard-avoiding sheets across all modals, searchable party/item/GL selectors, unsaved-invoice exit guard, Expo Web <code>localStorage</code> persistence, biometric passcode fallback, and <code>FlatList</code> pagination readiness.</li>
+          <li><strong>Platform parity (Phases 1–6):</strong> Shared GST calculation engine, multi-warehouse inventory transfers/batches, cheque/bank reconciliation, GSTR-1/2B/3B preparation, encrypted <code>.invbak</code> &amp; <code>.vyb</code> backup/restore, and client collaboration portal.</li>
+          <li><strong>Known issues / untested platforms:</strong> Physical Android hardware installation and iOS device testing are pending hardware/Apple signing access.</li>
+        </ul>
+      </section>
+
+      <section class="card">
+        <h2>Feedback &amp; Issue Reporting</h2>
+        <p style="margin: 0; font-size: 14px; color: var(--muted);">
+          Report staging issues via your Bazaar-Guru team workspace administrator or GitHub repository Issues,
+          attaching the build version (<code>1.0.0</code>), Android version, and screen name.
+        </p>
+      </section>
+    </main>
+  </body>
+</html>

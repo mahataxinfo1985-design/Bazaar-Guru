@@ -13,6 +13,7 @@
       "ios": {
         "simulator": true
       },
+      "channel": "development",
       "env": {
         "EXPO_PUBLIC_ENV": "development"
       }
@@ -25,6 +26,7 @@
       "ios": {
         "simulator": true
       },
+      "channel": "preview",
       "env": {
         "EXPO_PUBLIC_ENV": "staging"
       }
@@ -37,6 +39,7 @@
       "ios": {
         "resourceClass": "m-medium"
       },
+      "channel": "production",
       "env": {
         "EXPO_PUBLIC_ENV": "production"
       }

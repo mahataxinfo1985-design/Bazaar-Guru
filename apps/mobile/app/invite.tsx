@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { ROLE_METADATA } from '@permissions';
+import { confirmAction } from '../lib/confirm';
 import { mobileApi } from '../lib/api';
 import { useAuthBusiness } from '../providers/AuthBusinessProvider';
 import { useAppStore } from '../store/useAppStore';
@@ -34,9 +35,11 @@ export default function InviteAcceptanceScreen() {
   }, [rawToken]);
 
   const handleAccept = async () => {
+    if (busy) return;
     setBusy(true);
     try {
       const res = await mobileApi.acceptInvitation(rawToken);
+      useAppStore.getState().setPendingInviteToken(null);
       await refreshBusinesses();
       await selectBusiness(res.businessId);
       useAppStore.getState().setWorkspaceConfirmed(true);
@@ -53,26 +56,28 @@ export default function InviteAcceptanceScreen() {
   };
 
   const handleDecline = () => {
-    Alert.alert('Decline Invitation?', `Decline the invitation to join ${preview?.businessName || 'this business'}?`, [
-      { text: 'Keep', style: 'cancel' },
-      {
-        text: 'Decline',
-        style: 'destructive',
-        onPress: async () => {
-          setBusy(true);
-          try {
-            await mobileApi.declineInvitation(rawToken);
-            Alert.alert('Invitation Declined', 'You declined this team invitation.', [
-              { text: 'OK', onPress: () => router.replace('/') },
-            ]);
-          } catch (err: any) {
-            Alert.alert('Decline Failed', err?.message || 'Unable to decline invitation.');
-          } finally {
-            setBusy(false);
-          }
-        },
+    if (busy) return;
+    confirmAction({
+      title: 'Decline Invitation?',
+      message: `Decline the invitation to join ${preview?.businessName || 'this business'}?`,
+      confirmText: 'Decline',
+      cancelText: 'Keep',
+      destructive: true,
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          await mobileApi.declineInvitation(rawToken);
+          useAppStore.getState().setPendingInviteToken(null);
+          Alert.alert('Invitation Declined', 'You declined this team invitation.', [
+            { text: 'OK', onPress: () => router.replace('/') },
+          ]);
+        } catch (err: any) {
+          Alert.alert('Decline Failed', err?.message || 'Unable to decline invitation.');
+        } finally {
+          setBusy(false);
+        }
       },
-    ]);
+    });
   };
 
   return (
@@ -106,7 +111,13 @@ export default function InviteAcceptanceScreen() {
 
           {!preview.valid || preview.invitationMethod !== 'email' ? (
             <Text style={{ fontSize: 12, color: BG_COLORS.red }}>
-              This invitation can no longer be accepted. Request a new email invitation from the business owner.
+              {preview.status === 'expired'
+                ? 'This invitation has expired. Ask the business owner to send a fresh email invitation.'
+                : preview.status === 'revoked'
+                  ? 'This invitation was revoked by the business owner or admin.'
+                  : preview.status === 'declined'
+                    ? 'This invitation was previously declined.'
+                    : 'This invitation can no longer be accepted. Request a new email invitation from the business owner.'}
             </Text>
           ) : !session ? (
             <View style={{ gap: 10, marginTop: 8 }}>
@@ -115,15 +126,17 @@ export default function InviteAcceptanceScreen() {
               </Text>
               <PrimaryButton
                 title="Sign In to Accept"
-                onPress={() =>
-                  router.push({ pathname: '/(auth)/login', params: { inviteToken: rawToken } })
-                }
+                onPress={() => {
+                  useAppStore.getState().setPendingInviteToken(rawToken);
+                  router.push({ pathname: '/(auth)/login', params: { inviteToken: rawToken } });
+                }}
               />
               <OutlineButton
                 title="Create Invited Account"
-                onPress={() =>
-                  router.push({ pathname: '/(auth)/register', params: { inviteToken: rawToken } })
-                }
+                onPress={() => {
+                  useAppStore.getState().setPendingInviteToken(rawToken);
+                  router.push({ pathname: '/(auth)/register', params: { inviteToken: rawToken } });
+                }}
               />
             </View>
           ) : (
@@ -131,8 +144,8 @@ export default function InviteAcceptanceScreen() {
               <Text style={{ fontSize: 12, color: BG_COLORS.muted }}>
                 Signed in as: {user?.email || 'Authenticated User'}
               </Text>
-              <PrimaryButton title="Accept & Join Business" loading={busy} onPress={handleAccept} />
-              <OutlineButton title="Decline Invitation" onPress={handleDecline} />
+              <PrimaryButton title="Accept & Join Business" disabled={busy} loading={busy} onPress={handleAccept} />
+              <OutlineButton title="Decline Invitation" disabled={busy} onPress={handleDecline} />
             </View>
           )}
         </BgCard>

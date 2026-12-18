@@ -3,6 +3,8 @@ import {
   ActivityIndicator,
   Alert,
   Image,
+  KeyboardAvoidingView,
+  Platform,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -13,6 +15,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Building2, CheckCircle2, ChevronRight, LogOut, Plus } from 'lucide-react-native';
+import { confirmAction } from '../lib/confirm';
 import { useAuthBusiness } from '../providers/AuthBusinessProvider';
 import { useAppStore } from '../store/useAppStore';
 import { BG_COLORS } from '../theme/tokens';
@@ -78,7 +81,11 @@ export default function WorkspaceSelectScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.safe} edges={['bottom']}>
+    <SafeAreaView style={styles.safe} edges={['bottom', 'left', 'right']}>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
       <ScrollView
         contentContainerStyle={styles.container}
         keyboardShouldPersistTaps="handled"
@@ -121,6 +128,9 @@ export default function WorkspaceSelectScreen() {
                   disabled={Boolean(busyId) || creating}
                   style={[styles.bizRow, isSelected && styles.bizRowActive]}
                   activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open ${biz.name} workspace, role ${biz.role}`}
+                  accessibilityState={{ selected: isSelected, disabled: Boolean(busyId) || creating }}
                 >
                   <View style={[styles.iconBox, isSelected && { backgroundColor: BG_COLORS.blue }]}>
                     <Building2 size={18} color={isSelected ? BG_COLORS.white : BG_COLORS.blue} />
@@ -166,13 +176,17 @@ export default function WorkspaceSelectScreen() {
           color={BG_COLORS.red}
           icon={<LogOut size={15} color={BG_COLORS.red} />}
           onPress={() =>
-            Alert.alert('Sign Out?', 'Clear your session from this device?', [
-              { text: 'Cancel', style: 'cancel' },
-              { text: 'Sign Out', style: 'destructive', onPress: signOut },
-            ])
+            confirmAction({
+              title: 'Sign Out?',
+              message: 'Clear your session from this device?',
+              confirmText: 'Sign Out',
+              destructive: true,
+              onConfirm: signOut,
+            })
           }
         />
       </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }

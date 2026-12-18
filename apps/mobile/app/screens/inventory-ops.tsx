@@ -17,6 +17,7 @@ import { generateIdempotencyKey } from '@api-client';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { mobileApi } from '../../lib/api';
+import { confirmAction } from '../../lib/confirm';
 import { BG_COLORS } from '../../theme/tokens';
 import { Badge, BgCard, BgInput, OutlineButton, PrimaryButton, ScreenShell, SectionHeader } from '../../components/ui';
 import { ModalSheet } from '../../components/ModalSheet';
@@ -191,29 +192,25 @@ export default function InventoryOpsScreen() {
   };
 
   const cancelTransfer = (trf: any) => {
-    Alert.alert(
-      'Reverse Stock Transfer',
-      `Reverse ${trf.transferNumber} (${trf.sourceWarehouseName} → ${trf.destinationWarehouseName})?`,
-      [
-        { text: 'Keep', style: 'cancel' },
-        {
-          text: 'Reverse Now',
-          style: 'destructive',
-          onPress: async () => {
-            setBusy(true);
-            try {
-              await mobileApi.cancelStockTransfer(trf.id, 'Reversed from mobile app');
-              await loadAll();
-              await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
-            } catch (err: any) {
-              Alert.alert('Error', err?.message || 'Failed to reverse transfer.');
-            } finally {
-              setBusy(false);
-            }
-          },
-        },
-      ]
-    );
+    confirmAction({
+      title: 'Reverse Stock Transfer',
+      message: `Reverse ${trf.transferNumber} (${trf.sourceWarehouseName} → ${trf.destinationWarehouseName})?`,
+      confirmText: 'Reverse Now',
+      cancelText: 'Keep',
+      destructive: true,
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          await mobileApi.cancelStockTransfer(trf.id, 'Reversed from mobile app');
+          await loadAll();
+          await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+        } catch (err: any) {
+          Alert.alert('Error', err?.message || 'Failed to reverse transfer.');
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
   };
 
   const openBatchModal = (batch?: any) => {
@@ -284,7 +281,7 @@ export default function InventoryOpsScreen() {
         subtitle="Multi-godown stock, transfers, batches & expiry control"
       />
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 42 }} contentContainerStyle={{ gap: 6, alignItems: 'center' }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 46 }} contentContainerStyle={{ gap: 6, alignItems: 'center' }}>
         {(
           [
             { id: 'godowns', label: `Godowns (${godowns.length})`, icon: WarehouseIcon },
@@ -298,9 +295,13 @@ export default function InventoryOpsScreen() {
             <TouchableOpacity
               key={t.id}
               onPress={() => setTab(t.id)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
               style={{
+                minHeight: 42,
+                justifyContent: 'center',
                 paddingHorizontal: 13,
-                paddingVertical: 8,
+                paddingVertical: 9,
                 borderRadius: 9,
                 borderWidth: 1,
                 borderColor: active ? BG_COLORS.blue : BG_COLORS.border,
@@ -465,9 +466,13 @@ export default function InventoryOpsScreen() {
                         setWarningDays(d);
                         void loadAll(d);
                       }}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: warningDays === d }}
                       style={{
                         flex: 1,
-                        paddingVertical: 8,
+                        minHeight: 42,
+                        justifyContent: 'center',
+                        paddingVertical: 9,
                         borderRadius: 8,
                         borderWidth: 1,
                         borderColor: warningDays === d ? BG_COLORS.orange : BG_COLORS.border,

@@ -23,6 +23,7 @@ export interface ModalSheetProps {
   headerColor?: string;
   onClose: () => void;
   children: React.ReactNode;
+  footer?: React.ReactNode;
   scrollable?: boolean;
   maxHeight?: DimensionValue;
 }
@@ -42,6 +43,7 @@ export function ModalSheet({
   headerColor = BG_COLORS.navy,
   onClose,
   children,
+  footer,
   scrollable = true,
   maxHeight = '90%',
 }: ModalSheetProps) {
@@ -109,6 +111,8 @@ export function ModalSheet({
             ) : (
               <View style={styles.nonScrollBody}>{children}</View>
             )}
+
+            {footer ? <View style={styles.footer}>{footer}</View> : null}
           </Pressable>
         </Pressable>
       </KeyboardAvoidingView>
@@ -175,5 +179,10 @@ const styles = StyleSheet.create({
   },
   nonScrollBody: {
     gap: 10,
+  },
+  footer: {
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: BG_COLORS.border,
   },
 });

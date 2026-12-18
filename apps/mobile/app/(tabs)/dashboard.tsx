@@ -8,6 +8,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import {
   AlertTriangle,
@@ -40,10 +41,10 @@ export default function DashboardTab() {
   const kpi = data?.dashboard;
 
   return (
-    <View style={{ flex: 1, backgroundColor: BG_COLORS.background }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: BG_COLORS.background }} edges={['left', 'right']}>
       <ConnectionBanner isOnline={isOnline} lastSyncedAt={lastSyncedAt} />
       <ScrollView
-        contentContainerStyle={{ padding: 16, gap: 14 }}
+        contentContainerStyle={{ padding: 16, paddingBottom: 28, gap: 14 }}
         refreshControl={
           <RefreshControl refreshing={isRefetching} onRefresh={() => { void refetch(); }} tintColor={BG_COLORS.orange} />
         }
@@ -136,7 +137,12 @@ export default function DashboardTab() {
                 title="Recent Documents"
                 subtitle={`${(kpi?.recentInvoices || []).length} recent sales & purchase bills`}
                 right={
-                  <TouchableOpacity onPress={() => router.push('/(tabs)/invoices')}>
+                  <TouchableOpacity
+                    onPress={() => router.push('/(tabs)/invoices')}
+                    style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 6 }}
+                    accessibilityRole="button"
+                    accessibilityLabel="View all invoices"
+                  >
                     <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>
                       View All
                     </Text>
@@ -193,7 +199,12 @@ export default function DashboardTab() {
               <SectionHeader
                 title="Recent Payments"
                 right={
-                  <TouchableOpacity onPress={() => router.push('/screens/payments-expenses')}>
+                  <TouchableOpacity
+                    onPress={() => router.push('/screens/payments-expenses')}
+                    style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 6 }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Open Banking"
+                  >
                     <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>
                       Open Banking
                     </Text>
@@ -229,7 +240,7 @@ export default function DashboardTab() {
           </>
         )}
       </ScrollView>
-    </View>
+    </SafeAreaView>
   );
 }
 

@@ -1,0 +1,112 @@
+name: Production Release (Manual Approval Required)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Version tag or release label (e.g., v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+      build_mobile_aab:
+        description: 'Trigger EAS production Android AAB build (never auto-submits to stores)'
+        type: boolean
+        required: false
+        default: false
+
+jobs:
+  verify_release_candidate:
+    name: Gate - Full Validation, Tests & Bundles
+    runs-on: ubuntu-latest
+
+    env:
+      NODE_ENV: test
+      VITE_SUPABASE_URL: ${{ secrets.PROD_VITE_SUPABASE_URL || secrets.VITE_SUPABASE_URL }}
+      VITE_SUPABASE_ANON_KEY: ${{ secrets.PROD_VITE_SUPABASE_ANON_KEY || secrets.VITE_SUPABASE_ANON_KEY }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (LTS)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: |
+          npm ci
+          npm --prefix apps/mobile ci
+
+      - name: Security & Environment Hygiene Verification
+        run: npm run validate:env
+
+      - name: TypeScript & Regression Suites
+        run: |
+          npm run lint
+          npm run test:gst
+          npm run test
+          npm --prefix apps/mobile run lint
+
+      - name: Build Desktop & Backend Bundle
+        run: npm run build
+
+      - name: Upload Verified Release Bundle Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bazaar-guru-release-${{ inputs.release_tag }}
+          path: dist/
+          retention-days: 30
+
+  approved_production_release:
+    name: Approved Production Build (No Store Auto-Submit)
+    needs: verify_release_candidate
+    runs-on: ubuntu-latest
+    # Requires manual reviewer approval configured on GitHub Environment "production"
+    environment: production
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (LTS)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Root & Mobile Dependencies
+        run: |
+          npm ci
+          npm --prefix apps/mobile ci
+
+      - name: Validate Production Environment Separation
+        env:
+          EXPO_PUBLIC_ENV: production
+          EXPO_PUBLIC_API_URL: ${{ secrets.PROD_API_URL }}
+          EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.PROD_SUPABASE_URL }}
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.PROD_SUPABASE_ANON_KEY }}
+          SUPABASE_URL: ${{ secrets.PROD_SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.PROD_SUPABASE_SECRET_KEY }}
+        run: |
+          if [ -z "$PROD_API_URL" ] && [ -z "$EXPO_PUBLIC_API_URL" ]; then
+            echo "⚠️ Production secrets not yet populated in environment 'production'. Skipping live build."
+            exit 0
+          fi
+          npm run validate:env -- --strict-server
+
+      - name: Optional EAS Production AAB Build (Manual Submit Only)
+        if: ${{ inputs.build_mobile_aab == true }}
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_ENV: production
+          EXPO_PUBLIC_API_URL: ${{ secrets.PROD_API_URL }}
+          EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.PROD_SUPABASE_URL }}
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.PROD_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ] || [ -z "$EXPO_PUBLIC_API_URL" ] || [ -z "$EXPO_PUBLIC_SUPABASE_URL" ] || [ -z "$EXPO_PUBLIC_SUPABASE_ANON_KEY" ]; then
+            echo "⚠️ Missing EXPO_TOKEN or production env secrets; EAS AAB build skipped."
+            exit 0
+          fi
+          cd apps/mobile
+          # Never pass --auto-submit: store uploads require deliberate manual release sign-off.
+          npx eas-cli build --platform android --profile production --non-interactive --no-wait

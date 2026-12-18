@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Alert, Linking, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
-import { Download, Pencil, Plus, Trash2, X } from 'lucide-react-native';
+import { Download, Pencil, Plus, Trash2 } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { mobileApi } from '../../lib/api';
+import { confirmAction } from '../../lib/confirm';
 import { exportMobileTable } from '../../lib/tableExport';
 import { BG_COLORS } from '../../theme/tokens';
 import {
@@ -17,6 +18,7 @@ import {
   SectionHeader,
 } from '../../components/ui';
 import { DocumentCaptureButton } from '../../components/DocumentCaptureButton';
+import { ModalSheet } from '../../components/ModalSheet';
 import type { ExpenseCategory } from '@shared-types';
 
 const EXPENSE_CATEGORIES: ExpenseCategory[] = [
@@ -300,7 +302,12 @@ export default function ExpensesScreen() {
             </View>
             <View style={styles.cardActions}>
               {can('edit', 'expenses') ? (
-                <TouchableOpacity onPress={() => openEditModal(row)} style={styles.actionPill}>
+                <TouchableOpacity
+                  onPress={() => openEditModal(row)}
+                  style={styles.actionPill}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Edit expense ${row.description}`}
+                >
                   <Pencil size={13} color={BG_COLORS.blue} />
                   <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>Edit</Text>
                 </TouchableOpacity>
@@ -308,23 +315,24 @@ export default function ExpensesScreen() {
               {can('delete_draft', 'expenses') ? (
                 <TouchableOpacity
                   onPress={() =>
-                    Alert.alert('Delete Expense?', `Delete "${row.description}"?`, [
-                      { text: 'Cancel', style: 'cancel' },
-                      {
-                        text: 'Delete',
-                        style: 'destructive',
-                        onPress: async () => {
-                          try {
-                            await mobileApi.deleteExpense(row.id);
-                            await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
-                          } catch (err: any) {
-                            Alert.alert('Delete Failed', err?.message || 'Unable to delete expense.');
-                          }
-                        },
+                    confirmAction({
+                      title: 'Delete Expense?',
+                      message: `Delete "${row.description}"?`,
+                      confirmText: 'Delete',
+                      destructive: true,
+                      onConfirm: async () => {
+                        try {
+                          await mobileApi.deleteExpense(row.id);
+                          await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+                        } catch (err: any) {
+                          Alert.alert('Delete Failed', err?.message || 'Unable to delete expense.');
+                        }
                       },
-                    ])
+                    })
                   }
                   style={styles.actionPill}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Delete expense ${row.description}`}
                 >
                   <Trash2 size={13} color={BG_COLORS.red} />
                   <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.red }}>Delete</Text>
@@ -335,145 +343,147 @@ export default function ExpensesScreen() {
         ))
       )}
 
-      <Modal visible={modalOpen} animationType="slide" transparent onRequestClose={() => setModalOpen(false)}>
-        <View style={styles.backdrop}>
-          <ScrollView contentContainerStyle={styles.sheet}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>
-                {editingExpenseId ? 'Edit Expense' : 'Record New Expense'}
+      <ModalSheet
+        visible={modalOpen}
+        title={editingExpenseId ? 'Edit Expense' : 'Record New Expense'}
+        onClose={() => setModalOpen(false)}
+        footer={
+          <PrimaryButton
+            title={editingExpenseId ? 'Update Expense' : 'Save Expense'}
+            loading={busy}
+            onPress={handleSaveExpense}
+          />
+        }
+      >
+        <Text style={styles.label}>Category</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+          {EXPENSE_CATEGORIES.map((c) => (
+            <TouchableOpacity
+              key={c}
+              onPress={() => setExpCategory(c)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: expCategory === c }}
+              style={[styles.chip, expCategory === c && styles.chipActive]}
+            >
+              <Text style={{ fontSize: 11.5, fontWeight: '700', color: expCategory === c ? '#FFFFFF' : BG_COLORS.muted }}>
+                {c}
               </Text>
-              <TouchableOpacity onPress={() => setModalOpen(false)}>
-                <X size={20} color={BG_COLORS.muted} />
-              </TouchableOpacity>
-            </View>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
 
-            <Text style={styles.label}>Category</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              {EXPENSE_CATEGORIES.map((c) => (
-                <TouchableOpacity
-                  key={c}
-                  onPress={() => setExpCategory(c)}
-                  style={[styles.chip, expCategory === c && styles.chipActive]}
-                >
-                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: expCategory === c ? '#FFF' : BG_COLORS.muted }}>
-                    {c}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              <View style={{ flex: 1 }}>
-                <BgInput label="Expense Date *" value={expDate} onChangeText={setExpDate} placeholder="YYYY-MM-DD" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <BgInput label="HSN / SAC" value={hsnSacCode} onChangeText={setHsnSacCode} placeholder="e.g. 996511" />
-              </View>
-            </View>
-            <BgInput label="Vendor / Payee" value={vendorName} onChangeText={setVendorName} placeholder="e.g. MSEB / Landlord" />
-            <BgInput label="Description *" value={expDesc} onChangeText={setExpDesc} placeholder="e.g. Electricity / Freight" />
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              <View style={{ flex: 1.2 }}>
-                <BgInput label="Total Amount (₹) *" keyboardType="numeric" value={expAmount} onChangeText={setExpAmount} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <BgInput label="Place of Supply" value={placeOfSupplyState} onChangeText={setPlaceOfSupplyState} placeholder="Maharashtra" />
-              </View>
-            </View>
-
-            <Text style={styles.label}>GST Rate (Optional)</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              {[0, 5, 12, 18, 28].map((r) => (
-                <TouchableOpacity
-                  key={r}
-                  onPress={() => {
-                    setGstRate(r);
-                    const amt = Number(expAmount || 0);
-                    if (r > 0 && amt > 0) {
-                      setGstAmount(String(Math.round(((amt * r) / (100 + r)) * 100) / 100));
-                    } else if (r === 0) {
-                      setGstAmount('');
-                    }
-                  }}
-                  style={[styles.chip, gstRate === r && styles.chipActive]}
-                >
-                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: gstRate === r ? '#FFF' : BG_COLORS.muted }}>
-                    {r}%
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              <View style={{ flex: 1 }}>
-                <BgInput label="GST Amount (₹)" keyboardType="numeric" value={gstAmount} onChangeText={setGstAmount} placeholder="0" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <BgInput label="Cess (₹)" keyboardType="numeric" value={cessAmount} onChangeText={setCessAmount} placeholder="0" />
-              </View>
-              <View style={{ flex: 1.2 }}>
-                <BgInput label="Vendor GSTIN" value={vendorGstin} onChangeText={setVendorGstin} placeholder="Optional" />
-              </View>
-            </View>
-
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              <TouchableOpacity
-                onPress={() =>
-                  setItcEligibility((prev) =>
-                    prev === 'eligible' ? 'partial' : prev === 'partial' ? 'ineligible' : 'eligible'
-                  )
-                }
-                style={[styles.chip, itcEligibility === 'ineligible' && { backgroundColor: '#FEF2F2', borderColor: '#FCA5A5' }]}
-              >
-                <Text style={{ fontSize: 11.5, fontWeight: '700', color: itcEligibility === 'ineligible' ? BG_COLORS.red : BG_COLORS.navy }}>
-                  ITC: {itcEligibility === 'eligible' ? 'Eligible' : itcEligibility === 'partial' ? 'Partial' : 'Ineligible'}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => setReverseChargeApplicable((prev) => !prev)}
-                style={[styles.chip, reverseChargeApplicable && styles.chipActive]}
-              >
-                <Text style={{ fontSize: 11.5, fontWeight: '700', color: reverseChargeApplicable ? '#FFF' : BG_COLORS.muted }}>
-                  RCM: {reverseChargeApplicable ? 'Yes' : 'No'}
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            <Text style={styles.label}>Payment Mode</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-              {(['Cash', 'UPI', 'Bank Transfer', 'Cheque', 'Card'] as const).map((m) => (
-                <TouchableOpacity
-                  key={m}
-                  onPress={() => setMode(m)}
-                  style={[styles.chip, mode === m && styles.chipActive]}
-                >
-                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: mode === m ? '#FFF' : BG_COLORS.muted }}>{m}</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-
-            <Text style={styles.label}>Attach Receipt Photo / PDF</Text>
-            <DocumentCaptureButton onUploaded={(doc) => setReceiptPath(doc.storagePath)} />
-            {receiptPath ? (
-              <TouchableOpacity
-                onPress={() => {
-                  if (/^https?:\/\//i.test(receiptPath)) void Linking.openURL(receiptPath);
-                }}
-              >
-                <Text style={{ fontSize: 11, color: BG_COLORS.green, fontWeight: '700' }}>
-                  Uploaded privately: {receiptPath.split('/').pop()}
-                </Text>
-              </TouchableOpacity>
-            ) : null}
-
-            <PrimaryButton
-              title={editingExpenseId ? 'Update Expense' : 'Save Expense'}
-              loading={busy}
-              onPress={handleSaveExpense}
-            />
-          </ScrollView>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flex: 1 }}>
+            <BgInput label="Expense Date *" value={expDate} onChangeText={setExpDate} placeholder="YYYY-MM-DD" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <BgInput label="HSN / SAC" value={hsnSacCode} onChangeText={setHsnSacCode} placeholder="e.g. 996511" />
+          </View>
         </View>
-      </Modal>
+        <BgInput label="Vendor / Payee" value={vendorName} onChangeText={setVendorName} placeholder="e.g. MSEB / Landlord" />
+        <BgInput label="Description *" value={expDesc} onChangeText={setExpDesc} placeholder="e.g. Electricity / Freight" />
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flex: 1.2 }}>
+            <BgInput label="Total Amount (₹) *" keyboardType="numeric" value={expAmount} onChangeText={setExpAmount} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <BgInput label="Place of Supply" value={placeOfSupplyState} onChangeText={setPlaceOfSupplyState} placeholder="Maharashtra" />
+          </View>
+        </View>
+
+        <Text style={styles.label}>GST Rate (Optional)</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+          {[0, 5, 12, 18, 28].map((r) => (
+            <TouchableOpacity
+              key={r}
+              onPress={() => {
+                setGstRate(r);
+                const amt = Number(expAmount || 0);
+                if (r > 0 && amt > 0) {
+                  setGstAmount(String(Math.round(((amt * r) / (100 + r)) * 100) / 100));
+                } else if (r === 0) {
+                  setGstAmount('');
+                }
+              }}
+              accessibilityRole="button"
+              accessibilityState={{ selected: gstRate === r }}
+              style={[styles.chip, gstRate === r && styles.chipActive]}
+            >
+              <Text style={{ fontSize: 11.5, fontWeight: '700', color: gstRate === r ? '#FFFFFF' : BG_COLORS.muted }}>
+                {r}%
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flex: 1 }}>
+            <BgInput label="GST Amount (₹)" keyboardType="numeric" value={gstAmount} onChangeText={setGstAmount} placeholder="0" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <BgInput label="Cess (₹)" keyboardType="numeric" value={cessAmount} onChangeText={setCessAmount} placeholder="0" />
+          </View>
+          <View style={{ flex: 1.2 }}>
+            <BgInput label="Vendor GSTIN" value={vendorGstin} onChangeText={setVendorGstin} placeholder="Optional" />
+          </View>
+        </View>
+
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          <TouchableOpacity
+            onPress={() =>
+              setItcEligibility((prev) =>
+                prev === 'eligible' ? 'partial' : prev === 'partial' ? 'ineligible' : 'eligible'
+              )
+            }
+            accessibilityRole="button"
+            style={[styles.chip, itcEligibility === 'ineligible' && { backgroundColor: '#FEF2F2', borderColor: '#FCA5A5' }]}
+          >
+            <Text style={{ fontSize: 11.5, fontWeight: '700', color: itcEligibility === 'ineligible' ? BG_COLORS.red : BG_COLORS.navy }}>
+              ITC: {itcEligibility === 'eligible' ? 'Eligible' : itcEligibility === 'partial' ? 'Partial' : 'Ineligible'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setReverseChargeApplicable((prev) => !prev)}
+            accessibilityRole="switch"
+            accessibilityState={{ checked: reverseChargeApplicable }}
+            style={[styles.chip, reverseChargeApplicable && styles.chipActive]}
+          >
+            <Text style={{ fontSize: 11.5, fontWeight: '700', color: reverseChargeApplicable ? '#FFFFFF' : BG_COLORS.muted }}>
+              RCM: {reverseChargeApplicable ? 'Yes' : 'No'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        <Text style={styles.label}>Payment Mode</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+          {(['Cash', 'UPI', 'Bank Transfer', 'Cheque', 'Card'] as const).map((m) => (
+            <TouchableOpacity
+              key={m}
+              onPress={() => setMode(m)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: mode === m }}
+              style={[styles.chip, mode === m && styles.chipActive]}
+            >
+              <Text style={{ fontSize: 11.5, fontWeight: '700', color: mode === m ? '#FFFFFF' : BG_COLORS.muted }}>{m}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        <Text style={styles.label}>Attach Receipt Photo / PDF</Text>
+        <DocumentCaptureButton onUploaded={(doc) => setReceiptPath(doc.storagePath)} />
+        {receiptPath ? (
+          <TouchableOpacity
+            style={{ minHeight: 44, justifyContent: 'center' }}
+            onPress={() => {
+              if (/^https?:\/\//i.test(receiptPath)) void Linking.openURL(receiptPath);
+            }}
+          >
+            <Text style={{ fontSize: 11, color: BG_COLORS.green, fontWeight: '700' }}>
+              Uploaded privately: {receiptPath.split('/').pop()}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+      </ModalSheet>
     </ScreenShell>
   );
 }
@@ -483,23 +493,17 @@ const styles = StyleSheet.create({
   cardActions: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
-    gap: 14,
+    gap: 8,
     borderTopWidth: 1,
     borderTopColor: BG_COLORS.border,
-    paddingTop: 7,
+    paddingTop: 4,
   },
-  actionPill: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  backdrop: { flex: 1, backgroundColor: 'rgba(18,38,58,0.45)', justifyContent: 'flex-end' },
-  sheet: {
-    backgroundColor: BG_COLORS.card,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: 18,
-    gap: 12,
-  },
+  actionPill: { minHeight: 44, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 5 },
   chip: {
-    paddingHorizontal: 11,
-    paddingVertical: 7,
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: BG_COLORS.border,

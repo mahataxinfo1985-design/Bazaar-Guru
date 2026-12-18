@@ -1,8 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -10,7 +9,8 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { Plus, Save, ScanBarcode, Trash2, X } from 'lucide-react-native';
 import { calculateGstDocument, formatINRCurrency, round2, safeAdd, safeSub } from '@business-rules';
@@ -28,6 +28,8 @@ import {
   SectionHeader,
 } from '../../components/ui';
 import { BarcodeScannerModal } from '../../components/BarcodeScannerModal';
+import { ModalSheet } from '../../components/ModalSheet';
+import { SearchableSelectField } from '../../components/SearchableSelectModal';
 import {
   LocalInvoiceDraft,
   loadUnconfirmedDrafts,
@@ -40,7 +42,9 @@ type DraftLine = LocalInvoiceDraft['items'][number];
 
 export default function CreateInvoiceScreen() {
   const router = useRouter();
+  const navigation = useNavigation();
   const queryClient = useQueryClient();
+  const allowLeaveRef = useRef(false);
   const params = useLocalSearchParams<{
     type?: string;
     draftId?: string;
@@ -97,9 +101,70 @@ export default function CreateInvoiceScreen() {
     mobileApi.getBatches().then((res) => setBatches(res.batches || [])).catch(() => {});
   }, [activeBusinessId]);
   const [submitting, setSubmitting] = useState(false);
+  const [hasEdited, setHasEdited] = useState(false);
 
   const [draftId] = useState(() => params.draftId || `draft_${Date.now()}`);
   const [idempotencyKey, setIdempotencyKey] = useState(() => generateIdempotencyKey('doc'));
+
+  const isDirty = useMemo(
+    () =>
+      hasEdited ||
+      Boolean(partyId) ||
+      lines.length > 0 ||
+      Boolean(notes.trim()) ||
+      Boolean(amountReceived.trim()),
+    [hasEdited, partyId, lines.length, notes, amountReceived]
+  );
+
+  useEffect(() => {
+    const unsubscribe = (navigation as any).addListener('beforeRemove', (e: any) => {
+      if (allowLeaveRef.current || submitting || !isDirty) {
+        return;
+      }
+      e.preventDefault();
+      Alert.alert(
+        'Unsaved Document Changes',
+        'You have unsaved invoice details. Save as a local draft or discard changes before leaving?',
+        [
+          { text: 'Keep Editing', style: 'cancel' },
+          {
+            text: 'Save Draft & Exit',
+            onPress: () => {
+              void (async () => {
+                if (activeBusinessId) {
+                  await saveUnconfirmedDraft({
+                    draftId,
+                    businessId: activeBusinessId,
+                    idempotencyKey,
+                    type: docType as any,
+                    partyId,
+                    partyName: selectedParty?.name || '',
+                    date,
+                    paymentMode,
+                    notes,
+                    items: lines,
+                    updatedAt: new Date().toISOString(),
+                    isUnconfirmedLocalDraft: true,
+                  });
+                }
+                allowLeaveRef.current = true;
+                navigation.dispatch(e.data.action);
+              })();
+            },
+          },
+          {
+            text: 'Discard',
+            style: 'destructive',
+            onPress: () => {
+              allowLeaveRef.current = true;
+              navigation.dispatch(e.data.action);
+            },
+          },
+        ]
+      );
+    });
+    return unsubscribe;
+  }, [navigation, submitting, isDirty, activeBusinessId, draftId, idempotencyKey, docType, partyId, date, paymentMode, notes, lines]);
 
   const editingInvoice = useMemo(
     () => (params.editInvoiceId ? (data?.invoices || []).find((i) => i.id === params.editInvoiceId) : undefined),
@@ -524,6 +589,7 @@ export default function CreateInvoiceScreen() {
       }
       await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
 
+      allowLeaveRef.current = true;
       router.replace({
         pathname: '/screens/invoice-detail',
         params: { invoiceId: res.invoice.id },
@@ -536,11 +602,12 @@ export default function CreateInvoiceScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: BG_COLORS.background }}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} keyboardShouldPersistTaps="handled">
+    <SafeAreaView style={{ flex: 1, backgroundColor: BG_COLORS.background }} edges={['left', 'right', 'bottom']}>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 28, gap: 12 }} keyboardShouldPersistTaps="handled">
         <SectionHeader
           title={editingInvoice ? `Edit #${editingInvoice.invoiceNumber}` : `Create ${docType}`}
           subtitle="Server-numbered & HSN/SAC validated"
@@ -575,10 +642,13 @@ export default function CreateInvoiceScreen() {
               onPress={() => {
                 setDocType(entry.type);
                 setPartyId('');
+                setHasEdited(true);
               }}
+              accessibilityRole="button"
+              accessibilityState={{ selected: docType === entry.type }}
               style={[styles.typeChip, { flex: undefined, paddingHorizontal: 12 }, docType === entry.type && styles.typeChipActive]}
             >
-              <Text style={{ fontSize: 11, fontWeight: '700', color: docType === entry.type ? '#FFFFFF' : BG_COLORS.muted }}>
+              <Text style={{ fontSize: 11.5, fontWeight: '700', color: docType === entry.type ? '#FFFFFF' : BG_COLORS.muted }}>
                 {entry.label}
               </Text>
             </TouchableOpacity>
@@ -586,44 +656,49 @@ export default function CreateInvoiceScreen() {
         </ScrollView>
 
         {/* Party Picker */}
-        <BgCard style={{ gap: 8 }}>
-          <View style={{ flexDirection: 'row', gap: 12, paddingBottom: 4 }}>
+        <BgCard style={{ gap: 10 }}>
+          <View style={{ flexDirection: 'row', gap: 10, paddingBottom: 2 }}>
             <TouchableOpacity
-              onPress={() => setIsReverseCharge((v) => !v)}
-              style={{ flex: 1, paddingVertical: 7, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: isReverseCharge ? BG_COLORS.orange : BG_COLORS.border, backgroundColor: isReverseCharge ? BG_COLORS.orangeSoft : BG_COLORS.white }}
+              onPress={() => { setIsReverseCharge((v) => !v); setHasEdited(true); }}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: isReverseCharge }}
+              style={{ flex: 1, minHeight: 44, justifyContent: 'center', paddingVertical: 8, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: isReverseCharge ? BG_COLORS.orange : BG_COLORS.border, backgroundColor: isReverseCharge ? BG_COLORS.orangeSoft : BG_COLORS.white }}
             >
-              <Text style={{ fontSize: 11, fontWeight: '700', color: isReverseCharge ? BG_COLORS.orangeDark : BG_COLORS.muted, textAlign: 'center' }}>
+              <Text style={{ fontSize: 11.5, fontWeight: '700', color: isReverseCharge ? BG_COLORS.orangeDark : BG_COLORS.muted, textAlign: 'center' }}>
                 {isReverseCharge ? '✓ Reverse Charge (RCM)' : 'Reverse Charge (Off)'}
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
-              onPress={() => setTaxInclusive((v) => !v)}
-              style={{ flex: 1, paddingVertical: 7, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: taxInclusive ? BG_COLORS.blue : BG_COLORS.border, backgroundColor: taxInclusive ? BG_COLORS.blueSoft : BG_COLORS.white }}
+              onPress={() => { setTaxInclusive((v) => !v); setHasEdited(true); }}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: taxInclusive }}
+              style={{ flex: 1, minHeight: 44, justifyContent: 'center', paddingVertical: 8, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: taxInclusive ? BG_COLORS.blue : BG_COLORS.border, backgroundColor: taxInclusive ? BG_COLORS.blueSoft : BG_COLORS.white }}
             >
-              <Text style={{ fontSize: 11, fontWeight: '700', color: taxInclusive ? BG_COLORS.blue : BG_COLORS.muted, textAlign: 'center' }}>
+              <Text style={{ fontSize: 11.5, fontWeight: '700', color: taxInclusive ? BG_COLORS.blue : BG_COLORS.muted, textAlign: 'center' }}>
                 {taxInclusive ? '✓ Tax Inclusive' : 'Tax Exclusive'}
               </Text>
             </TouchableOpacity>
           </View>
-          <Text style={styles.label}>
-            Select {isSupplierDoc ? 'Supplier' : 'Customer'} *
-          </Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-            {parties.map((p) => {
-              const selected = p.id === partyId;
-              return (
-                <TouchableOpacity
-                  key={p.id}
-                  onPress={() => setPartyId(p.id)}
-                  style={[styles.partyChip, selected && { backgroundColor: BG_COLORS.blueSoft, borderColor: BG_COLORS.blue }]}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: selected ? BG_COLORS.blue : BG_COLORS.navy }}>
-                    {p.name}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
+          <SearchableSelectField
+            label={`Select ${isSupplierDoc ? 'Supplier' : 'Customer'} *`}
+            valueId={partyId}
+            placeholder={`Tap to search & select ${isSupplierDoc ? 'supplier' : 'customer'}...`}
+            modalTitle={`Select ${isSupplierDoc ? 'Supplier' : 'Customer'}`}
+            searchPlaceholder="Search by party name, GSTIN, state, phone..."
+            emptyText={`No matching ${isSupplierDoc ? 'suppliers' : 'customers'} found.`}
+            options={parties.map((p: any) => ({
+              id: p.id,
+              label: p.name,
+              subtitle: `${p.gstin ? `GSTIN ${p.gstin}` : 'Unregistered'} • ${p.state || 'Maharashtra'}`,
+              badge: p.dualRole ? 'Dual' : undefined,
+              badgeTone: 'blue',
+              keywords: `${p.phone || ''} ${p.email || ''} ${p.gstin || ''} ${p.state || ''}`,
+            }))}
+            onSelect={(id) => {
+              setPartyId(id);
+              setHasEdited(true);
+            }}
+          />
           {selectedParty ? (
             <View style={{ gap: 6 }}>
               <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
@@ -714,6 +789,8 @@ export default function CreateInvoiceScreen() {
             <TouchableOpacity
               onPress={() => setQuickItemOpen(true)}
               style={styles.emptyCatalogBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Add your first item directly"
             >
               <Plus size={14} color={BG_COLORS.orange} />
               <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.orange }}>
@@ -721,18 +798,27 @@ export default function CreateInvoiceScreen() {
               </Text>
             </TouchableOpacity>
           ) : (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-              {(data?.items || []).map((item) => (
-                <TouchableOpacity
-                  key={item.id}
-                  onPress={() => addCatalogItem(item.id)}
-                  style={styles.catalogChip}
-                >
-                  <Plus size={12} color={BG_COLORS.orange} />
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>{item.name}</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
+            <SearchableSelectField
+              valueId=""
+              placeholder="+ Search & Add Product / Service..."
+              modalTitle="Add Catalog Item to Document"
+              searchPlaceholder="Search by item name, HSN/SAC, SKU, barcode..."
+              emptyText="No matching products or services."
+              options={(data?.items || []).map((item) => ({
+                id: item.id,
+                label: item.name,
+                subtitle: `${item.itemType === 'service' ? `SAC ${item.sacCode || item.hsnCode || '-'}` : `HSN ${item.hsnCode || '-'}`} • ${formatINRCurrency(docType === 'Purchase Invoice' ? item.purchasePrice || item.unitPrice : item.unitPrice)} • GST ${item.gstRate}%`,
+                badge: item.itemType === 'service' ? 'Service' : `Qty ${item.stockQty}`,
+                badgeTone: item.itemType === 'service' ? 'blue' : item.stockQty > 0 ? 'green' : 'red',
+                keywords: `${item.hsnCode || ''} ${item.sacCode || ''} ${item.barcode || ''} ${item.sku || ''}`,
+              }))}
+              onSelect={(id) => {
+                if (id) {
+                  addCatalogItem(id);
+                  setHasEdited(true);
+                }
+              }}
+            />
           )}
 
           {lines.map((line, idx) => (
@@ -741,8 +827,16 @@ export default function CreateInvoiceScreen() {
                 <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy, flex: 1 }}>
                   {line.name}
                 </Text>
-                <TouchableOpacity onPress={() => setLines((prev) => prev.filter((_, i) => i !== idx))}>
-                  <Trash2 size={15} color={BG_COLORS.red} />
+                <TouchableOpacity
+                  onPress={() => {
+                    setLines((prev) => prev.filter((_, i) => i !== idx));
+                    setHasEdited(true);
+                  }}
+                  style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove line item ${line.name}`}
+                >
+                  <Trash2 size={16} color={BG_COLORS.red} />
                 </TouchableOpacity>
               </View>
               <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
@@ -936,152 +1030,137 @@ export default function CreateInvoiceScreen() {
       />
 
       {/* Quick Add Product / Service Modal */}
-      <Modal
+      <ModalSheet
         visible={quickItemOpen}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setQuickItemOpen(false)}
+        title="Quick Add Item to Invoice"
+        onClose={() => setQuickItemOpen(false)}
+        footer={
+          <PrimaryButton
+            title="Save & Add to Invoice"
+            loading={quickSaving}
+            onPress={handleQuickSaveItem}
+          />
+        }
       >
-        <View style={styles.modalBackdrop}>
-          <KeyboardAvoidingView
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-            style={{ width: '100%', maxHeight: '92%' }}
-          >
-            <View style={styles.modalSheet}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>
-                  Quick Add Item to Invoice
-                </Text>
-                <TouchableOpacity onPress={() => setQuickItemOpen(false)}>
-                  <X size={20} color={BG_COLORS.muted} />
-                </TouchableOpacity>
-              </View>
-
-              <ScrollView contentContainerStyle={{ gap: 10 }} keyboardShouldPersistTaps="handled">
-                <View style={{ flexDirection: 'row', gap: 8 }}>
-                  {(['goods', 'service'] as const).map((t) => (
-                    <TouchableOpacity
-                      key={t}
-                      onPress={() => {
-                        setQuickType(t);
-                        setQuickSuggestions([]);
-                        if (quickCode.trim().length >= 2) {
-                          void handleQuickCodeSearch(quickCode, t);
-                        }
-                      }}
-                      style={[
-                        styles.typeChip,
-                        quickType === t && styles.typeChipActive,
-                      ]}
-                    >
-                      <Text
-                        style={{
-                          fontSize: 12,
-                          fontWeight: '700',
-                          color: quickType === t ? '#FFFFFF' : BG_COLORS.navy,
-                        }}
-                      >
-                        {t === 'goods' ? 'Goods (HSN)' : 'Service (SAC)'}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-                <BgInput
-                  label="Item Name *"
-                  value={quickName}
-                  onChangeText={setQuickName}
-                  placeholder="e.g. Steel Mould, PVC Pipe"
-                />
-
-                <BgInput
-                  label={`${quickType === 'service' ? 'SAC' : 'HSN'} Code * (Search or Enter Exact Code)`}
-                  value={quickCode}
-                  onChangeText={(v) => void handleQuickCodeSearch(v)}
-                  placeholder={quickType === 'service' ? 'e.g. 998314 or design' : 'e.g. 84807900 or mould'}
-                />
-
-                {quickSuggestions.length > 0 ? (
-                  <View style={{ gap: 4 }}>
-                    {quickSuggestions.map((s) => (
-                      <TouchableOpacity
-                        key={s.code}
-                        onPress={() => {
-                          setQuickCode(s.code);
-                          setQuickSuggestions([]);
-                        }}
-                        style={styles.suggestionRow}
-                      >
-                        <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.blue }}>{s.code}</Text>
-                        <Text style={{ fontSize: 11, color: BG_COLORS.muted }} numberOfLines={2}>
-                          {s.description || 'Verified master code'}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                ) : null}
-
-                <View style={{ flexDirection: 'row', gap: 8 }}>
-                  <View style={{ flex: 1 }}>
-                    <BgInput
-                      label={isSupplierDoc ? 'Purchase Rate (₹)' : 'Selling Rate (₹)'}
-                      keyboardType="numeric"
-                      value={quickRate}
-                      onChangeText={setQuickRate}
-                      placeholder="0"
-                    />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <BgInput
-                      label="GST %"
-                      keyboardType="numeric"
-                      value={quickGst}
-                      onChangeText={setQuickGst}
-                      placeholder="18"
-                    />
-                  </View>
-                </View>
-
-                <View style={{ flexDirection: 'row', gap: 8 }}>
-                  <View style={{ flex: 1 }}>
-                    <BgInput
-                      label="Unit"
-                      value={quickUnit}
-                      onChangeText={setQuickUnit}
-                      placeholder="PCS"
-                    />
-                  </View>
-                  {quickType === 'goods' ? (
-                    <View style={{ flex: 1 }}>
-                      <BgInput
-                        label="Opening Stock"
-                        keyboardType="numeric"
-                        value={quickStock}
-                        onChangeText={setQuickStock}
-                        placeholder="0"
-                      />
-                    </View>
-                  ) : null}
-                </View>
-
-                <BgInput
-                  label="Barcode / SKU (Optional)"
-                  value={quickBarcode}
-                  onChangeText={setQuickBarcode}
-                  placeholder="Optional barcode"
-                />
-
-                <PrimaryButton
-                  title="Save & Add to Invoice"
-                  loading={quickSaving}
-                  onPress={handleQuickSaveItem}
-                />
-              </ScrollView>
-            </View>
-          </KeyboardAvoidingView>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          {(['goods', 'service'] as const).map((t) => (
+            <TouchableOpacity
+              key={t}
+              onPress={() => {
+                setQuickType(t);
+                setQuickSuggestions([]);
+                if (quickCode.trim().length >= 2) {
+                  void handleQuickCodeSearch(quickCode, t);
+                }
+              }}
+              accessibilityRole="button"
+              accessibilityState={{ selected: quickType === t }}
+              style={[
+                styles.typeChip,
+                quickType === t && styles.typeChipActive,
+              ]}
+            >
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: '700',
+                  color: quickType === t ? '#FFFFFF' : BG_COLORS.navy,
+                }}
+              >
+                {t === 'goods' ? 'Goods (HSN)' : 'Service (SAC)'}
+              </Text>
+            </TouchableOpacity>
+          ))}
         </View>
-      </Modal>
-    </KeyboardAvoidingView>
+
+        <BgInput
+          label="Item Name *"
+          value={quickName}
+          onChangeText={setQuickName}
+          placeholder="e.g. Steel Mould, PVC Pipe"
+        />
+
+        <BgInput
+          label={`${quickType === 'service' ? 'SAC' : 'HSN'} Code * (Search or Enter Exact Code)`}
+          value={quickCode}
+          onChangeText={(v) => void handleQuickCodeSearch(v)}
+          placeholder={quickType === 'service' ? 'e.g. 998314 or design' : 'e.g. 84807900 or mould'}
+        />
+
+        {quickSuggestions.length > 0 ? (
+          <View style={{ gap: 4 }}>
+            {quickSuggestions.map((s) => (
+              <TouchableOpacity
+                key={s.code}
+                onPress={() => {
+                  setQuickCode(s.code);
+                  setQuickSuggestions([]);
+                }}
+                style={styles.suggestionRow}
+                accessibilityRole="button"
+                accessibilityLabel={`Select code ${s.code}`}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.blue }}>{s.code}</Text>
+                <Text style={{ fontSize: 11, color: BG_COLORS.muted }} numberOfLines={2}>
+                  {s.description || 'Verified master code'}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        ) : null}
+
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flex: 1 }}>
+            <BgInput
+              label={isSupplierDoc ? 'Purchase Rate (₹)' : 'Selling Rate (₹)'}
+              keyboardType="numeric"
+              value={quickRate}
+              onChangeText={setQuickRate}
+              placeholder="0"
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <BgInput
+              label="GST %"
+              keyboardType="numeric"
+              value={quickGst}
+              onChangeText={setQuickGst}
+              placeholder="18"
+            />
+          </View>
+        </View>
+
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flex: 1 }}>
+            <BgInput
+              label="Unit"
+              value={quickUnit}
+              onChangeText={setQuickUnit}
+              placeholder="PCS"
+            />
+          </View>
+          {quickType === 'goods' ? (
+            <View style={{ flex: 1 }}>
+              <BgInput
+                label="Opening Stock"
+                keyboardType="numeric"
+                value={quickStock}
+                onChangeText={setQuickStock}
+                placeholder="0"
+              />
+            </View>
+          ) : null}
+        </View>
+
+        <BgInput
+          label="Barcode / SKU (Optional)"
+          value={quickBarcode}
+          onChangeText={setQuickBarcode}
+          placeholder="Optional barcode"
+        />
+      </ModalSheet>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
@@ -1089,7 +1168,9 @@ const styles = StyleSheet.create({
   label: { fontSize: 12, fontWeight: '700', color: BG_COLORS.muted },
   typeChip: {
     flex: 1,
-    paddingVertical: 9,
+    minHeight: 42,
+    justifyContent: 'center',
+    paddingVertical: 10,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: BG_COLORS.border,
@@ -1124,8 +1205,10 @@ const styles = StyleSheet.create({
     padding: 10,
   },
   modeChip: {
-    paddingVertical: 6,
-    paddingHorizontal: 10,
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: BG_COLORS.border,

@@ -16,6 +16,7 @@ import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { mobileApi } from '../../lib/api';
 import { BG_COLORS } from '../../theme/tokens';
 import { Badge, BgCard, BgInput, OutlineButton, PrimaryButton, ScreenShell, SectionHeader } from '../../components/ui';
+import { SearchableSelectField } from '../../components/SearchableSelectModal';
 
 type ReportTab =
   | 'pnl'
@@ -140,7 +141,9 @@ export default function AccountingReportsScreen() {
         right={
           <TouchableOpacity
             onPress={() => router.push('/screens/accounting-ops')}
-            style={{ backgroundColor: BG_COLORS.blueSoft, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, flexDirection: 'row', gap: 5, alignItems: 'center' }}
+            accessibilityRole="button"
+            accessibilityLabel="Open JVs and Periods"
+            style={{ minHeight: 44, backgroundColor: BG_COLORS.blueSoft, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, flexDirection: 'row', gap: 5, alignItems: 'center' }}
           >
             <BookOpen size={14} color={BG_COLORS.blue} />
             <Text style={{ fontSize: 11.5, fontWeight: '800', color: BG_COLORS.blue }}>JVs & Periods</Text>
@@ -149,16 +152,20 @@ export default function AccountingReportsScreen() {
       />
 
       {/* 10 Report Category Selector */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 42 }} contentContainerStyle={{ gap: 6, alignItems: 'center' }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 48 }} contentContainerStyle={{ gap: 6, alignItems: 'center' }}>
         {REPORT_TABS.map((t) => {
           const active = tab === t.id;
           return (
             <TouchableOpacity
               key={t.id}
               onPress={() => setTab(t.id)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
               style={{
-                paddingHorizontal: 12,
-                paddingVertical: 8,
+                minHeight: 42,
+                justifyContent: 'center',
+                paddingHorizontal: 13,
+                paddingVertical: 9,
                 borderRadius: 9,
                 borderWidth: 1,
                 borderColor: active ? BG_COLORS.blue : BG_COLORS.border,
@@ -172,7 +179,7 @@ export default function AccountingReportsScreen() {
       </ScrollView>
 
       {/* Date Preset Selector */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 36 }} contentContainerStyle={{ gap: 6, alignItems: 'center' }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 44 }} contentContainerStyle={{ gap: 6, alignItems: 'center' }}>
         {PRESETS.map((p) => {
           const active = !dateFrom && !dateTo && preset === p.id;
           return (
@@ -183,9 +190,13 @@ export default function AccountingReportsScreen() {
                 setDateTo('');
                 setPreset(p.id);
               }}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
               style={{
-                paddingHorizontal: 10,
-                paddingVertical: 5,
+                minHeight: 38,
+                justifyContent: 'center',
+                paddingHorizontal: 11,
+                paddingVertical: 7,
                 borderRadius: 7,
                 borderWidth: 1,
                 borderColor: active ? BG_COLORS.orange : BG_COLORS.border,
@@ -336,17 +347,19 @@ export default function AccountingReportsScreen() {
 
         {!loading && tab === 'general_ledger' ? (
           <>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              {(report?.accounts || []).map((acc: any) => (
-                <TouchableOpacity
-                  key={acc.id}
-                  onPress={() => setAccountId(acc.id)}
-                  style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: accountId === acc.id ? BG_COLORS.blue : BG_COLORS.border, backgroundColor: accountId === acc.id ? BG_COLORS.blueSoft : BG_COLORS.white }}
-                >
-                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: BG_COLORS.navy }}>{acc.code} {acc.name}</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
+            <SearchableSelectField
+              label="Ledger Account"
+              valueId={accountId}
+              placeholder="Tap to search ledger account..."
+              modalTitle="Select Ledger Account"
+              searchPlaceholder="Search by account code, name, or type..."
+              options={(report?.accounts || []).map((acc: any) => ({
+                id: acc.id,
+                label: `${acc.code} ${acc.name}`,
+                subtitle: acc.type ? `Type: ${acc.type}` : undefined,
+              }))}
+              onSelect={setAccountId}
+            />
             {d ? (
               <BgCard style={{ gap: 6 }}>
                 <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>{d.accountName}</Text>

@@ -11,6 +11,7 @@ interface AppTransientState {
   isLocked: boolean;
   drawerOpen: boolean;
   lastSyncedAt: string | null;
+  pendingInviteToken: string | null;
   setActiveBusiness: (biz: {
     businessId: string | null;
     name: string | null;
@@ -22,6 +23,7 @@ interface AppTransientState {
   setLocked: (locked: boolean) => void;
   setDrawerOpen: (open: boolean) => void;
   setLastSyncedAt: (iso: string) => void;
+  setPendingInviteToken: (token: string | null) => void;
   resetOnSignOut: () => void;
 }
 
@@ -35,6 +37,7 @@ export const useAppStore = create<AppTransientState>((set) => ({
   isLocked: false,
   drawerOpen: false,
   lastSyncedAt: null,
+  pendingInviteToken: null,
   setActiveBusiness: (biz) =>
     set({
       activeBusinessId: biz.businessId,
@@ -47,6 +50,7 @@ export const useAppStore = create<AppTransientState>((set) => ({
   setLocked: (isLocked) => set({ isLocked }),
   setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
   setLastSyncedAt: (lastSyncedAt) => set({ lastSyncedAt }),
+  setPendingInviteToken: (pendingInviteToken) => set({ pendingInviteToken }),
   resetOnSignOut: () =>
     set({
       activeBusinessId: null,
@@ -56,5 +60,6 @@ export const useAppStore = create<AppTransientState>((set) => ({
       isLocked: false,
       drawerOpen: false,
       lastSyncedAt: null,
+      pendingInviteToken: null,
     }),
 }));

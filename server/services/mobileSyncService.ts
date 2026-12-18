@@ -172,6 +172,33 @@ function isPurchaseDocumentType(type: InvoiceType | string): boolean {
   return type === 'Purchase Invoice' || type === 'Purchase';
 }
 
+function getDocumentStockDirection(type: InvoiceType | string): {
+  mode: 'outward' | 'inward' | 'none';
+  movementType: StockMovement['movementType'];
+  referenceType: StockMovement['referenceType'];
+} {
+  if (
+    type === 'Tax Invoice' ||
+    type === 'Non-GST Invoice' ||
+    type === 'Bill of Supply' ||
+    type === 'Export Invoice' ||
+    type === 'SEZ Invoice' ||
+    type === 'Delivery Challan'
+  ) {
+    return { mode: 'outward', movementType: 'sales', referenceType: 'invoice' };
+  }
+  if (type === 'Credit Note') {
+    return { mode: 'inward', movementType: 'sales_return', referenceType: 'credit_note' };
+  }
+  if (isPurchaseDocumentType(type)) {
+    return { mode: 'inward', movementType: 'purchase', referenceType: 'purchase' };
+  }
+  if (type === 'Purchase Return' || type === 'Purchase Credit Note' || type === 'Debit Note') {
+    return { mode: 'outward', movementType: 'purchase_return', referenceType: 'debit_note' };
+  }
+  return { mode: 'none', movementType: 'opening_stock', referenceType: 'invoice' };
+}
+
 function docCodeFromInvoiceType(type: InvoiceType): DocSequenceCode {
   switch (type as string) {
     case 'Purchase Invoice':
@@ -182,6 +209,7 @@ function docCodeFromInvoiceType(type: InvoiceType): DocSequenceCode {
     case 'Debit Note':
     case 'Sales Debit Note':
     case 'Purchase Credit Note':
+    case 'Purchase Return':
       return 'DN';
     case 'Delivery Challan':
       return 'DC';
@@ -1565,7 +1593,11 @@ export class MobileSyncService {
       entry = createSalesReturnJournalEntry(invoice, accounts, partyName);
     } else if (isPurchaseDocumentType(invoice.type)) {
       entry = createPurchaseInvoiceJournalEntry(invoice, accounts, partyName);
-    } else if (invoice.type === 'Debit Note' || invoice.type === 'Purchase Credit Note') {
+    } else if (
+      invoice.type === 'Purchase Return' ||
+      invoice.type === 'Debit Note' ||
+      invoice.type === 'Purchase Credit Note'
+    ) {
       entry = createPurchaseReturnJournalEntry(invoice, accounts, partyName);
     }
     if (entry && entry.lines.length >= 2) {
@@ -1603,14 +1635,8 @@ export class MobileSyncService {
     const businessProfile = bizInfo?.profile;
     const businessState = businessProfile?.state || 'Maharashtra';
     const allowNegative = businessProfile?.inventoryConfig?.allowNegativeStock !== false;
-    const isSalesOut =
-      params.docType === 'Tax Invoice' ||
-      params.docType === 'Non-GST Invoice' ||
-      params.docType === 'Bill of Supply' ||
-      params.docType === 'Export Invoice' ||
-      params.docType === 'SEZ Invoice' ||
-      params.docType === 'Delivery Challan';
-    const isPurchaseIn = isPurchaseDocumentType(params.docType);
+    const stockDir = getDocumentStockDirection(params.docType);
+    const isOutwardStock = stockDir.mode === 'outward';
 
     const preppedLines: any[] = [];
     for (let idx = 0; idx < params.rawLines.length; idx++) {
@@ -1635,7 +1661,7 @@ export class MobileSyncService {
         throw new MobileSyncError(`Line ${idx + 1}: Quantity must be > 0 and rate >= 0.`, 'INVALID_LINE_VALUES', 400);
       }
 
-      if (params.checkStock && isSalesOut && itemType === 'goods' && !allowNegative && line.itemId) {
+      if (params.checkStock && isOutwardStock && itemType === 'goods' && !allowNegative && line.itemId) {
         const catalogItem = await this.store.getItem(params.businessId, line.itemId);
         if (catalogItem && Number(catalogItem.stockQty || 0) < qty) {
           throw new MobileSyncError(
@@ -1646,7 +1672,7 @@ export class MobileSyncService {
         }
       }
 
-      if (params.checkStock && isSalesOut && itemType === 'goods' && (line as any).batchNumber && this.store.listBatches) {
+      if (params.checkStock && isOutwardStock && itemType === 'goods' && (line as any).batchNumber && this.store.listBatches) {
         const batches = await this.store.listBatches(params.businessId);
         const matchedBatch = batches.find(
           (b) => b.productId === line.itemId && b.batchNumber === String((line as any).batchNumber)
@@ -1721,7 +1747,7 @@ export class MobileSyncService {
       roundOffTaxMode: businessProfile?.roundOffTaxMode || 'total',
     });
 
-    return { calc, bizInfo, isSalesOut, isPurchaseIn };
+    return { calc, bizInfo, stockDir };
   }
 
   public async createTransactionDocument(params: {
@@ -1762,7 +1788,7 @@ export class MobileSyncService {
           }
         }
 
-        const { calc, bizInfo, isSalesOut, isPurchaseIn } = await this.buildValidatedCalculatedDocument({
+        const { calc, bizInfo, stockDir } = await this.buildValidatedCalculatedDocument({
           businessId: params.businessId,
           docType,
           party,
@@ -1846,18 +1872,19 @@ export class MobileSyncService {
         const createdMovementIds: string[] = [];
 
         try {
-          if (isSalesOut || isPurchaseIn) {
+          if (stockDir.mode !== 'none') {
+            const isInward = stockDir.mode === 'inward';
             for (const line of saved.items) {
               if (line.itemType !== 'goods' || !line.itemId) continue;
               const catalogItem = await this.store.getItem(params.businessId, line.itemId);
               if (!catalogItem) continue;
-              const delta = isPurchaseIn ? line.qty : -line.qty;
+              const delta = isInward ? line.qty : -line.qty;
               modifiedItemsRollback.push(catalogItem);
               await this.store.upsertItem(params.businessId, {
                 ...catalogItem,
                 stockQty: round2(Number(catalogItem.stockQty || 0) + delta),
               });
-              const uCost = isPurchaseIn
+              const uCost = isInward
                 ? line.unitPrice
                 : catalogItem.costPrice || catalogItem.purchasePrice || 0;
               const movementId = `sm_${crypto.randomUUID().slice(0, 12)}`;
@@ -1866,14 +1893,14 @@ export class MobileSyncService {
                 productId: catalogItem.id,
                 productName: catalogItem.name,
                 warehouseId: catalogItem.warehouseId || 'wh_default',
-                movementType: isPurchaseIn ? 'purchase' : 'sales',
-                quantityIn: isPurchaseIn ? line.qty : 0,
-                quantityOut: isPurchaseIn ? 0 : line.qty,
+                movementType: stockDir.movementType,
+                quantityIn: isInward ? line.qty : 0,
+                quantityOut: isInward ? 0 : line.qty,
                 quantityChange: delta,
                 unitCost: uCost,
                 totalCost: round2(line.qty * uCost),
                 date: saved.date,
-                referenceType: isPurchaseIn ? 'purchase' : 'invoice',
+                referenceType: stockDir.referenceType,
                 referenceId: saved.id,
                 referenceNumber: saved.invoiceNumber,
                 notes: `${saved.type} #${saved.invoiceNumber}`,
@@ -1992,21 +2019,15 @@ export class MobileSyncService {
     existing: Invoice,
     reasonLabel: string
   ): Promise<void> {
-    const isSalesOut =
-      existing.type === 'Tax Invoice' ||
-      existing.type === 'Non-GST Invoice' ||
-      existing.type === 'Bill of Supply' ||
-      existing.type === 'Export Invoice' ||
-      existing.type === 'SEZ Invoice' ||
-      existing.type === 'Delivery Challan';
-    const isPurchaseIn = isPurchaseDocumentType(existing.type);
-    if (!isSalesOut && !isPurchaseIn) return;
+    const existingDir = getDocumentStockDirection(existing.type);
+    if (existingDir.mode === 'none') return;
+    const wasOutward = existingDir.mode === 'outward';
 
     for (const line of existing.items) {
       if (line.itemType !== 'goods' || !line.itemId) continue;
       const catalogItem = await this.store.getItem(businessId, line.itemId);
       if (!catalogItem) continue;
-      const delta = isSalesOut ? line.qty : -line.qty;
+      const delta = wasOutward ? line.qty : -line.qty;
       await this.store.upsertItem(businessId, {
         ...catalogItem,
         stockQty: round2(Number(catalogItem.stockQty || 0) + delta),
@@ -2017,14 +2038,14 @@ export class MobileSyncService {
         productId: catalogItem.id,
         productName: catalogItem.name,
         warehouseId: catalogItem.warehouseId || 'wh_default',
-        movementType: isSalesOut ? 'sales_return' : 'purchase_return',
-        quantityIn: isSalesOut ? line.qty : 0,
-        quantityOut: isSalesOut ? 0 : line.qty,
+        movementType: wasOutward ? 'sales_return' : 'purchase_return',
+        quantityIn: wasOutward ? line.qty : 0,
+        quantityOut: wasOutward ? 0 : line.qty,
         quantityChange: delta,
         unitCost: uCost,
         totalCost: round2(line.qty * uCost),
         date: new Date().toISOString().slice(0, 10),
-        referenceType: isSalesOut ? 'credit_note' : 'debit_note',
+        referenceType: wasOutward ? 'credit_note' : 'debit_note',
         referenceId: existing.id,
         referenceNumber: existing.invoiceNumber,
         notes: `${reasonLabel} ${existing.type} #${existing.invoiceNumber}`,
@@ -2075,7 +2096,7 @@ export class MobileSyncService {
     }
 
     // Validate calculations and line HSN/SAC BEFORE mutating or reversing existing stock & journals
-    const { calc, bizInfo, isSalesOut, isPurchaseIn } = await this.buildValidatedCalculatedDocument({
+    const { calc, bizInfo, stockDir } = await this.buildValidatedCalculatedDocument({
       businessId: params.businessId,
       docType,
       party,
@@ -2086,15 +2107,10 @@ export class MobileSyncService {
 
     // Validate net stock availability considering existing active document reversal
     const allowNegative = bizInfo?.profile?.inventoryConfig?.allowNegativeStock !== false;
-    if (isSalesOut && !allowNegative) {
+    if (stockDir.mode === 'outward' && !allowNegative) {
       const prevWasOut =
         existing.status === 'Active' &&
-        (existing.type === 'Tax Invoice' ||
-          existing.type === 'Non-GST Invoice' ||
-          existing.type === 'Bill of Supply' ||
-          existing.type === 'Export Invoice' ||
-          existing.type === 'SEZ Invoice' ||
-          existing.type === 'Delivery Challan');
+        getDocumentStockDirection(existing.type).mode === 'outward';
       for (const line of calc.items) {
         if (line.itemType !== 'goods' || !line.itemId) continue;
         const catalogItem = await this.store.getItem(params.businessId, line.itemId);
@@ -2170,30 +2186,31 @@ export class MobileSyncService {
       version: Number(existing.version || 1) + 1,
     });
 
-    if (isSalesOut || isPurchaseIn) {
+    if (stockDir.mode !== 'none') {
+      const isInward = stockDir.mode === 'inward';
       for (const line of saved.items) {
         if (line.itemType !== 'goods' || !line.itemId) continue;
         const catalogItem = await this.store.getItem(params.businessId, line.itemId);
         if (!catalogItem) continue;
-        const delta = isPurchaseIn ? line.qty : -line.qty;
+        const delta = isInward ? line.qty : -line.qty;
         await this.store.upsertItem(params.businessId, {
           ...catalogItem,
           stockQty: round2(Number(catalogItem.stockQty || 0) + delta),
         });
-        const uCost = isPurchaseIn ? line.unitPrice : catalogItem.costPrice || catalogItem.purchasePrice || 0;
+        const uCost = isInward ? line.unitPrice : catalogItem.costPrice || catalogItem.purchasePrice || 0;
         await this.store.saveStockMovement(params.businessId, {
           id: `sm_${crypto.randomUUID().slice(0, 12)}`,
           productId: catalogItem.id,
           productName: catalogItem.name,
           warehouseId: catalogItem.warehouseId || 'wh_default',
-          movementType: isPurchaseIn ? 'purchase' : 'sales',
-          quantityIn: isPurchaseIn ? line.qty : 0,
-          quantityOut: isPurchaseIn ? 0 : line.qty,
+          movementType: stockDir.movementType,
+          quantityIn: isInward ? line.qty : 0,
+          quantityOut: isInward ? 0 : line.qty,
           quantityChange: delta,
           unitCost: uCost,
           totalCost: round2(line.qty * uCost),
           date: saved.date,
-          referenceType: isPurchaseIn ? 'purchase' : 'invoice',
+          referenceType: stockDir.referenceType,
           referenceId: saved.id,
           referenceNumber: saved.invoiceNumber,
           notes: `Updated ${saved.type} #${saved.invoiceNumber}`,

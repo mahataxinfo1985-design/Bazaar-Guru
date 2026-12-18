@@ -164,9 +164,13 @@ export default function ClientCollaborationScreen() {
           <TouchableOpacity
             key={m.id}
             onPress={() => setMode(m.id)}
+            accessibilityRole="button"
+            accessibilityState={{ selected: mode === m.id }}
             style={{
               flex: 1,
-              paddingVertical: 9,
+              minHeight: 44,
+              justifyContent: 'center',
+              paddingVertical: 10,
               borderRadius: 10,
               borderWidth: 1,
               borderColor: mode === m.id ? BG_COLORS.blue : BG_COLORS.border,
@@ -208,12 +212,22 @@ export default function ClientCollaborationScreen() {
                   <Badge label={r.status} tone={r.status === 'approved' ? 'green' : r.status === 'rejected' ? 'red' : 'orange'} />
                 </View>
                 {can('edit', 'team') || can('manage_settings', 'settings') ? (
-                  <View style={{ flexDirection: 'row', gap: 10 }}>
-                    <TouchableOpacity onPress={() => mobileApi.reviewDocumentRequest(r.id, { status: 'approved' }).then(load)}>
-                      <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.green }}>Approve</Text>
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <TouchableOpacity
+                      style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 8 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Approve document request ${r.title}`}
+                      onPress={() => mobileApi.reviewDocumentRequest(r.id, { status: 'approved' }).then(load)}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.green }}>Approve</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity onPress={() => mobileApi.reviewDocumentRequest(r.id, { status: 'rejected', reviewNotes: 'Resubmit clearer copy' }).then(load)}>
-                      <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.red }}>Reject</Text>
+                    <TouchableOpacity
+                      style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 8 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Reject document request ${r.title}`}
+                      onPress={() => mobileApi.reviewDocumentRequest(r.id, { status: 'rejected', reviewNotes: 'Resubmit clearer copy' }).then(load)}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.red }}>Reject</Text>
                     </TouchableOpacity>
                   </View>
                 ) : null}
@@ -229,6 +243,9 @@ export default function ClientCollaborationScreen() {
               <View key={doc.id} style={{ borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 6, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                 <Text style={{ fontSize: 12, color: BG_COLORS.navy, flex: 1 }}>{doc.fileName}</Text>
                 <TouchableOpacity
+                  style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 6 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`View or download ${doc.fileName}`}
                   onPress={() =>
                     mobileApi
                       .getStaffDocumentSignedUrl(doc.id)
@@ -236,7 +253,7 @@ export default function ClientCollaborationScreen() {
                       .catch((e: any) => Alert.alert('Download Error', e?.message))
                   }
                 >
-                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: BG_COLORS.blue }}>View / Download</Text>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>View / Download</Text>
                 </TouchableOpacity>
               </View>
             ))}
@@ -250,7 +267,9 @@ export default function ClientCollaborationScreen() {
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <TouchableOpacity
                 onPress={() => setTaskInternalOnly((v) => !v)}
-                style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: BG_COLORS.border, backgroundColor: BG_COLORS.surface }}
+                accessibilityRole="switch"
+                accessibilityState={{ checked: taskInternalOnly }}
+                style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: BG_COLORS.border, backgroundColor: BG_COLORS.surface }}
               >
                 <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.navy }}>
                   {taskInternalOnly ? 'Staff Internal Only' : 'Visible to Client'}
@@ -283,7 +302,9 @@ export default function ClientCollaborationScreen() {
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <TouchableOpacity
                 onPress={() => setStaffNoteVis((v) => (v === 'internal_only' ? 'client_visible' : 'internal_only'))}
-                style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: BG_COLORS.border, backgroundColor: BG_COLORS.surface }}
+                accessibilityRole="switch"
+                accessibilityState={{ checked: staffNoteVis === 'client_visible' }}
+                style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: BG_COLORS.border, backgroundColor: BG_COLORS.surface }}
               >
                 <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.navy }}>
                   Visibility: {staffNoteVis === 'internal_only' ? 'Internal' : 'Client Visible'}

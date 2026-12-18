@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
-import { Stack, useRouter, useSegments } from 'expo-router';
+import { Text, TouchableOpacity, View } from 'react-native';
+import { type ErrorBoundaryProps, Stack, useRouter, useSegments } from 'expo-router';
 import * as Linking from 'expo-linking';
 import * as Notifications from 'expo-notifications';
 import * as WebBrowser from 'expo-web-browser';
@@ -22,6 +23,8 @@ WebBrowser.maybeCompleteAuthSession();
 function RootNavigationGate() {
   const { session, authLoading, isLocked, biometricError, unlockWithBiometrics, signOut } = useAuthBusiness();
   const workspaceConfirmed = useAppStore((s) => s.workspaceConfirmed);
+  const pendingInviteToken = useAppStore((s) => s.pendingInviteToken);
+  const setPendingInviteToken = useAppStore((s) => s.setPendingInviteToken);
   const segments = useSegments();
   const router = useRouter();
 
@@ -34,6 +37,7 @@ function RootNavigationGate() {
         const token =
           parsed.searchParams.get('invite') || parsed.searchParams.get('token');
         if (token) {
+          setPendingInviteToken(token);
           router.push({ pathname: '/invite', params: { token } });
           return;
         }
@@ -49,7 +53,7 @@ function RootNavigationGate() {
     Linking.getInitialURL().then((u) => { void handleUrl(u); });
     const sub = Linking.addEventListener('url', (ev) => { void handleUrl(ev.url); });
     return () => sub.remove();
-  }, [router]);
+  }, [router, setPendingInviteToken]);
 
   // Notification tap handler (navigates safely; guarded against Expo Go runtime differences)
   useEffect(() => {
@@ -81,11 +85,17 @@ function RootNavigationGate() {
     if (!session && !inAuthGroup && !onInviteScreen) {
       router.replace('/(auth)/landing');
     } else if (session && inAuthGroup) {
-      router.replace(workspaceConfirmed ? '/(tabs)/dashboard' : '/workspace-select');
-    } else if (session && !workspaceConfirmed && !onWorkspaceSelect && !onInviteScreen) {
+      if (pendingInviteToken) {
+        const tok = pendingInviteToken;
+        setPendingInviteToken(null);
+        router.replace({ pathname: '/invite', params: { token: tok } });
+      } else {
+        router.replace(workspaceConfirmed ? '/(tabs)/dashboard' : '/workspace-select');
+      }
+    } else if (session && !workspaceConfirmed && !onWorkspaceSelect && !onInviteScreen && !pendingInviteToken) {
       router.replace('/workspace-select');
     }
-  }, [session, authLoading, workspaceConfirmed, segments, router]);
+  }, [session, authLoading, workspaceConfirmed, pendingInviteToken, setPendingInviteToken, segments, router]);
 
   return (
     <>
@@ -128,6 +138,43 @@ function RootNavigationGate() {
         onSignOut={signOut}
       />
     </>
+  );
+}
+
+export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
+  return (
+    <View
+      style={{
+        flex: 1,
+        backgroundColor: BG_COLORS.background,
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 24,
+        gap: 14,
+      }}
+    >
+      <Text style={{ fontSize: 18, fontWeight: '800', color: BG_COLORS.navy, textAlign: 'center' }}>
+        Something went wrong
+      </Text>
+      <Text style={{ fontSize: 13, color: BG_COLORS.muted, textAlign: 'center' }} numberOfLines={4}>
+        {error?.message || 'An unexpected application error occurred.'}
+      </Text>
+      <TouchableOpacity
+        onPress={retry}
+        accessibilityRole="button"
+        accessibilityLabel="Retry loading screen"
+        style={{
+          minHeight: 44,
+          paddingHorizontal: 20,
+          paddingVertical: 11,
+          borderRadius: 10,
+          backgroundColor: BG_COLORS.orange,
+          justifyContent: 'center',
+        }}
+      >
+        <Text style={{ color: BG_COLORS.white, fontWeight: '700', fontSize: 14 }}>Try Again</Text>
+      </TouchableOpacity>
+    </View>
   );
 }
 

@@ -13,6 +13,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
+import { useAppStore } from '../../store/useAppStore';
 import { BG_COLORS } from '../../theme/tokens';
 import { BgCard, BgInput, PrimaryButton } from '../../components/ui';
 import { GoogleAuthButton } from '../../components/GoogleLogo';
@@ -33,8 +34,12 @@ export default function LoginScreen() {
     }
     setBusy(true);
     try {
+      if (params.inviteToken) {
+        useAppStore.getState().setPendingInviteToken(params.inviteToken);
+      }
       await signInWithEmail(email, password);
       if (params.inviteToken) {
+        useAppStore.getState().setPendingInviteToken(null);
         router.replace({ pathname: '/invite', params: { token: params.inviteToken } });
       }
     } catch (err: any) {
@@ -59,12 +64,14 @@ export default function LoginScreen() {
     <SafeAreaView style={styles.safe}>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
           <TouchableOpacity
             onPress={() => router.replace('/(auth)/landing')}
-            style={{ alignSelf: 'flex-start', paddingVertical: 4 }}
+            style={{ alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 }}
+            accessibilityRole="button"
+            accessibilityLabel="Back to Bazaar-Guru Home"
           >
             <Text style={styles.link}>← Back to Bazaar-Guru Home</Text>
           </TouchableOpacity>
@@ -99,7 +106,9 @@ export default function LoginScreen() {
 
             <TouchableOpacity
               onPress={() => router.push('/(auth)/forgot-password')}
-              style={{ alignSelf: 'flex-end' }}
+              style={{ alignSelf: 'flex-end', minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 }}
+              accessibilityRole="button"
+              accessibilityLabel="Forgot Password"
             >
               <Text style={styles.link}>Forgot Password?</Text>
             </TouchableOpacity>
@@ -117,6 +126,9 @@ export default function LoginScreen() {
                   params: params.inviteToken ? { inviteToken: params.inviteToken } : {},
                 })
               }
+              style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel="Create Account"
             >
               <Text style={[styles.link, { fontSize: 13 }]}>Create Account</Text>
             </TouchableOpacity>

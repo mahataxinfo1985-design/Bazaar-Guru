@@ -8,6 +8,7 @@ import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { useAppStore } from '../../store/useAppStore';
 import { mobileApi } from '../../lib/api';
+import { confirmAction } from '../../lib/confirm';
 import { isBiometricSupported } from '../../services/biometrics';
 import { loadUnconfirmedDrafts } from '../../storage/draftStorage';
 import { BG_COLORS } from '../../theme/tokens';
@@ -242,9 +243,13 @@ export default function SettingsScreen() {
           <TouchableOpacity
             key={t.id}
             onPress={() => setSection(t.id)}
+            accessibilityRole="button"
+            accessibilityState={{ selected: section === t.id }}
             style={{
-              paddingHorizontal: 13,
-              paddingVertical: 8,
+              minHeight: 42,
+              justifyContent: 'center',
+              paddingHorizontal: 14,
+              paddingVertical: 9,
               borderRadius: 9,
               borderWidth: 1,
               borderColor: section === t.id ? BG_COLORS.blue : BG_COLORS.border,
@@ -311,9 +316,13 @@ export default function SettingsScreen() {
               <TouchableOpacity
                 key={reg}
                 onPress={() => setGstRegime(reg)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: gstRegime === reg }}
                 style={{
-                  paddingHorizontal: 10,
-                  paddingVertical: 7,
+                  minHeight: 40,
+                  justifyContent: 'center',
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
                   borderRadius: 8,
                   borderWidth: 1,
                   borderColor: gstRegime === reg ? BG_COLORS.blue : BG_COLORS.border,
@@ -436,10 +445,13 @@ export default function SettingsScreen() {
             color={BG_COLORS.red}
             icon={<LogOut size={15} color={BG_COLORS.red} />}
             onPress={() =>
-              Alert.alert('Sign Out?', 'Clear encrypted session from this device?', [
-                { text: 'Cancel', style: 'cancel' },
-                { text: 'Sign Out', style: 'destructive', onPress: signOut },
-              ])
+              confirmAction({
+                title: 'Sign Out?',
+                message: 'Clear encrypted session from this device?',
+                confirmText: 'Sign Out',
+                destructive: true,
+                onConfirm: signOut,
+              })
             }
           />
         </>

@@ -182,6 +182,9 @@ export default function InvoiceDetailScreen() {
             <TouchableOpacity
               key={t.key}
               onPress={() => setTheme(t.key)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: theme === t.key }}
+              accessibilityLabel={`Select ${t.label} invoice theme`}
               style={[
                 styles.themeChip,
                 theme === t.key && { backgroundColor: BG_COLORS.blue, borderColor: BG_COLORS.blue },
@@ -497,6 +500,9 @@ export default function InvoiceDetailScreen() {
             <TouchableOpacity
               key={cm}
               onPress={() => setCopyMark(cm)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: copyMark === cm }}
+              accessibilityLabel={`Copy mark ${cm}`}
               style={[
                 styles.themeChip,
                 copyMark === cm && { backgroundColor: BG_COLORS.blue, borderColor: BG_COLORS.blue },
@@ -546,8 +552,10 @@ export default function InvoiceDetailScreen() {
 
 const styles = StyleSheet.create({
   themeChip: {
-    paddingVertical: 6,
-    paddingHorizontal: 11,
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 13,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: BG_COLORS.border,

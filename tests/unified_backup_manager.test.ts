@@ -1,6 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { exportBusinessDataToVyb } from '../server/vyb/vybExporter';
 import { BackupValidator } from '../src/services/backup/BackupValidator';
 import { BackupMigrationService } from '../src/services/backup/BackupMigrationService';
 import { InvBakAdapter } from '../src/services/backup/InvBakAdapter';
@@ -121,15 +124,48 @@ describe('Phase 7: Unified Multi-Format Backup Manager Regression Suite', () => 
     assert.strictEqual(tamperedPreview.checksumMatch, false);
   });
 
-  it('4. Supplied reference .vyb file fixture is non-empty valid ZIP container', () => {
+  it('4. Supplied or generated .vyb file fixture is non-empty valid ZIP container', async () => {
     const vybPath =
+      process.env.VYB_FIXTURE_PATH ||
       'C:/Users/Ashutosh Mishra/.gemini/antigravity/brain/5b0e9614-40bd-4e3e-8fcc-5ef1561a1464/.user_uploaded/media_1797165221514_221801ad.vyb';
-    const stat = fs.statSync(vybPath);
-    assert.ok(stat.size > 100_000);
-    const fd = fs.openSync(vybPath, 'r');
-    const hdr = Buffer.alloc(4);
-    fs.readSync(fd, hdr, 0, 4, 0);
-    fs.closeSync(fd);
+    let hdr: Buffer;
+    if (fs.existsSync(vybPath)) {
+      const stat = fs.statSync(vybPath);
+      assert.ok(stat.size > 100_000);
+      const fd = fs.openSync(vybPath, 'r');
+      hdr = Buffer.alloc(4);
+      fs.readSync(fd, hdr, 0, 4, 0);
+      fs.closeSync(fd);
+    } else {
+      const exported = await exportBusinessDataToVyb(
+        {
+          profile: {
+            id: 'biz_1',
+            name: 'Synthetic VYB Test Biz',
+            gstin: '27AAACT1234F1Z5',
+            address: 'Mumbai',
+            state: 'Maharashtra',
+            phone: '9999999999',
+            email: 'test@example.com',
+            bankName: '',
+            bankAccount: '',
+            bankIFSC: '',
+            bankBranch: '',
+          } as any,
+          parties: [],
+          items: [],
+          invoices: [],
+          expenses: [],
+          paymentVouchers: [],
+          journalEntries: [],
+          bankAccounts: [],
+          cashAccounts: [],
+        } as any,
+        { businessName: 'SyntheticVyb' }
+      );
+      assert.ok(exported.buffer.length > 1024);
+      hdr = exported.buffer.subarray(0, 4);
+    }
     assert.strictEqual(hdr[0], 0x50);
     assert.strictEqual(hdr[1], 0x4b);
   });

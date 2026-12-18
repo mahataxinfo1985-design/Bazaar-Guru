@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Alert,
   Animated,
   Image,
   Modal,
@@ -34,8 +33,26 @@ import {
   X,
 } from 'lucide-react-native';
 import { useAuthBusiness } from '../providers/AuthBusinessProvider';
+import { confirmAction } from '../lib/confirm';
 import { useAppStore } from '../store/useAppStore';
 import { BG_COLORS } from '../theme/tokens';
+
+interface NavChildItem {
+  key: string;
+  label: string;
+  route: string;
+  params?: Record<string, string>;
+}
+
+interface NavGroupItem {
+  key: string;
+  label: string;
+  icon: React.ComponentType<{ size?: number; color?: string }>;
+  route?: string;
+  params?: Record<string, string>;
+  visible: boolean;
+  children?: NavChildItem[];
+}
 
 export function LeftNavigationDrawer() {
   const { width } = useWindowDimensions();
@@ -365,17 +382,16 @@ export function LeftNavigationDrawer() {
               </Text>
               <TouchableOpacity
                 onPress={() =>
-                  Alert.alert('Sign Out?', 'Clear your session from this device?', [
-                    { text: 'Cancel', style: 'cancel' },
-                    {
-                      text: 'Sign Out',
-                      style: 'destructive',
-                      onPress: () => {
-                        setDrawerOpen(false);
-                        void signOut();
-                      },
+                  confirmAction({
+                    title: 'Sign Out?',
+                    message: 'Clear your session from this device?',
+                    confirmText: 'Sign Out',
+                    destructive: true,
+                    onConfirm: () => {
+                      setDrawerOpen(false);
+                      void signOut();
                     },
-                  ])
+                  })
                 }
                 style={styles.signOutBtn}
                 activeOpacity={0.8}

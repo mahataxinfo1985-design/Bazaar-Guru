@@ -97,7 +97,7 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
   sessionRef.current = session;
   const biometricEnabledRef = useRef<boolean>(biometricEnabled);
   biometricEnabledRef.current = biometricEnabled;
-  const appStateRef = useRef<AppStateStatus>(AppState.currentState);
+  const appStateRef = useRef<AppStateStatus>((AppState.currentState as AppStateStatus) || 'active');
   const lastBackgroundAtRef = useRef<number | null>(null);
 
   // Monitor network connectivity cleanly
@@ -298,13 +298,20 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
 
   const selectBusiness = async (businessId: string) => {
     const res = await mobileApi.switchBusiness(businessId);
+    // Clear cached data from any previously active business so no stale context can leak
+    queryClient.removeQueries({
+      predicate: (query) =>
+        Array.isArray(query.queryKey) &&
+        query.queryKey.length > 1 &&
+        query.queryKey[1] !== businessId,
+    });
     setActiveBusiness({
       businessId: res.business.businessId,
       name: res.business.name,
       role: res.business.role,
     });
     await refreshBusinesses();
-    queryClient.invalidateQueries();
+    await queryClient.invalidateQueries({ queryKey: ['bootstrap', businessId] });
   };
 
   const createBusiness = async (name: string) => {
@@ -420,8 +427,15 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
     setBiometricError(null);
     const res = await authenticateWithBiometrics();
     if (!res.success) {
-      setBiometricError(res.error || 'Authentication failed or cancelled. Please try again.');
-      return false;
+      if (res.notEnrolled) {
+        // Device lock/biometrics were disabled at OS level; auto-clear preference so user is not deadlocked,
+        // while still revalidating the Supabase session below.
+        await setBiometricPreference(false).catch(() => {});
+        setBiometricEnabled(false);
+      } else {
+        setBiometricError(res.error || 'Authentication failed or cancelled. Please try again.');
+        return false;
+      }
     }
     try {
       const { data, error } = await supabase.auth.getSession();

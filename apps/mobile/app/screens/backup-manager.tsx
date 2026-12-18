@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Modal,
   RefreshControl,
   ScrollView,
   Switch,
@@ -22,7 +21,6 @@ import {
   Lock,
   ShieldCheck,
   Upload,
-  X,
 } from 'lucide-react-native';
 import {
   decryptInvBakAuto,
@@ -52,6 +50,7 @@ import {
   ScreenShell,
   SectionHeader,
 } from '../../components/ui';
+import { ModalSheet } from '../../components/ModalSheet';
 
 type ExportBackupFormat = 'invbak' | 'json' | 'csv';
 type RestoreBackupFormat = 'json' | 'vyb' | 'invbak' | 'csv';
@@ -555,8 +554,12 @@ export default function BackupManagerScreen() {
                   <TouchableOpacity
                     key={m.id}
                     onPress={() => setRestoreMode(m.id)}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: restoreMode === m.id }}
                     style={{
-                      padding: 10,
+                      minHeight: 44,
+                      justifyContent: 'center',
+                      padding: 12,
                       borderRadius: 8,
                       borderWidth: 1,
                       borderColor: restoreMode === m.id ? BG_COLORS.orange : BG_COLORS.border,
@@ -569,7 +572,10 @@ export default function BackupManagerScreen() {
 
                 <TouchableOpacity
                   onPress={() => setConfirmed((v) => !v)}
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 }}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: confirmed }}
+                  accessibilityLabel="Confirm atomic restoration after automatic pre-restore safety snapshot"
+                  style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 }}
                 >
                   {confirmed ? (
                     <CheckCircle2 size={18} color={BG_COLORS.green} />
@@ -630,155 +636,138 @@ export default function BackupManagerScreen() {
       </ScrollView>
 
       {/* Encrypt Export Passphrase & Keyfile Modal */}
-      <Modal visible={encryptModalOpen} transparent animationType="slide" onRequestClose={() => setEncryptModalOpen(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(18,38,58,0.45)', justifyContent: 'flex-end' }}>
-          <View style={{ backgroundColor: BG_COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 12 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <Lock size={18} color={BG_COLORS.orange} />
-                <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>Encrypt Backup (.invbak)</Text>
-              </View>
-              <TouchableOpacity onPress={() => setEncryptModalOpen(false)}>
-                <X size={20} color={BG_COLORS.muted} />
-              </TouchableOpacity>
-            </View>
+      <ModalSheet
+        visible={encryptModalOpen}
+        title="Encrypt Backup (.invbak)"
+        headerIcon={<Lock size={18} color={BG_COLORS.orange} />}
+        onClose={() => setEncryptModalOpen(false)}
+        footer={
+          <PrimaryButton
+            title={busy ? `Securing backup... ${progressPct}%` : 'Encrypt & Export .invbak'}
+            loading={busy}
+            onPress={() => void handleEncryptedInvbakExport()}
+          />
+        }
+      >
+        <BgInput
+          label="Encryption Passphrase *"
+          secureTextEntry
+          value={exportPassphrase}
+          onChangeText={setExportPassphrase}
+          placeholder="Passphrase never leaves this device"
+        />
+        <BgInput
+          label="Confirm Passphrase *"
+          secureTextEntry
+          value={exportConfirm}
+          onChangeText={setExportConfirm}
+          placeholder="Re-enter passphrase"
+        />
 
-            <BgInput
-              label="Encryption Passphrase *"
-              secureTextEntry
-              value={exportPassphrase}
-              onChangeText={setExportPassphrase}
-              placeholder="Passphrase never leaves this device"
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flex: 1 }}>
+            <OutlineButton
+              title={exportKeyfileName ? `Key: ${exportKeyfileName}` : 'Attach Keyfile (Optional)'}
+              onPress={() => void handlePickKeyfile('export')}
+              icon={<KeyRound size={14} color={BG_COLORS.navy} />}
             />
-            <BgInput
-              label="Confirm Passphrase *"
-              secureTextEntry
-              value={exportConfirm}
-              onChangeText={setExportConfirm}
-              placeholder="Re-enter passphrase"
-            />
-
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              <View style={{ flex: 1 }}>
-                <OutlineButton
-                  title={exportKeyfileName ? `Key: ${exportKeyfileName}` : 'Attach Keyfile (Optional)'}
-                  onPress={() => void handlePickKeyfile('export')}
-                  icon={<KeyRound size={14} color={BG_COLORS.navy} />}
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <OutlineButton
-                  title="Generate keyfile"
-                  color={BG_COLORS.blue}
-                  onPress={() => void handleGenerateMobileKeyfile()}
-                />
-              </View>
-            </View>
-
-            {exportKeyfileBytes ? (
-              <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#B45309', backgroundColor: BG_COLORS.orangeSoft, padding: 8, borderRadius: 8 }}>
-                Lose this and the backup cannot be opened. Store backup.key separately.
-              </Text>
-            ) : null}
-
-            {busy ? (
-              <View style={{ gap: 6 }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>Securing backup...</Text>
-                  <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.navy }}>{progressPct}%</Text>
-                </View>
-                <View style={{ height: 6, backgroundColor: BG_COLORS.border, borderRadius: 99, overflow: 'hidden' }}>
-                  <View style={{ height: '100%', width: `${progressPct}%`, backgroundColor: BG_COLORS.orange }} />
-                </View>
-              </View>
-            ) : null}
-
-            <PrimaryButton
-              title={busy ? `Securing backup... ${progressPct}%` : 'Encrypt & Export .invbak'}
-              loading={busy}
-              onPress={() => void handleEncryptedInvbakExport()}
+          </View>
+          <View style={{ flex: 1 }}>
+            <OutlineButton
+              title="Generate keyfile"
+              color={BG_COLORS.blue}
+              onPress={() => void handleGenerateMobileKeyfile()}
             />
           </View>
         </View>
-      </Modal>
+
+        {exportKeyfileBytes ? (
+          <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#B45309', backgroundColor: BG_COLORS.orangeSoft, padding: 8, borderRadius: 8 }}>
+            Lose this and the backup cannot be opened. Store backup.key separately.
+          </Text>
+        ) : null}
+
+        {busy ? (
+          <View style={{ gap: 6 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>Securing backup...</Text>
+              <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.navy }}>{progressPct}%</Text>
+            </View>
+            <View style={{ height: 6, backgroundColor: BG_COLORS.border, borderRadius: 99, overflow: 'hidden' }}>
+              <View style={{ height: '100%', width: `${progressPct}%`, backgroundColor: BG_COLORS.orange }} />
+            </View>
+          </View>
+        ) : null}
+      </ModalSheet>
 
       {/* Optional Sidecar Verification Modal BEFORE Passphrase Prompt */}
-      <Modal visible={sidecarModalOpen} transparent animationType="fade" onRequestClose={() => setSidecarModalOpen(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(18,38,58,0.45)', justifyContent: 'center', padding: 20 }}>
-          <BgCard style={{ gap: 12 }}>
-            <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>
-              Optional Integrity Check (.sha256)
-            </Text>
-            <Text style={{ fontSize: 12.5, color: BG_COLORS.muted }}>
-              If you also have the matching <Text style={{ fontWeight: '800' }}>.invbak.sha256</Text> sidecar file, verify it now before entering your passphrase.
-            </Text>
-            <PrimaryButton title="Select .sha256 Sidecar File" onPress={() => void handlePickOptionalSidecar()} />
-            <OutlineButton title="Skip Sidecar & Continue" onPress={() => void handleSkipSidecar()} />
-          </BgCard>
-        </View>
-      </Modal>
+      <ModalSheet
+        visible={sidecarModalOpen}
+        title="Optional Integrity Check (.sha256)"
+        onClose={() => setSidecarModalOpen(false)}
+      >
+        <Text style={{ fontSize: 12.5, color: BG_COLORS.muted }}>
+          If you also have the matching <Text style={{ fontWeight: '800' }}>.invbak.sha256</Text> sidecar file, verify it now before entering your passphrase.
+        </Text>
+        <PrimaryButton title="Select .sha256 Sidecar File" onPress={() => void handlePickOptionalSidecar()} />
+        <OutlineButton title="Skip Sidecar & Continue" onPress={() => void handleSkipSidecar()} />
+      </ModalSheet>
 
       {/* Decrypt .invbak Passphrase + "Was a keyfile used?" Modal */}
-      <Modal visible={decryptModalOpen} transparent animationType="slide" onRequestClose={() => setDecryptModalOpen(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(18,38,58,0.45)', justifyContent: 'flex-end' }}>
-          <View style={{ backgroundColor: BG_COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 12 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>Decrypt .invbak Backup</Text>
-              <TouchableOpacity onPress={() => setDecryptModalOpen(false)}>
-                <X size={20} color={BG_COLORS.muted} />
-              </TouchableOpacity>
-            </View>
+      <ModalSheet
+        visible={decryptModalOpen}
+        title="Decrypt .invbak Backup"
+        onClose={() => setDecryptModalOpen(false)}
+        footer={
+          <PrimaryButton
+            title={busy ? `Decrypting... ${progressPct}%` : 'Decrypt & Preview Backup'}
+            loading={busy}
+            onPress={() => void handleDecryptOnDevice()}
+          />
+        }
+      >
+        <BgInput
+          label="Backup Passphrase *"
+          secureTextEntry
+          value={restorePassphrase}
+          onChangeText={setRestorePassphrase}
+          placeholder="Enter passphrase"
+        />
 
-            <BgInput
-              label="Backup Passphrase *"
-              secureTextEntry
-              value={restorePassphrase}
-              onChangeText={setRestorePassphrase}
-              placeholder="Enter passphrase"
-            />
-
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>Was a keyfile used?</Text>
-              <Switch
-                value={restoreKeyfileUsed}
-                onValueChange={(v) => {
-                  setRestoreKeyfileUsed(v);
-                  if (!v) {
-                    setRestoreKeyfileBytes(null);
-                    setRestoreKeyfileName('');
-                  }
-                }}
-              />
-            </View>
-
-            {restoreKeyfileUsed ? (
-              <OutlineButton
-                title={restoreKeyfileName ? `Keyfile: ${restoreKeyfileName}` : 'Choose Keyfile'}
-                onPress={() => void handlePickKeyfile('restore')}
-                icon={<KeyRound size={14} color={BG_COLORS.navy} />}
-              />
-            ) : null}
-
-            {busy ? (
-              <View style={{ gap: 6 }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>Decrypting on-device...</Text>
-                  <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.navy }}>{progressPct}%</Text>
-                </View>
-                <View style={{ height: 6, backgroundColor: BG_COLORS.border, borderRadius: 99, overflow: 'hidden' }}>
-                  <View style={{ height: '100%', width: `${progressPct}%`, backgroundColor: BG_COLORS.blue }} />
-                </View>
-              </View>
-            ) : null}
-
-            <PrimaryButton
-              title={busy ? `Decrypting... ${progressPct}%` : 'Decrypt & Preview Backup'}
-              loading={busy}
-              onPress={() => void handleDecryptOnDevice()}
-            />
-          </View>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 44 }}>
+          <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>Was a keyfile used?</Text>
+          <Switch
+            value={restoreKeyfileUsed}
+            onValueChange={(v) => {
+              setRestoreKeyfileUsed(v);
+              if (!v) {
+                setRestoreKeyfileBytes(null);
+                setRestoreKeyfileName('');
+              }
+            }}
+          />
         </View>
-      </Modal>
+
+        {restoreKeyfileUsed ? (
+          <OutlineButton
+            title={restoreKeyfileName ? `Keyfile: ${restoreKeyfileName}` : 'Choose Keyfile'}
+            onPress={() => void handlePickKeyfile('restore')}
+            icon={<KeyRound size={14} color={BG_COLORS.navy} />}
+          />
+        ) : null}
+
+        {busy ? (
+          <View style={{ gap: 6 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>Decrypting on-device...</Text>
+              <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.navy }}>{progressPct}%</Text>
+            </View>
+            <View style={{ height: 6, backgroundColor: BG_COLORS.border, borderRadius: 99, overflow: 'hidden' }}>
+              <View style={{ height: '100%', width: `${progressPct}%`, backgroundColor: BG_COLORS.blue }} />
+            </View>
+          </View>
+        ) : null}
+      </ModalSheet>
     </ScreenShell>
   );
 }

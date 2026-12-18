@@ -2,16 +2,16 @@ import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Modal,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { Plus, RefreshCw, X } from 'lucide-react-native';
+import { Plus, RefreshCw } from 'lucide-react-native';
 import { canManageRole, ROLE_METADATA } from '@permissions';
 import { validateTeamInviteInput } from '@validation';
 import { mobileApi, TeamOverviewPayload } from '../../lib/api';
+import { confirmAction } from '../../lib/confirm';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { BG_COLORS } from '../../theme/tokens';
 import {
@@ -23,6 +23,7 @@ import {
   ScreenShell,
   SectionHeader,
 } from '../../components/ui';
+import { ModalSheet } from '../../components/ModalSheet';
 import type { BusinessRole } from '@shared-types';
 
 const INVITE_ROLES: BusinessRole[] = [
@@ -180,34 +181,39 @@ export default function TeamMembersScreen() {
                   </Text>
                 </View>
                 {canManage && canManageRole(activeBusinessRole, m.role, m.userId === user?.id) ? (
-                  <View style={{ flexDirection: 'row', gap: 10 }}>
+                  <View style={{ flexDirection: 'row', gap: 4 }}>
                     <TouchableOpacity
+                      style={styles.inlineBtn}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Change role for ${m.name || m.email || 'member'}`}
                       onPress={() => {
                         setRoleModalMember(m);
                         setPendingRole(m.role);
                       }}
                     >
-                      <Text style={{ fontSize: 11.5, fontWeight: '700', color: BG_COLORS.blue }}>Change Role</Text>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>Change Role</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
-                      onPress={() => {
-                        Alert.alert('Revoke Access?', `Remove ${m.name || m.email || 'member'}?`, [
-                          { text: 'Cancel', style: 'cancel' },
-                          {
-                            text: 'Revoke',
-                            style: 'destructive',
-                            onPress: () =>
-                              mobileApi
-                                .revokeMember(activeBusinessId!, m.id)
-                                .then(async () => {
-                                  await Promise.all([load(), refreshBusinesses()]);
-                                })
-                                .catch((e: any) => Alert.alert('Revoke Failed', e?.message)),
-                          },
-                        ]);
-                      }}
+                      style={styles.inlineBtn}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Revoke access for ${m.name || m.email || 'member'}`}
+                      onPress={() =>
+                        confirmAction({
+                          title: 'Revoke Access?',
+                          message: `Remove ${m.name || m.email || 'member'}?`,
+                          confirmText: 'Revoke',
+                          destructive: true,
+                          onConfirm: () =>
+                            mobileApi
+                              .revokeMember(activeBusinessId!, m.id)
+                              .then(async () => {
+                                await Promise.all([load(), refreshBusinesses()]);
+                              })
+                              .catch((e: any) => Alert.alert('Revoke Failed', e?.message)),
+                        })
+                      }
                     >
-                      <Text style={{ fontSize: 11.5, fontWeight: '700', color: BG_COLORS.red }}>Revoke</Text>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.red }}>Revoke</Text>
                     </TouchableOpacity>
                   </View>
                 ) : (
@@ -237,8 +243,11 @@ export default function TeamMembersScreen() {
                     </View>
                   </View>
                   {canManage && (inv.status === 'pending' || inv.status === 'expired') ? (
-                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <View style={{ flexDirection: 'row', gap: 4 }}>
                       <TouchableOpacity
+                        style={styles.inlineBtn}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Resend invitation to ${inv.invitedEmail || 'user'}`}
                         onPress={() =>
                           mobileApi
                             .resendInvitation(activeBusinessId!, inv.id)
@@ -249,30 +258,29 @@ export default function TeamMembersScreen() {
                             .catch((e: any) => Alert.alert('Resend Failed', e?.message))
                         }
                       >
-                        <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.blue }}>Resend</Text>
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>Resend</Text>
                       </TouchableOpacity>
                       {inv.status === 'pending' ? (
                         <TouchableOpacity
+                          style={styles.inlineBtn}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Revoke invitation for ${inv.invitedEmail || 'user'}`}
                           onPress={() =>
-                            Alert.alert(
-                              'Revoke Invitation?',
-                              `Cancel invitation for ${inv.invitedEmail || inv.invitedName || 'this user'}?`,
-                              [
-                                { text: 'Keep', style: 'cancel' },
-                                {
-                                  text: 'Revoke',
-                                  style: 'destructive',
-                                  onPress: () =>
-                                    mobileApi
-                                      .revokeInvitation(activeBusinessId!, inv.id)
-                                      .then(load)
-                                      .catch((e: any) => Alert.alert('Revoke Failed', e?.message)),
-                                },
-                              ]
-                            )
+                            confirmAction({
+                              title: 'Revoke Invitation?',
+                              message: `Cancel invitation for ${inv.invitedEmail || inv.invitedName || 'this user'}?`,
+                              confirmText: 'Revoke',
+                              cancelText: 'Keep',
+                              destructive: true,
+                              onConfirm: () =>
+                                mobileApi
+                                  .revokeInvitation(activeBusinessId!, inv.id)
+                                  .then(load)
+                                  .catch((e: any) => Alert.alert('Revoke Failed', e?.message)),
+                            })
                           }
                         >
-                          <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.red }}>Revoke</Text>
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.red }}>Revoke</Text>
                         </TouchableOpacity>
                       ) : null}
                     </View>
@@ -285,114 +293,100 @@ export default function TeamMembersScreen() {
       )}
 
       {/* + Add Member Dialog (Name, Email, Role only) */}
-      <Modal visible={addOpen} transparent animationType="slide" onRequestClose={() => setAddOpen(false)}>
-        <View style={styles.backdrop}>
-          <View style={styles.sheet}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>Add Team Member</Text>
-              <TouchableOpacity onPress={() => setAddOpen(false)}>
-                <X size={20} color={BG_COLORS.muted} />
-              </TouchableOpacity>
+      <ModalSheet
+        visible={addOpen}
+        title="Add Team Member"
+        onClose={() => setAddOpen(false)}
+        footer={
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flex: 1 }}>
+              <OutlineButton title="Cancel" onPress={() => setAddOpen(false)} />
             </View>
-            <BgInput label="Full Name *" value={fullName} onChangeText={setFullName} placeholder="e.g. Priya Sharma" />
-            <BgInput label="Email Address *" autoCapitalize="none" keyboardType="email-address" value={email} onChangeText={setEmail} placeholder="employee@company.com" />
-
-            <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.muted }}>Role *</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-              {INVITE_ROLES.filter((r) => canManageRole(activeBusinessRole, r, false)).map((r) => (
-                <TouchableOpacity
-                  key={r}
-                  onPress={() => setRole(r)}
-                  style={[styles.roleChip, role === r && { backgroundColor: BG_COLORS.blue, borderColor: BG_COLORS.blue }]}
-                >
-                  <Text style={{ fontSize: 11, fontWeight: '700', color: role === r ? '#FFFFFF' : BG_COLORS.muted }}>
-                    {ROLE_METADATA[r]?.label || r}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-
-            <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
-              <View style={{ flex: 1 }}>
-                <OutlineButton title="Cancel" onPress={() => setAddOpen(false)} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <PrimaryButton title="Send Invitation" loading={busy} onPress={handleSendInvite} />
-              </View>
+            <View style={{ flex: 1 }}>
+              <PrimaryButton title="Send Invitation" loading={busy} onPress={handleSendInvite} />
             </View>
           </View>
+        }
+      >
+        <BgInput label="Full Name *" value={fullName} onChangeText={setFullName} placeholder="e.g. Priya Sharma" />
+        <BgInput label="Email Address *" autoCapitalize="none" keyboardType="email-address" value={email} onChangeText={setEmail} placeholder="employee@company.com" />
+
+        <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.muted }}>Role *</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+          {INVITE_ROLES.filter((r) => canManageRole(activeBusinessRole, r, false)).map((r) => (
+            <TouchableOpacity
+              key={r}
+              onPress={() => setRole(r)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: role === r }}
+              style={[styles.roleChip, role === r && { backgroundColor: BG_COLORS.blue, borderColor: BG_COLORS.blue }]}
+            >
+              <Text style={{ fontSize: 11.5, fontWeight: '700', color: role === r ? '#FFFFFF' : BG_COLORS.muted }}>
+                {ROLE_METADATA[r]?.label || r}
+              </Text>
+            </TouchableOpacity>
+          ))}
         </View>
-      </Modal>
+      </ModalSheet>
 
       {/* Change Member Role Selector Modal */}
-      <Modal
+      <ModalSheet
         visible={Boolean(roleModalMember)}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setRoleModalMember(null)}
-      >
-        <View style={styles.backdrop}>
-          <View style={styles.sheet}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.navy }}>
-                Assign Role • {roleModalMember?.name || roleModalMember?.email || 'Member'}
-              </Text>
-              <TouchableOpacity onPress={() => setRoleModalMember(null)}>
-                <X size={20} color={BG_COLORS.muted} />
-              </TouchableOpacity>
+        title={`Assign Role • ${roleModalMember?.name || roleModalMember?.email || 'Member'}`}
+        onClose={() => setRoleModalMember(null)}
+        footer={
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flex: 1 }}>
+              <OutlineButton title="Cancel" onPress={() => setRoleModalMember(null)} />
             </View>
-
-            <View style={{ gap: 6 }}>
-              {INVITE_ROLES.filter((r) =>
-                canManageRole(activeBusinessRole, r, roleModalMember?.userId === user?.id)
-              ).map((r) => (
-                <TouchableOpacity
-                  key={r}
-                  onPress={() => setPendingRole(r)}
-                  style={[
-                    styles.roleChip,
-                    { paddingVertical: 9, paddingHorizontal: 12 },
-                    pendingRole === r && { backgroundColor: BG_COLORS.blueSoft, borderColor: BG_COLORS.blue },
-                  ]}
-                >
-                  <Text style={{ fontSize: 12.5, fontWeight: '800', color: pendingRole === r ? BG_COLORS.blue : BG_COLORS.navy }}>
-                    {ROLE_METADATA[r]?.label || r}
-                  </Text>
-                  <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
-                    {ROLE_METADATA[r]?.description}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-
-            <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
-              <View style={{ flex: 1 }}>
-                <OutlineButton title="Cancel" onPress={() => setRoleModalMember(null)} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <PrimaryButton
-                  title="Update Role"
-                  loading={busy}
-                  onPress={async () => {
-                    if (!activeBusinessId || !roleModalMember) return;
-                    setBusy(true);
-                    try {
-                      await mobileApi.changeMemberRole(activeBusinessId, roleModalMember.id, pendingRole);
-                      setRoleModalMember(null);
-                      await Promise.all([load(), refreshBusinesses()]);
-                      Alert.alert('Role Updated', `Member assigned to ${ROLE_METADATA[pendingRole]?.label || pendingRole}.`);
-                    } catch (e: any) {
-                      Alert.alert('Role Update Failed', e?.message || 'Unable to update role.');
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                />
-              </View>
+            <View style={{ flex: 1 }}>
+              <PrimaryButton
+                title="Update Role"
+                loading={busy}
+                onPress={async () => {
+                  if (!activeBusinessId || !roleModalMember) return;
+                  setBusy(true);
+                  try {
+                    await mobileApi.changeMemberRole(activeBusinessId, roleModalMember.id, pendingRole);
+                    setRoleModalMember(null);
+                    await Promise.all([load(), refreshBusinesses()]);
+                    Alert.alert('Role Updated', `Member assigned to ${ROLE_METADATA[pendingRole]?.label || pendingRole}.`);
+                  } catch (e: any) {
+                    Alert.alert('Role Update Failed', e?.message || 'Unable to update role.');
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              />
             </View>
           </View>
+        }
+      >
+        <View style={{ gap: 6 }}>
+          {INVITE_ROLES.filter((r) =>
+            canManageRole(activeBusinessRole, r, roleModalMember?.userId === user?.id)
+          ).map((r) => (
+            <TouchableOpacity
+              key={r}
+              onPress={() => setPendingRole(r)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: pendingRole === r }}
+              style={[
+                styles.roleChip,
+                { paddingVertical: 10, paddingHorizontal: 12 },
+                pendingRole === r && { backgroundColor: BG_COLORS.blueSoft, borderColor: BG_COLORS.blue },
+              ]}
+            >
+              <Text style={{ fontSize: 12.5, fontWeight: '800', color: pendingRole === r ? BG_COLORS.blue : BG_COLORS.navy }}>
+                {ROLE_METADATA[r]?.label || r}
+              </Text>
+              <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
+                {ROLE_METADATA[r]?.description}
+              </Text>
+            </TouchableOpacity>
+          ))}
         </View>
-      </Modal>
+      </ModalSheet>
     </ScreenShell>
   );
 }
@@ -409,17 +403,17 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     gap: 8,
   },
-  backdrop: { flex: 1, backgroundColor: 'rgba(18,38,58,0.45)', justifyContent: 'flex-end' },
-  sheet: {
-    backgroundColor: BG_COLORS.card,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: 18,
-    gap: 10,
+  inlineBtn: {
+    minHeight: 44,
+    paddingHorizontal: 8,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   roleChip: {
-    paddingVertical: 6,
-    paddingHorizontal: 10,
+    minHeight: 42,
+    justifyContent: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: BG_COLORS.border,

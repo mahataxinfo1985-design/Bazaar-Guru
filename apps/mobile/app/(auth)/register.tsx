@@ -13,6 +13,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
+import { useAppStore } from '../../store/useAppStore';
 import { BG_COLORS } from '../../theme/tokens';
 import { BgCard, BgInput, PrimaryButton } from '../../components/ui';
 import { GoogleAuthButton } from '../../components/GoogleLogo';
@@ -58,12 +59,16 @@ export default function RegisterScreen() {
 
     setBusy(true);
     try {
+      if (params.inviteToken) {
+        useAppStore.getState().setPendingInviteToken(params.inviteToken);
+      }
       const msg = await signUpWithEmail(email, password, fullName, params.inviteToken || null);
       if (msg) {
         Alert.alert('Verify Your Email', msg, [
           { text: 'OK', onPress: () => router.replace('/(auth)/login') },
         ]);
       } else if (params.inviteToken) {
+        useAppStore.getState().setPendingInviteToken(null);
         router.replace({ pathname: '/invite', params: { token: params.inviteToken } });
       }
     } catch (err: any) {
@@ -88,12 +93,14 @@ export default function RegisterScreen() {
     <SafeAreaView style={styles.safe}>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
           <TouchableOpacity
             onPress={() => router.replace('/(auth)/landing')}
-            style={{ alignSelf: 'flex-start', paddingVertical: 4 }}
+            style={{ alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 }}
+            accessibilityRole="button"
+            accessibilityLabel="Back to Bazaar-Guru Home"
           >
             <Text style={styles.link}>← Back to Bazaar-Guru Home</Text>
           </TouchableOpacity>
@@ -158,7 +165,12 @@ export default function RegisterScreen() {
             <GoogleAuthButton label="Sign Up with Google" disabled={busy} onPress={handleGoogleSignUp} />
           </BgCard>
 
-          <TouchableOpacity onPress={() => router.replace('/(auth)/login')} style={{ alignItems: 'center' }}>
+          <TouchableOpacity
+            onPress={() => router.replace('/(auth)/login')}
+            style={{ alignItems: 'center', justifyContent: 'center', minHeight: 44 }}
+            accessibilityRole="button"
+            accessibilityLabel="Already have an account? Sign In"
+          >
             <Text style={styles.link}>Already have an account? Sign In</Text>
           </TouchableOpacity>
         </ScrollView>

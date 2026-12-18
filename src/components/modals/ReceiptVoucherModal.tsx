@@ -91,7 +91,7 @@ export function ReceiptVoucherModal({
   const customerList = partyList.filter((p) => p.type?.toLowerCase() === 'customer');
   const selectedCustomer = partyList.find((p) => p.id === partyId);
 
-  const totalAllocated = Object.values(allocationsMap).reduce((sum, a) => safeAdd(sum, a || 0), 0);
+  const totalAllocated = Object.values<number>(allocationsMap).reduce((sum, a) => safeAdd(sum, a || 0), 0);
   const unallocatedAmount = round2(Math.max(0, safeSub(amount, totalAllocated)));
 
   const handleManualAllocationChange = (invId: string, val: number, maxDue: number) => {
@@ -110,7 +110,7 @@ export function ReceiptVoucherModal({
       [inv.id]: inv.balanceDue
     }));
     // If current amount is less than total allocated, bump amount
-    const otherAlloc = Object.entries(allocationsMap)
+    const otherAlloc = (Object.entries(allocationsMap) as Array<[string, number]>)
       .filter(([id]) => id !== inv.id)
       .reduce((sum, [, a]) => safeAdd(sum, a || 0), 0);
     const needed = safeAdd(otherAlloc, inv.balanceDue);
@@ -133,7 +133,7 @@ export function ReceiptVoucherModal({
       return;
     }
 
-    const allocations: PaymentAllocation[] = Object.entries(allocationsMap)
+    const allocations: PaymentAllocation[] = (Object.entries(allocationsMap) as Array<[string, number]>)
       .filter(([, allocAmt]) => (allocAmt || 0) > 0)
       .map(([invId, allocAmt]) => {
         const inv = unpaidInvoices.find((i) => i.id === invId);

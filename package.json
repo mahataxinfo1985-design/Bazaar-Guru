@@ -12,6 +12,7 @@
     "start": "node dist/server.cjs",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
+    "validate:env": "node scripts/validate-env.mjs",
     "test": "tsx --test tests/**/*.test.ts",
     "test:gst": "tsx src/utils/gstEngine.test.ts"
   },

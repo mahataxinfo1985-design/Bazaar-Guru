@@ -110,12 +110,16 @@ export default function MobileLandingScreen() {
           <TouchableOpacity
             onPress={() => router.push('/(auth)/login')}
             style={styles.loginBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Sign In"
           >
             <Text style={styles.loginBtnText}>Sign In</Text>
           </TouchableOpacity>
           <TouchableOpacity
             onPress={() => router.push('/(auth)/register')}
             style={styles.startBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Get Started"
           >
             <Text style={styles.startBtnText}>Get Started</Text>
           </TouchableOpacity>
@@ -195,6 +199,9 @@ export default function MobileLandingScreen() {
                 <TouchableOpacity
                   onPress={() => setOpenFaq(expanded ? null : idx)}
                   style={styles.faqHeader}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded }}
+                  accessibilityLabel={item.q}
                 >
                   <Text style={styles.faqQ}>{item.q}</Text>
                   {expanded ? (
@@ -221,7 +228,9 @@ export default function MobileLandingScreen() {
           />
           <TouchableOpacity
             onPress={() => router.push('/(auth)/login')}
-            style={{ alignItems: 'center', paddingVertical: 6 }}
+            style={{ alignItems: 'center', justifyContent: 'center', minHeight: 44, paddingVertical: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="Already registered? Sign In"
           >
             <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.blue }}>
               Already registered? Sign In →
@@ -248,19 +257,23 @@ const styles = StyleSheet.create({
   logo: { width: 132, height: 42, resizeMode: 'contain' },
   topActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   loginBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    minHeight: 44,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: BG_COLORS.border,
     backgroundColor: BG_COLORS.surface,
+    justifyContent: 'center',
   },
   loginBtnText: { fontSize: 12, fontWeight: '700', color: BG_COLORS.navy },
   startBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    minHeight: 44,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     borderRadius: 8,
     backgroundColor: BG_COLORS.orange,
+    justifyContent: 'center',
   },
   startBtnText: { fontSize: 12, fontWeight: '700', color: BG_COLORS.white },
   scrollContent: { padding: 16, gap: 14, paddingBottom: 32 },
@@ -308,7 +321,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   stepNum: { fontSize: 12, fontWeight: '800', color: BG_COLORS.orange },
-  faqHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
+  faqHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10, minHeight: 44 },
   faqQ: { flex: 1, fontSize: 13, fontWeight: '700', color: BG_COLORS.navy },
   faqA: { fontSize: 12, lineHeight: 18, color: BG_COLORS.muted, marginTop: 8 },
   footerCard: { backgroundColor: '#FFFBF3', gap: 10, marginTop: 6 },

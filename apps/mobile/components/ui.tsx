@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Building2, Check, Lock, WifiOff, X } from 'lucide-react-native';
+import { confirmAction } from '../lib/confirm';
 import { BG_COLORS, BG_RADIUS, BG_SPACING } from '../theme/tokens';
 import type { UserBusinessEntry } from '../providers/AuthBusinessProvider';
 
@@ -340,10 +341,13 @@ export function BiometricLockOverlay({
               title="Sign Out Instead"
               color={BG_COLORS.red}
               onPress={() =>
-                Alert.alert('Sign Out?', 'Clear your session from this device?', [
-                  { text: 'Cancel', style: 'cancel' },
-                  { text: 'Sign Out', style: 'destructive', onPress: onSignOut },
-                ])
+                confirmAction({
+                  title: 'Sign Out?',
+                  message: 'Clear your session from this device?',
+                  confirmText: 'Sign Out',
+                  destructive: true,
+                  onConfirm: onSignOut,
+                })
               }
             />
           </View>

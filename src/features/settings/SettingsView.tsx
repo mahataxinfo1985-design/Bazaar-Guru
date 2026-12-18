@@ -1434,7 +1434,7 @@ export default function SettingsView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E8DFCF]">
-                    {Object.entries(settings.numbering.sequences || {}).map(([key, seq]) => {
+                    {(Object.entries(settings.numbering.sequences || {}) as Array<[string, any]>).map(([key, seq]) => {
                       const paddedNum = String(seq.currentNumber).padStart(seq.padding, '0');
                       const previewString = `${seq.prefix}${seq.separator}${paddedNum}${
                         seq.fyReset ? `${seq.separator}${seq.financialYear}` : ''

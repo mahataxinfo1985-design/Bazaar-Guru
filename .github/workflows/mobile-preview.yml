@@ -1,0 +1,57 @@
+name: Mobile Staging Preview Build
+
+on:
+  push:
+    branches: [ development, staging ]
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: 'Client beta changelog / release notes'
+        required: false
+        default: 'Staging preview build'
+
+jobs:
+  verify_and_preview:
+    name: Verify & Build Staging Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (LTS)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install Root & Mobile Dependencies
+        run: |
+          npm ci
+          npm --prefix apps/mobile ci
+
+      - name: Validate Environment Hygiene
+        run: npm run validate:env
+
+      - name: Run Full Regression & Mobile Type Checks
+        run: |
+          npm run lint
+          npm run test
+          npm --prefix apps/mobile run lint
+
+      - name: Verify Staging Isolation & Build EAS Preview APK (when configured)
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_ENV: staging
+          EXPO_PUBLIC_API_URL: ${{ secrets.STAGING_API_URL }}
+          EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.STAGING_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ] || [ -z "$EXPO_PUBLIC_API_URL" ] || [ -z "$EXPO_PUBLIC_SUPABASE_URL" ] || [ -z "$EXPO_PUBLIC_SUPABASE_ANON_KEY" ]; then
+            echo "⚠️ Skipping EAS staging APK build: configure EXPO_TOKEN, STAGING_API_URL, STAGING_SUPABASE_URL, and STAGING_SUPABASE_ANON_KEY secrets in GitHub."
+            exit 0
+          fi
+          npm run validate:env
+          cd apps/mobile
+          npx eas-cli build --platform android --profile preview --non-interactive --no-wait
+          echo "Recorded staging build metadata: commit=${GITHUB_SHA}, notes=${{ inputs.release_notes || 'Staging preview build' }}"

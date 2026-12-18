@@ -8,8 +8,10 @@ import { generateIdempotencyKey } from '@api-client';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { mobileApi } from '../../lib/api';
+import { confirmAction } from '../../lib/confirm';
 import { BG_COLORS } from '../../theme/tokens';
 import { BgCard, BgInput, OutlineButton, PrimaryButton, ScreenShell, SectionHeader } from '../../components/ui';
+import { SearchableSelectField } from '../../components/SearchableSelectModal';
 
 export default function PaymentsExpensesScreen() {
   const params = useLocalSearchParams<{ section?: string }>();
@@ -133,42 +135,46 @@ export default function PaymentsExpensesScreen() {
             ))}
           </View>
 
-          <Text style={styles.label}>Select Party *</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-            {(data?.parties || []).map((p) => (
-              <TouchableOpacity
-                key={p.id}
-                onPress={() => {
-                  setPartyId(p.id);
-                  setInvoiceId('');
-                }}
-                style={[styles.partyChip, partyId === p.id && { backgroundColor: BG_COLORS.blueSoft, borderColor: BG_COLORS.blue }]}
-              >
-                <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>{p.name}</Text>
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
+          <SearchableSelectField
+            label="Select Party *"
+            valueId={partyId}
+            placeholder="Tap to search & select party..."
+            modalTitle="Select Party"
+            searchPlaceholder="Search party by name, GSTIN, phone..."
+            options={(data?.parties || []).map((p: any) => ({
+              id: p.id,
+              label: p.name,
+              subtitle: `${p.type || 'party'} • ${p.state || 'Maharashtra'}${p.gstin ? ` • ${p.gstin}` : ''}`,
+              keywords: `${p.phone || ''} ${p.gstin || ''}`,
+            }))}
+            onSelect={(id) => {
+              setPartyId(id);
+              setInvoiceId('');
+            }}
+          />
 
           {openPartyInvoices.length > 0 ? (
-            <>
-              <Text style={styles.label}>Allocate to Open Invoice (Optional)</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-                {openPartyInvoices.map((inv) => (
-                  <TouchableOpacity
-                    key={inv.id}
-                    onPress={() => {
-                      setInvoiceId(inv.id);
-                      if (!amount) setAmount(String(inv.balanceDue));
-                    }}
-                    style={[styles.partyChip, invoiceId === inv.id && { backgroundColor: '#FFF0DD', borderColor: BG_COLORS.orange }]}
-                  >
-                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: BG_COLORS.navy }}>
-                      #{inv.invoiceNumber} ({formatINRCurrency(inv.balanceDue)})
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-            </>
+            <SearchableSelectField
+              label="Allocate to Open Invoice (Optional)"
+              valueId={invoiceId}
+              placeholder="Tap to select open invoice..."
+              modalTitle="Allocate to Open Invoice"
+              searchPlaceholder="Search by invoice #, date, amount..."
+              allowClear
+              clearLabel="Keep Unallocated / Advance"
+              options={openPartyInvoices.map((inv) => ({
+                id: inv.id,
+                label: `#${inv.invoiceNumber} (${formatINRCurrency(inv.balanceDue)} due)`,
+                subtitle: `${inv.type} • ${inv.date} • Total ${formatINRCurrency(inv.grandTotal)}`,
+              }))}
+              onSelect={(id) => {
+                setInvoiceId(id);
+                const chosen = openPartyInvoices.find((i) => i.id === id);
+                if (chosen && !amount) {
+                  setAmount(String(chosen.balanceDue));
+                }
+              }}
+            />
           ) : null}
 
           <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -180,23 +186,21 @@ export default function PaymentsExpensesScreen() {
             </View>
           </View>
           {(data?.bankAccounts || []).length > 0 ? (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              <TouchableOpacity
-                onPress={() => setAccountId('')}
-                style={[styles.partyChip, !accountId && { backgroundColor: BG_COLORS.blueSoft, borderColor: BG_COLORS.blue }]}
-              >
-                <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.navy }}>Default Account</Text>
-              </TouchableOpacity>
-              {(data?.bankAccounts || []).map((b: any) => (
-                <TouchableOpacity
-                  key={b.id}
-                  onPress={() => setAccountId(b.id)}
-                  style={[styles.partyChip, accountId === b.id && { backgroundColor: BG_COLORS.blueSoft, borderColor: BG_COLORS.blue }]}
-                >
-                  <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.navy }}>{b.accountName}</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
+            <SearchableSelectField
+              label="Bank / Payment Account (Optional)"
+              valueId={accountId}
+              placeholder="Default Account"
+              modalTitle="Select Bank Account"
+              searchPlaceholder="Search bank account name..."
+              allowClear
+              clearLabel="Use Default Account"
+              options={(data?.bankAccounts || []).map((b: any) => ({
+                id: b.id,
+                label: b.accountName || b.bankName,
+                subtitle: `${b.bankName || ''} • Bal ${formatINRCurrency(Number(b.currentBalance || 0))}`,
+              }))}
+              onSelect={setAccountId}
+            />
           ) : null}
           <BgInput label="UTR / Reference #" value={refNo} onChangeText={setRefNo} placeholder="Optional reference" />
           <BgInput label="Notes" value={notes} onChangeText={setNotes} placeholder="Optional remarks" />
@@ -258,30 +262,27 @@ export default function PaymentsExpensesScreen() {
                 </Text>
                 {can('delete_draft', 'banking') ? (
                   <TouchableOpacity
+                    style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Delete voucher ${row.voucherNumber}`}
                     onPress={() =>
-                      Alert.alert(
-                        'Delete Voucher?',
-                        `Delete ${row.voucherNumber} and reverse invoice payment allocations?`,
-                        [
-                          { text: 'Cancel', style: 'cancel' },
-                          {
-                            text: 'Delete',
-                            style: 'destructive',
-                            onPress: async () => {
-                              try {
-                                await mobileApi.deletePayment(row.id);
-                                await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
-                              } catch (err: any) {
-                                Alert.alert('Delete Failed', err?.message || 'Unable to delete voucher.');
-                              }
-                            },
-                          },
-                        ]
-                      )
+                      confirmAction({
+                        title: 'Delete Voucher?',
+                        message: `Delete ${row.voucherNumber} and reverse invoice payment allocations?`,
+                        confirmText: 'Delete',
+                        destructive: true,
+                        onConfirm: async () => {
+                          try {
+                            await mobileApi.deletePayment(row.id);
+                            await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+                          } catch (err: any) {
+                            Alert.alert('Delete Failed', err?.message || 'Unable to delete voucher.');
+                          }
+                        },
+                      })
                     }
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                   >
-                    <Trash2 size={14} color={BG_COLORS.red} />
+                    <Trash2 size={15} color={BG_COLORS.red} />
                   </TouchableOpacity>
                 ) : null}
               </View>
@@ -297,7 +298,9 @@ const styles = StyleSheet.create({
   label: { fontSize: 12, fontWeight: '700', color: BG_COLORS.muted },
   tabChip: {
     flex: 1,
-    paddingVertical: 9,
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingVertical: 10,
     borderRadius: 9,
     borderWidth: 1,
     borderColor: BG_COLORS.border,
@@ -306,8 +309,10 @@ const styles = StyleSheet.create({
   },
   tabChipActive: { backgroundColor: BG_COLORS.blue, borderColor: BG_COLORS.blue },
   partyChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    minHeight: 42,
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: BG_COLORS.border,

@@ -361,7 +361,7 @@ export default function BankingHubScreen() {
         </View>
       </View>
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 42 }} contentContainerStyle={{ gap: 6, alignItems: 'center' }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 48 }} contentContainerStyle={{ gap: 6, alignItems: 'center' }}>
         {(
           [
             { id: 'cheques', label: `Cheques (${overview.cheques.length})` },
@@ -375,9 +375,13 @@ export default function BankingHubScreen() {
             <TouchableOpacity
               key={t.id}
               onPress={() => setTab(t.id)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
               style={{
+                minHeight: 42,
+                justifyContent: 'center',
                 paddingHorizontal: 13,
-                paddingVertical: 8,
+                paddingVertical: 9,
                 borderRadius: 9,
                 borderWidth: 1,
                 borderColor: active ? BG_COLORS.blue : BG_COLORS.border,
@@ -705,7 +709,7 @@ function MiniBtn({ label, onPress, tone = 'blue' }: { label: string; onPress: ()
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={label}
-      style={{ minHeight: 38, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: col }}
+      style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 8, borderWidth: 1, borderColor: col }}
     >
       <Text style={{ fontSize: 12, fontWeight: '700', color: col }}>{label}</Text>
     </TouchableOpacity>

@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'crypto';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
@@ -66,6 +67,15 @@ export function createApp(options?: {
 
   // Disable fingerprinting header
   app.disable('x-powered-by');
+
+  // Attach correlation request ID for traceable server error logs
+  app.use((req, res, next) => {
+    const incomingId = typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'].trim() : '';
+    const requestId = incomingId && incomingId.length <= 64 ? incomingId : crypto.randomUUID();
+    (req as any).requestId = requestId;
+    res.setHeader('x-request-id', requestId);
+    next();
+  });
 
   // Security Headers Middleware
   app.use((req, res, next) => {
@@ -158,6 +168,38 @@ export function createApp(options?: {
 
   // Server-side HSN/SAC-enforced Entity Write Routes (Products, Services, Bulk Import, Invoices, Purchases, Quotations, Returns)
   app.use('/api', createEntityRouter(options));
+
+  // Terminal sanitized Express error handler: logs structured diagnostics without exposing secrets/stacks to clients
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      return next(err);
+    }
+    const isJsonSyntax = err instanceof SyntaxError && (err as any).status === 400 && 'body' in err;
+    const status = isJsonSyntax ? 400 : Number(err?.statusCode || err?.status || 500);
+    const code = isJsonSyntax ? 'INVALID_JSON' : String(err?.code || 'INTERNAL_SERVER_ERROR');
+    const safeMessage = isJsonSyntax
+      ? 'Malformed JSON request payload.'
+      : status >= 500
+        ? 'An unexpected internal error occurred. Please try again.'
+        : String(err?.message || 'Request failed.');
+
+    const businessId = typeof req.headers['x-business-id'] === 'string' ? req.headers['x-business-id'] : undefined;
+    console.error('[Bazaar-Guru API Error]', JSON.stringify({
+      requestId: (req as any).requestId,
+      method: req.method,
+      path: req.originalUrl?.split('?')[0],
+      status,
+      code,
+      businessId,
+      message: String(err?.message || 'Unknown error').replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]'),
+    }));
+
+    return res.status(status).json({
+      error: safeMessage,
+      code,
+      requestId: (req as any).requestId,
+    });
+  });
 
   return app;
 }

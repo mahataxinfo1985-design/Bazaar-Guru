@@ -225,9 +225,13 @@ export default function AccountingOpsScreen() {
             <TouchableOpacity
               key={t.id}
               onPress={() => setTab(t.id)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
               style={{
                 flex: 1,
-                paddingVertical: 9,
+                minHeight: 44,
+                justifyContent: 'center',
+                paddingVertical: 10,
                 borderRadius: 9,
                 borderWidth: 1,
                 borderColor: active ? BG_COLORS.blue : BG_COLORS.border,

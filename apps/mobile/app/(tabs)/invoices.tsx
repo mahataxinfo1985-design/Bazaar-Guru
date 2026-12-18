@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
+  FlatList,
   Modal,
   Pressable,
   RefreshControl,
@@ -10,6 +11,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -29,6 +31,7 @@ import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { useAppStore } from '../../store/useAppStore';
 import { mobileApi } from '../../lib/api';
+import { confirmAction } from '../../lib/confirm';
 import { exportMobileTable } from '../../lib/tableExport';
 import { BG_COLORS } from '../../theme/tokens';
 import {
@@ -167,223 +170,256 @@ export default function InvoicesTab() {
     });
   }, [data, filterType, query]);
 
-  return (
-    <View style={{ flex: 1, backgroundColor: BG_COLORS.background }}>
-      <ConnectionBanner isOnline={isOnline} lastSyncedAt={lastSyncedAt} />
-      <ScrollView
-        contentContainerStyle={{ padding: 16, gap: 12 }}
-        refreshControl={
-          <RefreshControl refreshing={isRefetching} onRefresh={() => { void refetch(); }} tintColor={BG_COLORS.orange} />
-        }
-      >
-        <SectionHeader
-          title={filterType === 'PURCHASE' ? 'Purchase Bills & Orders' : 'Sales & Tax Documents'}
-          subtitle="Sales Invoices, Quotations, Challans, Purchases & Notes"
-        />
+  const listHeader = (
+    <View style={{ gap: 12 }}>
+      <SectionHeader
+        title={filterType === 'PURCHASE' ? 'Purchase Bills & Orders' : 'Sales & Tax Documents'}
+        subtitle="Sales Invoices, Quotations, Challans, Purchases & Notes"
+      />
 
-        {/* Per-page Creation + Export Actions */}
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          {(filterType === 'PURCHASE' ? can('create', 'purchases') : can('create', 'sales')) ? (
-            <View style={{ flex: 1.6 }}>
-              <PrimaryButton
-                title={createLabelForFilter}
-                icon={<Plus size={15} color="#FFF" />}
+      {/* Per-page Creation + Export Actions */}
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        {(filterType === 'PURCHASE' ? can('create', 'purchases') : can('create', 'sales')) ? (
+          <View style={{ flex: 1.6 }}>
+            <PrimaryButton
+              title={createLabelForFilter}
+              icon={<Plus size={15} color="#FFF" />}
+              onPress={() =>
+                router.push({
+                  pathname: '/screens/create-invoice',
+                  params: { type: createDocTypeForFilter },
+                })
+              }
+            />
+          </View>
+        ) : null}
+        <View style={{ flex: 0.9 }}>
+          <OutlineButton
+            title={exporting ? '...' : 'CSV'}
+            onPress={() => void handleExportRegister('csv')}
+            icon={<Download size={13} color={BG_COLORS.navy} />}
+          />
+        </View>
+        <View style={{ flex: 0.9 }}>
+          <OutlineButton
+            title={exporting ? '...' : 'Excel'}
+            color={BG_COLORS.green}
+            onPress={() => void handleExportRegister('xlsx')}
+            icon={<Download size={13} color={BG_COLORS.green} />}
+          />
+        </View>
+      </View>
+
+      <BgInput
+        value={query}
+        onChangeText={setQuery}
+        placeholder="Search invoice #, party name, or document type..."
+        accessibilityLabel="Search invoices"
+      />
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+        {(
+          [
+            { id: 'ALL', label: 'All Docs' },
+            { id: 'SALES', label: 'Sales Invoices' },
+            { id: 'QUOTATION', label: 'Quotations' },
+            { id: 'CHALLAN', label: 'Challans' },
+            { id: 'PURCHASE', label: 'Purchases' },
+            { id: 'NOTE', label: 'Cr / Dr Notes' },
+          ] as const
+        ).map((tab) => {
+          const active = filterType === tab.id;
+          return (
+            <TouchableOpacity
+              key={tab.id}
+              onPress={() => setFilterType(tab.id)}
+              style={[styles.chip, active && styles.chipActive]}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              accessibilityLabel={`Filter ${tab.label}`}
+            >
+              <Text style={[styles.chipText, active && { color: '#FFFFFF' }]}>
+                {tab.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+
+      {/* Strictly Isolated Unconfirmed Local Drafts */}
+      {drafts.length > 0 ? (
+        <BgCard style={{ borderColor: BG_COLORS.orange, backgroundColor: BG_COLORS.orangeSoft, gap: 8 }}>
+          <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.orange }}>
+            UNCONFIRMED LOCAL DRAFTS ({drafts.length})
+          </Text>
+          <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
+            Saved on this device only — tap to resume and submit to the server.
+          </Text>
+          {drafts.map((d) => (
+            <View key={d.draftId} style={styles.draftRow}>
+              <TouchableOpacity
+                style={{ flex: 1, minHeight: 44, justifyContent: 'center' }}
+                accessibilityRole="button"
+                accessibilityLabel={`Resume draft ${d.type} ${d.partyName || 'No Party'}`}
                 onPress={() =>
                   router.push({
                     pathname: '/screens/create-invoice',
-                    params: { type: createDocTypeForFilter },
+                    params: { draftId: d.draftId },
                   })
                 }
-              />
-            </View>
-          ) : null}
-          <View style={{ flex: 0.9 }}>
-            <OutlineButton
-              title={exporting ? '...' : 'CSV'}
-              onPress={() => void handleExportRegister('csv')}
-              icon={<Download size={13} color={BG_COLORS.navy} />}
-            />
-          </View>
-          <View style={{ flex: 0.9 }}>
-            <OutlineButton
-              title={exporting ? '...' : 'Excel'}
-              color={BG_COLORS.green}
-              onPress={() => void handleExportRegister('xlsx')}
-              icon={<Download size={13} color={BG_COLORS.green} />}
-            />
-          </View>
-        </View>
-
-        <BgInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder="Search invoice #, party name, or document type..."
-        />
-
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-          {(
-            [
-              { id: 'ALL', label: 'All Docs' },
-              { id: 'SALES', label: 'Sales Invoices' },
-              { id: 'QUOTATION', label: 'Quotations' },
-              { id: 'CHALLAN', label: 'Challans' },
-              { id: 'PURCHASE', label: 'Purchases' },
-              { id: 'NOTE', label: 'Cr / Dr Notes' },
-            ] as const
-          ).map((tab) => {
-            const active = filterType === tab.id;
-            return (
-              <TouchableOpacity
-                key={tab.id}
-                onPress={() => setFilterType(tab.id)}
-                style={[styles.chip, active && styles.chipActive]}
               >
-                <Text style={[styles.chipText, active && { color: '#FFFFFF' }]}>
-                  {tab.label}
+                <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>
+                  {d.type} • {d.partyName || 'No Party'} ({d.items.length} items)
+                </Text>
+                <Text style={{ fontSize: 10, color: BG_COLORS.muted }}>
+                  Updated {new Date(d.updatedAt).toLocaleString()}
                 </Text>
               </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+              <TouchableOpacity
+                style={{ minHeight: 44, minWidth: 56, justifyContent: 'center', alignItems: 'flex-end', paddingHorizontal: 6 }}
+                accessibilityRole="button"
+                accessibilityLabel={`Discard draft ${d.draftId}`}
+                onPress={() =>
+                  confirmAction({
+                    title: 'Discard Local Draft?',
+                    message: 'Remove this unconfirmed draft from this device?',
+                    confirmText: 'Discard',
+                    destructive: true,
+                    onConfirm: async () => {
+                      if (!activeBusinessId) return;
+                      const next = await removeUnconfirmedDraft(activeBusinessId, d.draftId);
+                      setDrafts(next);
+                    },
+                  })
+                }
+              >
+                <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.red }}>Discard</Text>
+              </TouchableOpacity>
+            </View>
+          ))}
+        </BgCard>
+      ) : null}
+    </View>
+  );
 
-        {/* Strictly Isolated Unconfirmed Local Drafts */}
-        {drafts.length > 0 ? (
-          <BgCard style={{ borderColor: BG_COLORS.orange, backgroundColor: BG_COLORS.orangeSoft, gap: 8 }}>
-            <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.orange }}>
-              UNCONFIRMED LOCAL DRAFTS ({drafts.length})
-            </Text>
-            <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
-              Saved on this device only — tap to resume and submit to the server.
-            </Text>
-            {drafts.map((d) => (
-              <View key={d.draftId} style={styles.draftRow}>
-                <TouchableOpacity
-                  style={{ flex: 1 }}
-                  onPress={() =>
-                    router.push({
-                      pathname: '/screens/create-invoice',
-                      params: { draftId: d.draftId },
-                    })
-                  }
-                >
-                  <Text style={{ fontSize: 13, fontWeight: '700', color: BG_COLORS.navy }}>
-                    {d.type} • {d.partyName || 'No Party'} ({d.items.length} items)
-                  </Text>
-                  <Text style={{ fontSize: 10, color: BG_COLORS.muted }}>
-                    Updated {new Date(d.updatedAt).toLocaleString()}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={async () => {
-                    if (!activeBusinessId) return;
-                    const next = await removeUnconfirmedDraft(activeBusinessId, d.draftId);
-                    setDrafts(next);
-                  }}
-                >
-                  <Text style={{ fontSize: 11, fontWeight: '700', color: BG_COLORS.red }}>Discard</Text>
-                </TouchableOpacity>
-              </View>
-            ))}
-          </BgCard>
-        ) : null}
-
-        {filtered.length === 0 ? (
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: BG_COLORS.background }} edges={['left', 'right']}>
+      <ConnectionBanner isOnline={isOnline} lastSyncedAt={lastSyncedAt} />
+      <FlatList
+        data={filtered}
+        keyExtractor={(inv) => inv.id}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={
           <BgCard>
             <Text style={{ fontSize: 13, color: BG_COLORS.muted, textAlign: 'center', paddingVertical: 16 }}>
               No matching invoices or bills found.
             </Text>
           </BgCard>
-        ) : (
-          filtered.map((inv) => {
-            const party = data?.parties.find((p) => p.id === inv.partyId);
-            return (
-              <BgCard key={inv.id} style={{ gap: 8 }}>
-                <TouchableOpacity
-                  onPress={() =>
-                    router.push({
-                      pathname: '/screens/invoice-detail',
-                      params: { invoiceId: inv.id },
-                    })
-                  }
-                  style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}
-                >
-                  <View style={{ flex: 1, gap: 3 }}>
-                    <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
-                      #{inv.invoiceNumber} • {party?.name || 'Customer'}
-                    </Text>
-                    <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
-                      {inv.type} • {inv.date} • {inv.items.length} item(s)
-                    </Text>
-                  </View>
-                  <View style={{ alignItems: 'flex-end', gap: 4 }}>
-                    <Text style={{ fontSize: 15, fontWeight: '800', color: BG_COLORS.navy }}>
-                      {formatINRCurrency(inv.grandTotal)}
-                    </Text>
-                    <Badge
-                      label={inv.status === 'Cancelled' ? 'Cancelled' : inv.paymentStatus}
-                      tone={
-                        inv.status === 'Cancelled'
-                          ? 'red'
-                          : inv.paymentStatus === 'Paid'
-                          ? 'green'
-                          : inv.paymentStatus === 'Partial'
-                          ? 'orange'
-                          : 'red'
-                      }
-                    />
-                  </View>
-                </TouchableOpacity>
-
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 8 }}>
-                  <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
-                    Balance Due: <Text style={{ fontWeight: '700', color: BG_COLORS.navy }}>{formatINRCurrency(inv.balanceDue)}</Text>
+        }
+        contentContainerStyle={{ padding: 16, paddingBottom: 28, gap: 12 }}
+        keyboardShouldPersistTaps="handled"
+        initialNumToRender={15}
+        maxToRenderPerBatch={15}
+        windowSize={7}
+        refreshControl={
+          <RefreshControl refreshing={isRefetching} onRefresh={() => { void refetch(); }} tintColor={BG_COLORS.orange} />
+        }
+        renderItem={({ item: inv }) => {
+          const party = data?.parties.find((p) => p.id === inv.partyId);
+          return (
+            <BgCard style={{ gap: 8 }}>
+              <TouchableOpacity
+                onPress={() =>
+                  router.push({
+                    pathname: '/screens/invoice-detail',
+                    params: { invoiceId: inv.id },
+                  })
+                }
+                accessibilityRole="button"
+                accessibilityLabel={`Open ${inv.type} ${inv.invoiceNumber}`}
+                style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}
+              >
+                <View style={{ flex: 1, gap: 3 }}>
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
+                    #{inv.invoiceNumber} • {party?.name || 'Customer'}
                   </Text>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-                    <TouchableOpacity
-                      style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
-                      onPress={() =>
-                        router.push({
-                          pathname: '/screens/invoice-detail',
-                          params: { invoiceId: inv.id },
-                        })
-                      }
-                    >
-                      <BadgeIndianRupee size={13} color={BG_COLORS.blue} />
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>View</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
-                      onPress={async () => {
-                        if (!data?.profile) return;
-                        try {
-                          await generateAndShareInvoicePdf({
-                            invoice: inv,
-                            party,
-                            business: data.profile,
-                            bankAccounts: data.bankAccounts,
-                          });
-                        } catch (err: any) {
-                          Alert.alert('PDF Share Error', err?.message || 'Unable to generate PDF.');
-                        }
-                      }}
-                    >
-                      <Share2 size={13} color={BG_COLORS.orange} />
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.orange }}>Share PDF</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      onPress={() => setMenuInvoice(inv)}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      accessibilityLabel={`Actions for invoice ${inv.invoiceNumber}`}
-                    >
-                      <MoreVertical size={17} color={BG_COLORS.navy} />
-                    </TouchableOpacity>
-                  </View>
+                  <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
+                    {inv.type} • {inv.date} • {inv.items.length} item(s)
+                  </Text>
                 </View>
-              </BgCard>
-            );
-          })
-        )}
-      </ScrollView>
+                <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                  <Text style={{ fontSize: 15, fontWeight: '800', color: BG_COLORS.navy }}>
+                    {formatINRCurrency(inv.grandTotal)}
+                  </Text>
+                  <Badge
+                    label={inv.status === 'Cancelled' ? 'Cancelled' : inv.paymentStatus}
+                    tone={
+                      inv.status === 'Cancelled'
+                        ? 'red'
+                        : inv.paymentStatus === 'Paid'
+                        ? 'green'
+                        : inv.paymentStatus === 'Partial'
+                        ? 'orange'
+                        : 'red'
+                    }
+                  />
+                </View>
+              </TouchableOpacity>
+
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: BG_COLORS.border, paddingTop: 6 }}>
+                <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
+                  Balance Due: <Text style={{ fontWeight: '700', color: BG_COLORS.navy }}>{formatINRCurrency(inv.balanceDue)}</Text>
+                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <TouchableOpacity
+                    style={styles.rowActionBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel={`View ${inv.invoiceNumber}`}
+                    onPress={() =>
+                      router.push({
+                        pathname: '/screens/invoice-detail',
+                        params: { invoiceId: inv.id },
+                      })
+                    }
+                  >
+                    <BadgeIndianRupee size={13} color={BG_COLORS.blue} />
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>View</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.rowActionBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Share PDF for ${inv.invoiceNumber}`}
+                    onPress={async () => {
+                      if (!data?.profile) return;
+                      try {
+                        await generateAndShareInvoicePdf({
+                          invoice: inv,
+                          party,
+                          business: data.profile,
+                          bankAccounts: data.bankAccounts,
+                        });
+                      } catch (err: any) {
+                        Alert.alert('PDF Share Error', err?.message || 'Unable to generate PDF.');
+                      }
+                    }}
+                  >
+                    <Share2 size={13} color={BG_COLORS.orange} />
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.orange }}>Share PDF</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setMenuInvoice(inv)}
+                    style={styles.moreIconBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Actions for invoice ${inv.invoiceNumber}`}
+                  >
+                    <MoreVertical size={17} color={BG_COLORS.navy} />
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </BgCard>
+          );
+        }}
+      />
 
       {/* 3-Dot Document Action Popover (Edit / Duplicate / Cancel / Delete) */}
       <Modal
@@ -436,29 +472,25 @@ export default function InvoicesTab() {
                       onPress={() => {
                         const target = menuInvoice!;
                         setMenuInvoice(null);
-                        Alert.alert(
-                          menuScope === 'purchases' ? 'Cancel Purchase Document?' : 'Cancel Invoice?',
-                          `Cancel #${target.invoiceNumber} and reverse inventory stock?`,
-                          [
-                            { text: 'Keep Active', style: 'cancel' },
-                            {
-                              text: menuScope === 'purchases' ? 'Cancel Document' : 'Cancel Invoice',
-                              style: 'destructive',
-                              onPress: async () => {
-                                try {
-                                  await mobileApi.cancelDocument(
-                                    target.id,
-                                    'Cancelled from mobile',
-                                    target.version
-                                  );
-                                  await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
-                                } catch (err: any) {
-                                  Alert.alert('Cancel Failed', err?.message || 'Unable to cancel document.');
-                                }
-                              },
-                            },
-                          ]
-                        );
+                        confirmAction({
+                          title: menuScope === 'purchases' ? 'Cancel Purchase Document?' : 'Cancel Invoice?',
+                          message: `Cancel #${target.invoiceNumber} and reverse inventory stock?`,
+                          confirmText: menuScope === 'purchases' ? 'Cancel Document' : 'Cancel Invoice',
+                          cancelText: 'Keep Active',
+                          destructive: true,
+                          onConfirm: async () => {
+                            try {
+                              await mobileApi.cancelDocument(
+                                target.id,
+                                'Cancelled from mobile',
+                                target.version
+                              );
+                              await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+                            } catch (err: any) {
+                              Alert.alert('Cancel Failed', err?.message || 'Unable to cancel document.');
+                            }
+                          },
+                        });
                       }}
                     >
                       <X size={16} color="#B45309" />
@@ -474,25 +506,21 @@ export default function InvoicesTab() {
                       onPress={() => {
                         const target = menuInvoice!;
                         setMenuInvoice(null);
-                        Alert.alert(
-                          menuScope === 'purchases' ? 'Delete Purchase Document?' : 'Delete Invoice?',
-                          `Permanently remove #${target.invoiceNumber}? Stock and party balances will be reversed.`,
-                          [
-                            { text: 'Keep', style: 'cancel' },
-                            {
-                              text: 'Delete',
-                              style: 'destructive',
-                              onPress: async () => {
-                                try {
-                                  await mobileApi.deleteDocument(target.id);
-                                  await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
-                                } catch (err: any) {
-                                  Alert.alert('Delete Failed', err?.message || 'Unable to delete document.');
-                                }
-                              },
-                            },
-                          ]
-                        );
+                        confirmAction({
+                          title: menuScope === 'purchases' ? 'Delete Purchase Document?' : 'Delete Invoice?',
+                          message: `Permanently remove #${target.invoiceNumber}? Stock and party balances will be reversed.`,
+                          confirmText: 'Delete',
+                          cancelText: 'Keep',
+                          destructive: true,
+                          onConfirm: async () => {
+                            try {
+                              await mobileApi.deleteDocument(target.id);
+                              await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+                            } catch (err: any) {
+                              Alert.alert('Delete Failed', err?.message || 'Unable to delete document.');
+                            }
+                          },
+                        });
                       }}
                     >
                       <Trash2 size={16} color={BG_COLORS.red} />
@@ -505,14 +533,16 @@ export default function InvoicesTab() {
           </Pressable>
         </Pressable>
       </Modal>
-    </View>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   chip: {
-    paddingVertical: 7,
-    paddingHorizontal: 12,
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 14,
     borderRadius: 999,
     borderWidth: 1,
     borderColor: BG_COLORS.border,
@@ -523,6 +553,19 @@ const styles = StyleSheet.create({
     borderColor: BG_COLORS.blue,
   },
   chipText: { fontSize: 12, fontWeight: '700', color: BG_COLORS.muted },
+  rowActionBtn: {
+    minHeight: 44,
+    paddingHorizontal: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  moreIconBtn: {
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   draftRow: {
     flexDirection: 'row',
     alignItems: 'center',
