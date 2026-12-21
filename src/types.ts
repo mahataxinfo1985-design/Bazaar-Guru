@@ -83,9 +83,12 @@ export interface Item extends Partial<Product> {
   version?: number;
 }
 
+export type LineEntryMode = 'rate' | 'line_total';
+
 export interface InvoiceItem {
   id: string;
   itemId?: string;
+  warehouseId?: string;
   name: string;
   itemType?: 'goods' | 'service' | string;
   hsnCode: string;
@@ -96,6 +99,8 @@ export interface InvoiceItem {
   qty: number;
   unit: string;
   uqc?: string;
+  entryMode?: LineEntryMode;
+  enteredLineTotal?: number;
   unitPrice: number;
   mrp?: number;
   discount: number; // percent or raw
@@ -195,12 +200,17 @@ export interface Expense {
   createdAt: string;
 }
 
+export type InvoiceMode = 'non_inventory' | 'inventory_linked';
+
 export interface Invoice {
   id: string;
   invoiceNumber: string;
   referenceNumber?: string;
   poNumber?: string;
   type: InvoiceType;
+  invoiceMode?: InvoiceMode;
+  warehouseId?: string;
+  warehouseName?: string;
   date: string; // YYYY-MM-DD
   dueDate: string; // YYYY-MM-DD
   partyId: string; // references Party.id

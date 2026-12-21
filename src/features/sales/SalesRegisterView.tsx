@@ -164,6 +164,19 @@ export default function SalesRegisterView({
                       <td className="p-3.5 font-medium text-[#12263A]">
                         {inv.invoiceNumber}
                         <span className="block text-[12px] text-[#3E5368]">{inv.type}</span>
+                        {inv.invoiceMode && (
+                          <span
+                            className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                              inv.invoiceMode === 'inventory_linked'
+                                ? 'bg-[#E6F6EE] text-[#147A4B]'
+                                : 'bg-[#FFF3E0] text-[#B85D0F]'
+                            }`}
+                          >
+                            {inv.invoiceMode === 'inventory_linked'
+                              ? `Inventory-Linked${inv.warehouseName ? ` • ${inv.warehouseName}` : ''}`
+                              : 'Non-Inventory'}
+                          </span>
+                        )}
                       </td>
                       <td className="p-3.5">
                         <p className="font-medium text-[#12263A]">{party?.name || 'Party'}</p>

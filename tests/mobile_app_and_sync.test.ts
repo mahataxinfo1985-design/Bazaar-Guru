@@ -565,6 +565,7 @@ describe('Bazaar-Guru Mobile (M1-M8) — Cross-Device Sync, RBAC, HSN, Concurren
     };
     const payload = {
       type: 'Tax Invoice',
+      invoiceMode: 'inventory_linked',
       partyId: 'party-mh-1',
       paymentMode: 'Credit',
       amountReceived: 0,
@@ -707,6 +708,7 @@ describe('Bazaar-Guru Mobile (M1-M8) — Cross-Device Sync, RBAC, HSN, Concurren
       '/api/mobile/invoices',
       {
         type: 'Tax Invoice',
+        invoiceMode: 'inventory_linked',
         partyId: 'party-mh-1',
         paymentMode: 'Credit',
         items: [
@@ -887,6 +889,7 @@ describe('Bazaar-Guru Mobile (M1-M8) — Cross-Device Sync, RBAC, HSN, Concurren
     // 3. Invoice Create -> Update -> Delete + Reference Guards
     const invCreate = await apiCall(server, 'POST', '/api/mobile/invoices', {
       type: 'Tax Invoice',
+      invoiceMode: 'inventory_linked',
       partyId: pId,
       date: '2026-12-15',
       paymentMode: 'Credit',
@@ -906,6 +909,7 @@ describe('Bazaar-Guru Mobile (M1-M8) — Cross-Device Sync, RBAC, HSN, Concurren
     // Update invoice qty 2 -> 5 and check stock updates cleanly (20 - 5 = 15)
     const invEdit = await apiCall(server, 'PUT', `/api/mobile/invoices/${invId}`, {
       type: 'Tax Invoice',
+      invoiceMode: 'inventory_linked',
       partyId: pId,
       date: '2026-12-15',
       paymentMode: 'Credit',

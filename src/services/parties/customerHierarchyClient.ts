@@ -4,12 +4,20 @@ import {
   CustomerBranch,
   CustomerGroup,
   CustomerGroupMember,
+  DuplicateAndNameLinkedReport,
   HierarchicalParty,
   HierarchyMigrationPreview,
   PartyContact,
   PartyGstRegistration,
   PartyStatus,
 } from '../../types/hierarchy';
+import { Invoice } from '../../types';
+import { PaymentVoucher } from '../../types/accounting';
+import {
+  HierarchicalLedgerResult,
+  HierarchicalOutstandingSummary,
+  LedgerScopeMode,
+} from '../accounting/hierarchicalLedger';
 
 export interface CustomerSummaryDTO {
   party: HierarchicalParty;
@@ -30,6 +38,20 @@ export interface CustomerDetailDTO {
   branches: CustomerBranch[];
   gstRegistrations: PartyGstRegistration[];
   contacts: PartyContact[];
+}
+
+export interface CustomerWorkspaceDTO extends CustomerDetailDTO {
+  invoices: Invoice[];
+  paymentVouchers: PaymentVoucher[];
+  ledger: HierarchicalLedgerResult;
+  outstandingSummary: HierarchicalOutstandingSummary;
+  appliedFilter: {
+    scope: LedgerScopeMode;
+    branchId: string | null;
+    gstRegistrationId: string | null;
+    financialYear?: string;
+    asOfDate?: string;
+  };
 }
 
 async function getAuthHeaders(businessIdOverride?: string): Promise<Record<string, string>> {
@@ -71,6 +93,38 @@ export async function getCustomerHierarchyDetail(partyId: string): Promise<Custo
   const headers = await getAuthHeaders();
   const res = await fetch(`/api/customers/${encodeURIComponent(partyId)}`, { headers });
   return parseJsonOrThrow(res);
+}
+
+export async function getCustomerWorkspace(
+  partyId: string,
+  options?: {
+    scope?: LedgerScopeMode;
+    branchId?: string;
+    gstRegistrationId?: string;
+    financialYear?: string;
+    asOfDate?: string;
+  }
+): Promise<CustomerWorkspaceDTO> {
+  const headers = await getAuthHeaders();
+  const params = new URLSearchParams();
+  if (options?.scope) params.set('scope', options.scope);
+  if (options?.branchId) params.set('branchId', options.branchId);
+  if (options?.gstRegistrationId) params.set('gstRegistrationId', options.gstRegistrationId);
+  if (options?.financialYear) params.set('fy', options.financialYear);
+  if (options?.asOfDate) params.set('asOfDate', options.asOfDate);
+  const qs = params.toString();
+  const res = await fetch(
+    `/api/customers/${encodeURIComponent(partyId)}/workspace${qs ? `?${qs}` : ''}`,
+    { headers }
+  );
+  return parseJsonOrThrow(res);
+}
+
+export async function getCustomerDuplicatesReport(): Promise<DuplicateAndNameLinkedReport> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/customers/duplicates-report', { headers });
+  const data = await parseJsonOrThrow<{ report: DuplicateAndNameLinkedReport }>(res);
+  return data.report;
 }
 
 export async function createHierarchicalCustomer(

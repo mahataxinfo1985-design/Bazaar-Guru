@@ -1,8 +1,33 @@
 import { GST_STATE_CODE_MAP, GST_STATE_CODES } from '../../src/services/gst/gstConstants';
 
 export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const USERNAME_REGEX = /^[a-z0-9][a-z0-9._-]{2,31}$/;
 export const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
 export const PAN_REGEX = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/;
+
+/**
+ * Normalizes an email address consistently across Web, Mobile, Express & SQL.
+ */
+export function normalizeAuthEmail(raw: string | undefined | null): string {
+  return String(raw || '').trim().toLowerCase();
+}
+
+/**
+ * Normalizes a login username (strips optional leading '@', trims whitespace, lowercases).
+ */
+export function normalizeUsername(raw: string | undefined | null): string {
+  return String(raw || '').trim().replace(/^@+/, '').toLowerCase();
+}
+
+export function isValidUsername(raw: string | undefined | null): boolean {
+  const clean = normalizeUsername(raw);
+  return Boolean(clean) && USERNAME_REGEX.test(clean);
+}
+
+export function isEmailIdentifier(raw: string | undefined | null): boolean {
+  const trimmed = String(raw || '').trim();
+  return !trimmed.startsWith('@') && trimmed.includes('@');
+}
 
 const GSTIN_CHARSET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 

@@ -136,12 +136,20 @@ export function createEntityRouter(options?: {
       updatedAt: new Date().toISOString(),
     };
 
-    // Best-effort cloud sync if relational schema is deployed
+    // Best-effort cloud sync if relational schema is deployed (refuses cross-business ID collision)
     let cloudPersisted = false;
     try {
       const admin = getSupabaseAdmin();
+      const targetId = sanitizedProduct.id || `item_${Date.now()}`;
+      const { data: existingOwner } = await admin.from('items').select('business_id').eq('id', targetId).maybeSingle();
+      if (existingOwner && String(existingOwner.business_id) !== req.businessId) {
+        return res.status(403).json({
+          error: 'Cross-business item modification denied.',
+          code: 'TENANT_FORBIDDEN',
+        });
+      }
       const { error } = await admin.from('items').upsert({
-        id: sanitizedProduct.id || `item_${Date.now()}`,
+        id: targetId,
         business_id: req.businessId,
         name: sanitizedProduct.name,
         item_type: check.itemType,
@@ -367,12 +375,18 @@ export function createEntityRouter(options?: {
         const gstCalc = calculateGstDocument(
           validatedItems.map((line: any) => ({
             ...line,
+            entryMode: line.entryMode === 'line_total' ? 'line_total' : 'rate',
+            enteredLineTotal: line.entryMode === 'line_total' ? Number(line.enteredLineTotal ?? line.total ?? 0) : undefined,
             unitPrice: line.unitPrice ?? line.rate ?? 0,
             gstRate: line.gstRate ?? 0,
           })),
           {
             businessState: docPayload.sellerState || docPayload.businessState || 'Maharashtra',
+            supplierState: docPayload.sellerState || docPayload.businessState,
+            supplierGstin: docPayload.sellerGstin,
             partyState: docPayload.placeOfSupply || docPayload.buyerState || docPayload.partyState || docPayload.sellerState || 'Maharashtra',
+            placeOfSupplyState: docPayload.placeOfSupply || undefined,
+            placeOfSupplyCode: docPayload.placeOfSupplyCode || undefined,
             businessGstin: docPayload.sellerGstin,
             partyGstin: docPayload.buyerGstin,
             documentType: docType,

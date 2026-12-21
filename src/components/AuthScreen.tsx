@@ -1,6 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
-import { Mail, Lock, LogIn, UserPlus, Sparkles, Building2, AlertCircle, KeyRound, ArrowLeft, Check, X } from 'lucide-react';
+import {
+  EMAIL_REGEX,
+  isEmailIdentifier,
+  isValidUsername,
+  normalizeAuthEmail,
+  normalizeUsername,
+} from '../../packages/validation/index';
+import { Mail, Lock, LogIn, UserPlus, Sparkles, Building2, AlertCircle, KeyRound, ArrowLeft, Check, X, AtSign, MailCheck } from 'lucide-react';
 
 interface AuthScreenProps {
   onAuthSuccess: () => void;
@@ -10,15 +17,19 @@ interface AuthScreenProps {
 
 export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', inviteToken }: AuthScreenProps) {
   const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [businessName, setBusinessName] = useState('');
-  const [mode, setMode] = useState<'signin' | 'signup' | 'magiclink' | 'forgot_password'>(initialMode);
+  const [mode, setMode] = useState<'signin' | 'signup' | 'magiclink' | 'forgot_password' | 'confirm_email'>(initialMode);
+  const [pendingConfirmEmail, setPendingConfirmEmail] = useState('');
+  const [unconfirmedLoginEmail, setUnconfirmedLoginEmail] = useState<string | null>(null);
   const [forgotStep, setForgotStep] = useState<'email' | 'otp' | 'password'>('email');
   const [otpCode, setOtpCode] = useState('');
   const [resetToken, setResetToken] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [resending, setResending] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -26,6 +37,7 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
     if (initialMode) {
       setMode(initialMode);
       setMessage(null);
+      setUnconfirmedLoginEmail(null);
     }
   }, [initialMode]);
 
@@ -86,6 +98,9 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
     try {
       setGoogleLoading(true);
       setMessage(null);
+      if (inviteToken && typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem('bg_pending_invite_token', inviteToken);
+      }
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
@@ -107,15 +122,50 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
     }
   };
 
+  const handleResendConfirmation = async (targetEmail: string) => {
+    const cleanEmail = normalizeAuthEmail(targetEmail);
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      setMessage({ type: 'error', text: 'Enter your registered email address to resend confirmation.' });
+      return;
+    }
+    setResending(true);
+    try {
+      const { error } = await supabase.auth.resend({
+        type: 'signup',
+        email: cleanEmail,
+        options: {
+          emailRedirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+        },
+      });
+      if (error) throw error;
+      setMessage({
+        type: 'success',
+        text: `Confirmation link re-sent to ${cleanEmail}. Please check your inbox and spam folder.`,
+      });
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: err?.message || 'Unable to resend confirmation email. Please wait a moment and try again.',
+      });
+    } finally {
+      setResending(false);
+    }
+  };
+
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setMessage(null);
+    setUnconfirmedLoginEmail(null);
 
     try {
       if (mode === 'magiclink') {
+        const cleanEmail = normalizeAuthEmail(email);
+        if (!EMAIL_REGEX.test(cleanEmail)) {
+          throw new Error('Please enter a valid email address.');
+        }
         const { error } = await supabase.auth.signInWithOtp({
-          email,
+          email: cleanEmail,
           options: {
             emailRedirectTo: window.location.origin,
           },
@@ -123,10 +173,10 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
         if (error) throw error;
         setMessage({
           type: 'success',
-          text: 'Magic login link sent to your email! Please check your inbox.',
+          text: `Magic login link sent to ${cleanEmail}! Please check your inbox.`,
         });
       } else if (mode === 'forgot_password') {
-        const cleanEmail = email.trim().toLowerCase();
+        const cleanEmail = normalizeAuthEmail(email);
         if (forgotStep === 'email') {
           const resp = await fetch('/api/auth/forgot-password/send-otp', {
             method: 'POST',
@@ -187,6 +237,25 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
           });
         }
       } else if (mode === 'signup') {
+        const cleanEmail = normalizeAuthEmail(email);
+        if (!EMAIL_REGEX.test(cleanEmail)) {
+          throw new Error('Please enter a valid email address.');
+        }
+
+        const cleanUsername = username.trim() ? normalizeUsername(username) : '';
+        if (cleanUsername) {
+          if (!isValidUsername(cleanUsername)) {
+            throw new Error('Username must be 3–32 characters (lowercase letters, numbers, dots, underscores, or hyphens).');
+          }
+          const checkResp = await fetch(`/api/auth/check-username?username=${encodeURIComponent(cleanUsername)}`).catch(() => null);
+          if (checkResp?.ok) {
+            const checkJson = await checkResp.json().catch(() => null);
+            if (checkJson && !checkJson.available) {
+              throw new Error('That username is already taken. Choose another or leave username blank.');
+            }
+          }
+        }
+
         // Enforce 8 digits / characters minimum
         if (password.length < 8) {
           setMessage({
@@ -197,30 +266,93 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
           return;
         }
 
-        const { error } = await supabase.auth.signUp({
-          email,
+        const cleanBizName = inviteToken ? undefined : (businessName.trim() || 'My Business');
+        if (inviteToken && typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem('bg_pending_invite_token', inviteToken);
+        }
+
+        const { data, error } = await supabase.auth.signUp({
+          email: cleanEmail,
           password,
           options: {
+            emailRedirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
             data: {
-              name: businessName || 'My Business',
-              business_name: businessName || 'My Business',
+              name: cleanBizName || cleanEmail.split('@')[0],
+              ...(cleanBizName ? { business_name: cleanBizName } : {}),
+              ...(cleanUsername ? { username: cleanUsername } : {}),
               ...(inviteToken ? { invite_token: inviteToken } : {}),
             },
           },
         });
         if (error) throw error;
-        setMessage({
-          type: 'success',
-          text: 'Account created successfully! Please sign in with your credentials.',
-        });
-        setMode('signin');
-      } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email,
-          password,
-        });
-        if (error) throw error;
+
+        // Supabase returns empty identities array when email already exists and confirmation protection is enabled
+        if (data?.user && Array.isArray((data.user as any).identities) && (data.user as any).identities.length === 0) {
+          setMessage({
+            type: 'error',
+            text: `An account already exists for ${cleanEmail}. Please sign in with your password or reset it if needed.`,
+          });
+          setMode('signin');
+          setEmail(cleanEmail);
+          return;
+        }
+
+        if (!data?.session) {
+          setPendingConfirmEmail(cleanEmail);
+          setEmail(cleanEmail);
+          setPassword('');
+          setMode('confirm_email');
+          setMessage({
+            type: 'success',
+            text: `Account created for ${cleanEmail}! Please verify your email using the link sent to your inbox before signing in.`,
+          });
+          return;
+        }
+
         onAuthSuccess();
+      } else {
+        const rawIdentifier = email.trim();
+        if (!rawIdentifier || !password) {
+          throw new Error('Enter your email or username and password.');
+        }
+
+        if (isEmailIdentifier(rawIdentifier)) {
+          const cleanEmail = normalizeAuthEmail(rawIdentifier);
+          if (!EMAIL_REGEX.test(cleanEmail)) {
+            throw new Error('Please enter a valid email address.');
+          }
+          const { error } = await supabase.auth.signInWithPassword({
+            email: cleanEmail,
+            password,
+          });
+          if (error) {
+            if (/email not confirmed/i.test(error.message || '')) {
+              setUnconfirmedLoginEmail(cleanEmail);
+              throw new Error(`Email address ${cleanEmail} is not confirmed yet. Check your inbox or click Resend Confirmation below.`);
+            }
+            throw error;
+          }
+          onAuthSuccess();
+        } else {
+          const resp = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ identifier: rawIdentifier, password }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data?.session?.access_token) {
+            if (data?.code === 'EMAIL_NOT_CONFIRMED') {
+              setUnconfirmedLoginEmail(data?.email || '');
+            }
+            throw new Error(data?.error || 'Invalid username or password.');
+          }
+          const { error: sessErr } = await supabase.auth.setSession({
+            access_token: data.session.access_token,
+            refresh_token: data.session.refresh_token,
+          });
+          if (sessErr) throw sessErr;
+          onAuthSuccess();
+        }
       }
     } catch (err: any) {
       setMessage({
@@ -244,25 +376,72 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
           />
         </div>
         <p className="text-[#3E5368] text-xs font-semibold">
-          {mode === 'signup' 
-            ? 'Create Your Business Workspace (Register New Account)' 
+          {mode === 'confirm_email'
+            ? 'Verify Your Email Address'
+            : mode === 'signup'
+            ? (inviteToken ? 'Create Your Account to Join Team Workspace' : 'Create Your Business Workspace (Register New Account)')
             : mode === 'forgot_password'
             ? 'Reset Your Password'
-            : 'Sign in to access your cloud accounting records'}
+            : 'Sign in with email or username to access your cloud workspace'}
         </p>
       </div>
 
       {message && (
-        <div className={`p-3.5 rounded-lg mb-5 flex items-start gap-2.5 text-xs font-semibold ${
+        <div className={`p-3.5 rounded-lg mb-5 flex flex-col gap-2 text-xs font-semibold ${
           message.type === 'success' 
             ? 'bg-[#E6F6EE] text-[#1E8E5A] border border-[#1E8E5A]/20' 
             : 'bg-[#FDECEC] text-[#C23B3B] border border-[#C23B3B]/20'
         }`}>
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{message.text}</span>
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{message.text}</span>
+          </div>
+          {unconfirmedLoginEmail && EMAIL_REGEX.test(unconfirmedLoginEmail) && (
+            <button
+              type="button"
+              disabled={resending}
+              onClick={() => handleResendConfirmation(unconfirmedLoginEmail)}
+              className="self-start px-3 py-1.5 rounded-md bg-white border border-[#C23B3B]/30 text-[#12263A] hover:bg-[#FFFBF3] text-[11px] font-bold cursor-pointer disabled:opacity-50"
+            >
+              {resending ? 'Sending confirmation...' : 'Resend Confirmation Email'}
+            </button>
+          )}
         </div>
       )}
 
+      {mode === 'confirm_email' ? (
+        <div className="rounded-xl border border-[#E8DFCF] bg-[#FFFBF3] p-5 text-center space-y-4">
+          <MailCheck className="w-10 h-10 text-[#1F86CC] mx-auto" />
+          <div className="space-y-1.5">
+            <h3 className="text-sm font-bold text-[#12263A]">Confirm your inbox to continue</h3>
+            <p className="text-xs text-[#3E5368] leading-relaxed">
+              We sent a verification link to <strong className="text-[#12263A]">{pendingConfirmEmail || email}</strong>.
+              Open the email and click the link to activate your account, then sign in.
+            </p>
+          </div>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              disabled={resending}
+              onClick={() => handleResendConfirmation(pendingConfirmEmail || email)}
+              className="w-full h-10 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+            >
+              {resending ? 'Sending...' : 'Resend Confirmation Email'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('signin');
+                setMessage(null);
+              }}
+              className="w-full h-10 rounded-lg border border-[#E8DFCF] bg-white hover:bg-[#FFF8EC] text-[#12263A] text-xs font-semibold cursor-pointer"
+            >
+              I've Confirmed — Go to Sign In
+            </button>
+          </div>
+        </div>
+      ) : (
+      <>
       {/* Google OAuth Button */}
       {mode !== 'forgot_password' && (
         <div className="mb-4">
@@ -300,7 +479,7 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
 
       {/* Email Form */}
       <form onSubmit={handleAuth} className="space-y-3.5">
-        {mode === 'signup' && (
+        {mode === 'signup' && !inviteToken && (
           <div>
             <label className="block text-[11px] font-semibold text-[#3E5368] uppercase tracking-wider mb-1">
               Business / Company Name
@@ -323,23 +502,47 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
 
         <div>
           <label className="block text-[11px] font-semibold text-[#3E5368] uppercase tracking-wider mb-1">
-            Email Address
+            {mode === 'signin' ? 'Email Address or Username' : 'Email Address'}
           </label>
           <div className="relative">
             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-[#3E5368]/60">
               <Mail className="w-4 h-4" />
             </div>
             <input
-              type="email"
+              type={mode === 'signin' ? 'text' : 'email'}
+              autoCapitalize="none"
+              autoCorrect="off"
               required
               disabled={mode === 'forgot_password' && forgotStep !== 'email'}
-              placeholder="name@company.com"
+              placeholder={mode === 'signin' ? 'name@company.com or username' : 'name@company.com'}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="block w-full pl-9 pr-3 h-10 bg-[#FFFBF3] border border-[#E8DFCF] rounded-lg focus:outline-hidden focus:border-[#3BA0E6] text-[#12263A] placeholder-[#3E5368]/50 text-xs font-medium disabled:opacity-70"
             />
           </div>
         </div>
+
+        {mode === 'signup' && (
+          <div>
+            <label className="block text-[11px] font-semibold text-[#3E5368] uppercase tracking-wider mb-1">
+              Username <span className="text-[#3E5368]/70 font-normal">(Optional)</span>
+            </label>
+            <div className="relative">
+              <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-[#3E5368]/60">
+                <AtSign className="w-4 h-4" />
+              </div>
+              <input
+                type="text"
+                autoCapitalize="none"
+                autoCorrect="off"
+                placeholder="e.g. aditya_retail"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                className="block w-full pl-9 pr-3 h-10 bg-[#FFFBF3] border border-[#E8DFCF] rounded-lg focus:outline-hidden focus:border-[#3BA0E6] text-[#12263A] placeholder-[#3E5368]/50 text-xs font-medium"
+              />
+            </div>
+          </div>
+        )}
 
         {mode === 'forgot_password' && forgotStep === 'otp' && (
           <div>
@@ -517,7 +720,7 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
           ) : mode === 'signup' ? (
             <>
               <UserPlus className="w-4 h-4" />
-              Register Business & Create Account
+              {inviteToken ? 'Create Account & Join Team' : 'Register Business & Create Account'}
             </>
           ) : (
             <>
@@ -569,6 +772,8 @@ export default function AuthScreen({ onAuthSuccess, initialMode = 'signin', invi
           </>
         )}
       </div>
+      </>
+      )}
     </div>
   );
 }

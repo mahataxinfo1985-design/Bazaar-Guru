@@ -434,6 +434,7 @@ describe('Phase 1 Completion Gate: Security, Authorization, RLS & Transaction In
       '/api/mobile/invoices',
       {
         type: 'Tax Invoice',
+        invoiceMode: 'inventory_linked',
         partyId: 'cust-a',
         date: '2026-12-10',
         items: [{ itemId: 'item-mould', name: 'Rubber Mould', hsnCode: '84807900', qty: 1, rate: 1000, gstRate: 18 }],
@@ -534,6 +535,7 @@ describe('Phase 1 Completion Gate: Security, Authorization, RLS & Transaction In
         '/api/mobile/invoices',
         {
           type: 'Tax Invoice',
+          invoiceMode: 'inventory_linked',
           partyId: 'cust-a',
           date: '2026-12-10',
           items: [{ itemId: 'item-mould', name: 'Rubber Mould', hsnCode: '84807900', qty: 1, rate: 1000 * idx, gstRate: 18 }],
@@ -557,6 +559,7 @@ describe('Phase 1 Completion Gate: Security, Authorization, RLS & Transaction In
       '/api/mobile/invoices',
       {
         type: 'Tax Invoice',
+        invoiceMode: 'inventory_linked',
         partyId: 'cust-a',
         date: '2026-12-10',
         items: [{ itemId: 'item-mould', name: 'Rubber Mould', hsnCode: '84807900', qty: 1, rate: 1000, gstRate: 18 }],
@@ -623,6 +626,7 @@ describe('Phase 1 Completion Gate: Security, Authorization, RLS & Transaction In
           userId: 'u-sm-a',
           payload: {
             type: 'Tax Invoice',
+            invoiceMode: 'inventory_linked',
             partyId: 'cust-a',
             date: '2026-12-11',
             items: [{ itemId: 'item-mould', name: 'Rubber Mould', hsnCode: '84807900', qty: 4, unitPrice: 1000, gstRate: 18 } as any],
@@ -641,6 +645,7 @@ describe('Phase 1 Completion Gate: Security, Authorization, RLS & Transaction In
       '/api/mobile/invoices',
       {
         type: 'Tax Invoice',
+        invoiceMode: 'inventory_linked',
         partyId: 'cust-a',
         date: '2026-12-12',
         items: [{ itemId: 'item-mould', name: 'Rubber Mould', hsnCode: '84807900', qty: 3, rate: 1000, gstRate: 18 }],

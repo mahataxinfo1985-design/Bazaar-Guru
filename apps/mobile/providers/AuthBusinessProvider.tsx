@@ -9,6 +9,13 @@ import { redeemOAuthCallbackUrl, supabase } from '../lib/supabase';
 import { API_BASE_URL, mobileApi } from '../lib/api';
 import { useAppStore } from '../store/useAppStore';
 import { hasPermission } from '@permissions';
+import {
+  EMAIL_REGEX,
+  isEmailIdentifier,
+  isValidUsername,
+  normalizeAuthEmail,
+  normalizeUsername,
+} from '@validation';
 import type { ActionPermission, BusinessRole, ResourceScope } from '@shared-types';
 import { clearDraftsForBusiness } from '../storage/draftStorage';
 import {
@@ -31,11 +38,20 @@ export interface UserBusinessEntry {
   isActiveContext: boolean;
 }
 
+export interface PendingInviteNotice {
+  id: string;
+  businessId: string;
+  businessName: string;
+  assignedRole: string;
+  expiresAt: string;
+}
+
 interface AuthBusinessContextValue {
   session: Session | null;
   user: User | null;
   authLoading: boolean;
   businesses: UserBusinessEntry[];
+  pendingInvitations: PendingInviteNotice[];
   activeBusinessId: string | null;
   activeBusinessName: string | null;
   activeBusinessRole: BusinessRole | null;
@@ -50,8 +66,15 @@ interface AuthBusinessContextValue {
   selectBusiness: (businessId: string) => Promise<void>;
   createBusiness: (name: string) => Promise<void>;
   can: (action: ActionPermission, resource: ResourceScope) => boolean;
-  signInWithEmail: (email: string, password: string) => Promise<void>;
-  signUpWithEmail: (email: string, password: string, fullName: string, inviteToken?: string | null) => Promise<string | null>;
+  signInWithEmail: (identifier: string, password: string) => Promise<void>;
+  signUpWithEmail: (
+    email: string,
+    password: string,
+    fullName: string,
+    inviteToken?: string | null,
+    username?: string | null
+  ) => Promise<{ confirmationRequired: boolean; message: string | null; email: string }>;
+  resendConfirmationEmail: (email: string) => Promise<void>;
   signInWithGoogle: () => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -73,6 +96,7 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [businesses, setBusinesses] = useState<UserBusinessEntry[]>([]);
+  const [pendingInvitations, setPendingInvitations] = useState<PendingInviteNotice[]>([]);
   const [businessError, setBusinessError] = useState<string | null>(null);
   const [pushToken, setPushToken] = useState<string | null>(null);
   const [biometricError, setBiometricError] = useState<string | null>(null);
@@ -99,6 +123,7 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
   biometricEnabledRef.current = biometricEnabled;
   const appStateRef = useRef<AppStateStatus>((AppState.currentState as AppStateStatus) || 'active');
   const lastBackgroundAtRef = useRef<number | null>(null);
+  const refreshFlightRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
 
   // Monitor network connectivity cleanly
   useEffect(() => {
@@ -128,11 +153,12 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
       }
     })();
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
       setSession(nextSession ?? null);
-      if (!nextSession) {
+      if (event === 'SIGNED_OUT' || !nextSession) {
         setBusinesses([]);
+        setPendingInvitations([]);
         resetOnSignOut();
         queryClient.clear();
       }
@@ -190,28 +216,61 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
   }, [setLocked]);
 
   const refreshBusinesses = useCallback(async () => {
-    if (!sessionRef.current?.user) return;
-    setBusinessError(null);
-    try {
-      const res = await mobileApi.listBusinesses();
-      const list = res.businesses || [];
-      setBusinesses(list);
-      if (list.length === 0) {
-        setActiveBusiness({ businessId: null, name: null, role: null });
-        return;
-      }
-      const chosen =
-        list.find((b) => b.businessId === activeBusinessIdRef.current) ||
-        list.find((b) => b.isActiveContext) ||
-        list[0];
-      setActiveBusiness({
-        businessId: chosen.businessId,
-        name: chosen.name,
-        role: chosen.role,
-      });
-    } catch (err: any) {
-      setBusinessError(err?.message || 'Unable to verify authorized business membership.');
+    const activeUser = sessionRef.current?.user;
+    if (!activeUser) return;
+    if (refreshFlightRef.current?.userId === activeUser.id) {
+      return refreshFlightRef.current.promise;
     }
+
+    const job = (async () => {
+      setBusinessError(null);
+      try {
+        const res = await mobileApi.listBusinesses();
+        let list = res.businesses || [];
+
+        if (list.length === 0) {
+          const ensured = await mobileApi.ensureWorkspace({
+            fullName: activeUser.user_metadata?.full_name || activeUser.user_metadata?.name,
+            businessName: activeUser.user_metadata?.business_name,
+            username: activeUser.user_metadata?.username,
+            inviteToken: useAppStore.getState().pendingInviteToken,
+          }).catch(() => null);
+
+          if (ensured) {
+            setPendingInvitations(ensured.pendingInvitations || []);
+            if (ensured.businesses && ensured.businesses.length > 0) {
+              list = ensured.businesses;
+            }
+          }
+        } else {
+          setPendingInvitations([]);
+        }
+
+        setBusinesses(list);
+        if (list.length === 0) {
+          setActiveBusiness({ businessId: null, name: null, role: null });
+          return;
+        }
+        const chosen =
+          list.find((b) => b.businessId === activeBusinessIdRef.current) ||
+          list.find((b) => b.isActiveContext) ||
+          list[0];
+        setActiveBusiness({
+          businessId: chosen.businessId,
+          name: chosen.name,
+          role: chosen.role,
+        });
+      } catch (err: any) {
+        setBusinessError(err?.message || 'Unable to verify authorized business membership.');
+      }
+    })().finally(() => {
+      if (refreshFlightRef.current?.userId === activeUser.id) {
+        refreshFlightRef.current = null;
+      }
+    });
+
+    refreshFlightRef.current = { userId: activeUser.id, promise: job };
+    return job;
   }, [setActiveBusiness]);
 
   useEffect(() => {
@@ -330,36 +389,117 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
     return hasPermission(activeBusinessRole, action, resource);
   };
 
-  const signInWithEmail = async (email: string, password: string) => {
-    const { error } = await supabase.auth.signInWithPassword({
-      email: email.trim().toLowerCase(),
-      password,
+  const signInWithEmail = async (identifier: string, password: string) => {
+    const raw = identifier.trim();
+    if (!raw || !password) {
+      throw new Error('Enter both your email/username and password.');
+    }
+
+    if (isEmailIdentifier(raw)) {
+      const cleanEmail = normalizeAuthEmail(raw);
+      if (!EMAIL_REGEX.test(cleanEmail)) {
+        throw new Error('Please enter a valid email address.');
+      }
+      const { error } = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password,
+      });
+      if (error) {
+        if (/email not confirmed/i.test(error.message || '')) {
+          const tagged: any = new Error(
+            `Email address ${cleanEmail} is not confirmed yet. Check your inbox or resend the confirmation email.`
+          );
+          tagged.code = 'EMAIL_NOT_CONFIRMED';
+          tagged.email = cleanEmail;
+          throw tagged;
+        }
+        throw error;
+      }
+      return;
+    }
+
+    const cleanUser = normalizeUsername(raw);
+    if (!isValidUsername(cleanUser)) {
+      throw new Error('Invalid username or password.');
+    }
+    const res = await mobileApi.loginWithIdentifier(cleanUser, password);
+    const { error: sessErr } = await supabase.auth.setSession({
+      access_token: res.session.access_token,
+      refresh_token: res.session.refresh_token,
     });
-    if (error) throw error;
+    if (sessErr) throw sessErr;
   };
 
   const signUpWithEmail = async (
     email: string,
     password: string,
     fullName: string,
-    inviteToken?: string | null
-  ): Promise<string | null> => {
+    inviteToken?: string | null,
+    username?: string | null
+  ): Promise<{ confirmationRequired: boolean; message: string | null; email: string }> => {
+    const cleanEmail = normalizeAuthEmail(email);
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      throw new Error('Please enter a valid email address.');
+    }
+
+    const cleanUsername = username?.trim() ? normalizeUsername(username) : '';
+    if (cleanUsername) {
+      if (!isValidUsername(cleanUsername)) {
+        throw new Error('Username must be 3–32 characters using lowercase letters, numbers, dots, underscores, or hyphens.');
+      }
+      const avail = await mobileApi.checkUsernameAvailability(cleanUsername).catch(() => null);
+      if (avail && !avail.available) {
+        throw new Error('That username is already taken. Choose another or leave username blank.');
+      }
+    }
+
     const { data, error } = await supabase.auth.signUp({
-      email: email.trim().toLowerCase(),
+      email: cleanEmail,
       password,
       options: {
+        emailRedirectTo: Linking.createURL('auth/callback'),
         data: {
           full_name: fullName.trim(),
           name: fullName.trim(),
+          ...(cleanUsername ? { username: cleanUsername } : {}),
           ...(inviteToken ? { invite_token: inviteToken } : {}),
         },
       },
     });
     if (error) throw error;
-    if (!data.session) {
-      return 'Account created! Please check your email to confirm your address before signing in.';
+
+    if (data?.user && Array.isArray((data.user as any).identities) && (data.user as any).identities.length === 0) {
+      throw new Error(`An account with ${cleanEmail} already exists. Please sign in or use Forgot Password.`);
     }
-    return null;
+
+    if (!data.session) {
+      return {
+        confirmationRequired: true,
+        email: cleanEmail,
+        message: `Account created for ${cleanEmail}! Check your inbox to verify your email address before signing in.`,
+      };
+    }
+
+    return {
+      confirmationRequired: false,
+      email: cleanEmail,
+      message: null,
+    };
+  };
+
+  const resendConfirmationEmail = async (email: string) => {
+    const cleanEmail = normalizeAuthEmail(email);
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      throw new Error('Enter a valid email address to resend verification.');
+    }
+    const { error } = await supabase.auth.resend({
+      type: 'signup',
+      email: cleanEmail,
+      options: {
+        emailRedirectTo: Linking.createURL('auth/callback'),
+      },
+    });
+    if (error) throw error;
   };
 
   const applyOAuthCallbackUrl = async (rawUrl: string): Promise<boolean> => {
@@ -483,6 +623,7 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
       await clearDraftsForBusiness(id).catch(() => {});
     }
     setBusinesses([]);
+    setPendingInvitations([]);
     setBiometricError(null);
     resetOnSignOut();
     queryClient.clear();
@@ -495,6 +636,7 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
         user: session?.user ?? null,
         authLoading,
         businesses,
+        pendingInvitations,
         activeBusinessId,
         activeBusinessName,
         activeBusinessRole,
@@ -511,6 +653,7 @@ export function AuthBusinessProvider({ children }: { children: React.ReactNode }
         can,
         signInWithEmail,
         signUpWithEmail,
+        resendConfirmationEmail,
         signInWithGoogle,
         sendPasswordReset,
         signOut,

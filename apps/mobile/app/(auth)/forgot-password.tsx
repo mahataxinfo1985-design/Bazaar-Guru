@@ -104,16 +104,20 @@ export default function ForgotPasswordScreen() {
     setBusy(true);
     try {
       await mobileApi.completePasswordReset(email.trim().toLowerCase(), resetToken, newPassword);
-      Alert.alert(
-        'Password Updated',
-        'Your password has been changed successfully. Please sign in now using your new password.',
-        [
-          {
-            text: 'Sign In Now',
-            onPress: () => router.replace('/(auth)/login'),
-          },
-        ]
-      );
+      if (Platform.OS === 'web') {
+        router.replace('/(auth)/login');
+      } else {
+        Alert.alert(
+          'Password Updated',
+          'Your password has been changed successfully. Please sign in now using your new password.',
+          [
+            {
+              text: 'Sign In Now',
+              onPress: () => router.replace('/(auth)/login'),
+            },
+          ]
+        );
+      }
     } catch (err: any) {
       Alert.alert('Reset Failed', err?.message || 'Could not update your password.');
     } finally {

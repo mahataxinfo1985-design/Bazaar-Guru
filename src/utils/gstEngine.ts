@@ -1,4 +1,4 @@
-import { InvoiceItem, InvoiceType } from '../types';
+import { Invoice, InvoiceItem, InvoiceType, LineEntryMode } from '../types';
 import {
   GST_STATE_CODES,
   resolveGstState,
@@ -51,6 +51,8 @@ export function numberToIndianWords(num: number): string {
 }
 
 export type RawGstLineInput = Omit<InvoiceItem, 'taxableValue' | 'cgst' | 'sgst' | 'igst' | 'total'> & {
+  entryMode?: LineEntryMode;
+  enteredLineTotal?: number;
   cessRate?: number;
   cessType?: 'percentage' | 'fixed_per_unit';
   cessFixedPerUnit?: number;
@@ -62,8 +64,12 @@ export type RawGstLineInput = Omit<InvoiceItem, 'taxableValue' | 'cgst' | 'sgst'
 export interface GstCalculationOptions {
   businessState: string;
   businessGstin?: string | null;
+  supplierState?: string;
+  supplierGstin?: string | null;
   partyState: string;
   partyGstin?: string | null;
+  placeOfSupplyState?: string;
+  placeOfSupplyCode?: string | null;
   documentType?: InvoiceType | string;
   businessRegime?: GstRegime;
   supplyCategory?: GstSupplyCategory;
@@ -115,6 +121,74 @@ export interface CalculationResult {
 
 const NO_TAX_DOC_TYPES = new Set<string>(['Bill of Supply', 'Non-GST Invoice']);
 const ZERO_RATED_DOC_TYPES = new Set<string>(['Export Invoice', 'SEZ Invoice']);
+const ALWAYS_INTERSTATE_DOC_TYPES = new Set<string>(['Export Invoice', 'SEZ Invoice', 'Import Invoice']);
+
+/**
+ * Only drafts (or new unsaved documents) should be recalculated.
+ * Posted / Cancelled invoices keep their stored tax breakdown immutable.
+ */
+export function shouldRecalculateDocument(doc?: Pick<Invoice, 'status'> | null): boolean {
+  return !doc || doc.status === 'Draft';
+}
+
+export function calculationResultFromStoredInvoice(invoice: Invoice): CalculationResult {
+  const sellerResolved = resolveGstState(invoice.sellerSnapshot?.gstin || invoice.sellerGstinSnapshot, undefined) ||
+    resolveGstState(invoice.sellerSnapshot?.state) || {
+      code: '27',
+      name: invoice.sellerSnapshot?.state || 'Maharashtra',
+      isUnionTerritory: false,
+      isUtgstTerritory: false,
+    };
+  const posResolved =
+    resolveGstState(invoice.placeOfSupplyCode || invoice.placeOfSupply || invoice.placeOfSupplyState || invoice.billedStateSnapshot) ||
+    sellerResolved;
+  const isInterstate = invoice.supplyType === 'INTER' || Boolean(invoice.igst > 0 && invoice.cgst === 0);
+  const isIntrastate = !isInterstate;
+  const isUtgst = isIntrastate && Boolean((invoice.utgst || 0) > 0 || posResolved.isUtgstTerritory);
+  const totalTax = round2(
+    safeAdd(
+      Number(invoice.cgst || 0),
+      Number(invoice.sgst || 0),
+      Number(invoice.utgst || 0),
+      Number(invoice.igst || 0),
+      Number(invoice.cess || 0)
+    )
+  );
+  return {
+    items: invoice.items || [],
+    subtotal: Number(invoice.subtotal || 0),
+    discount: Number(invoice.discount || 0),
+    taxableAmount: Number(invoice.taxableAmount || 0),
+    cgst: Number(invoice.cgst || 0),
+    sgst: Number(invoice.sgst || 0),
+    utgst: Number(invoice.utgst || 0),
+    igst: Number(invoice.igst || 0),
+    cess: Number(invoice.cess || 0),
+    totalTax,
+    roundOff: Number(invoice.roundOff || 0),
+    grandTotal: Number(invoice.grandTotal || 0),
+    amountInWords: invoice.amountInWords || numberToIndianWords(Number(invoice.grandTotal || 0)),
+    isIntrastate,
+    isUtgst,
+    isInterstate,
+    sellerStateCode: invoice.calculationMetadata?.sellerStateCode || sellerResolved.code,
+    sellerStateName: sellerResolved.name,
+    placeOfSupplyCode: invoice.placeOfSupplyCode || invoice.calculationMetadata?.placeOfSupplyCode || posResolved.code,
+    placeOfSupplyState: invoice.placeOfSupply || invoice.placeOfSupplyState || posResolved.name,
+    taxSuppressedReason: null,
+    calculationMetadata: (invoice.calculationMetadata as CalculationResult['calculationMetadata']) || {
+      engineVersion: '2.0',
+      sellerStateCode: sellerResolved.code,
+      placeOfSupplyCode: invoice.placeOfSupplyCode || posResolved.code,
+      taxRegime: invoice.isComposition ? 'composition' : 'regular',
+      isIntrastate,
+      isUtgst,
+      isReverseCharge: Boolean(invoice.isReverseCharge || invoice.reverseChargeApplicable),
+      roundOffTaxMode: 'total',
+      taxInclusiveDefault: Boolean(invoice.taxInclusive),
+    },
+  };
+}
 
 /**
  * Authoritative GST Calculation Engine shared identically by Desktop Web, Mobile, and Express Backend.
@@ -123,16 +197,26 @@ export function calculateGstDocument(
   rawItems: RawGstLineInput[],
   options: GstCalculationOptions
 ): CalculationResult {
+  const effectiveSupplierGstin = options.supplierGstin ?? options.businessGstin;
+  const effectiveSupplierState = options.supplierState ?? options.businessState;
+  const sellerFromGstin =
+    effectiveSupplierGstin && effectiveSupplierGstin.trim().length >= 2
+      ? resolveGstState(effectiveSupplierGstin.trim().slice(0, 2))
+      : null;
   const sellerResolved =
-    resolveGstState(options.businessState, options.businessGstin) || {
+    sellerFromGstin ||
+    resolveGstState(effectiveSupplierState, effectiveSupplierGstin) || {
       code: '27',
-      name: options.businessState || 'Maharashtra',
+      name: effectiveSupplierState || 'Maharashtra',
       isUnionTerritory: false,
       isUtgstTerritory: false,
     };
 
-  const posResolved =
-    resolveGstState(options.partyState, options.partyGstin) || sellerResolved;
+  const hasExplicitPos = Boolean(options.placeOfSupplyCode?.trim() || options.placeOfSupplyState?.trim());
+  const posResolved = hasExplicitPos
+    ? resolveGstState(options.placeOfSupplyCode || options.placeOfSupplyState, options.placeOfSupplyState) ||
+      sellerResolved
+    : resolveGstState(options.partyState, options.partyGstin) || sellerResolved;
 
   const docType = String(options.documentType || 'Tax Invoice');
   const regime: GstRegime = options.businessRegime || 'regular';
@@ -154,8 +238,11 @@ export function calculateGstDocument(
     docSupplyCategory === 'zero_rated_export' ||
     docSupplyCategory === 'sez_supply';
 
-  // Sec 7(5) IGST Act: Exports & SEZ supplies are always interstate
-  const isIntrastate = !isExportOrSez && sellerResolved.code === posResolved.code;
+  const isMandatoryInterstate =
+    ALWAYS_INTERSTATE_DOC_TYPES.has(docType) || isExportOrSez;
+
+  // Sec 7 IGST Act: Place of supply vs supplier registration state determines CGST+SGST/UTGST vs IGST
+  const isIntrastate = !isMandatoryInterstate && sellerResolved.code === posResolved.code;
   const isInterstate = !isIntrastate;
   const isUtgst = isIntrastate && posResolved.isUtgstTerritory;
 
@@ -174,9 +261,39 @@ export function calculateGstDocument(
     taxSuppressedReason = 'lut_zero_rated';
   }
 
-  // First pass: compute gross & item-level discounts
+  // First pass: resolve entry mode ('rate' vs 'line_total') without any input-feedback loop
   const prePass = rawItems.map((item) => {
     const qty = Math.max(0, Number(item.qty || 0));
+    const entryMode: LineEntryMode = item.entryMode === 'line_total' ? 'line_total' : 'rate';
+
+    if (entryMode === 'line_total') {
+      const enteredTotal = Math.max(0, round2(Number(item.enteredLineTotal ?? 0)));
+      const discVal = Math.max(0, Number(item.discount || 0));
+      let grossAmount = enteredTotal;
+      let itemDiscount = 0;
+
+      if (item.discountType === 'percentage' && discVal > 0 && discVal < 100) {
+        grossAmount = round2(enteredTotal / (1 - discVal / 100));
+        itemDiscount = Math.max(0, round2(safeSub(grossAmount, enteredTotal)));
+      } else if (item.discountType === 'fixed' && discVal > 0) {
+        itemDiscount = round2(discVal);
+        grossAmount = round2(safeAdd(enteredTotal, itemDiscount));
+      }
+
+      const netAfterItemDiscount = enteredTotal;
+      const derivedUnitPrice = qty > 0 ? round2(grossAmount / qty) : 0;
+      return {
+        item,
+        qty,
+        entryMode,
+        enteredTotal,
+        unitPrice: derivedUnitPrice,
+        grossAmount,
+        itemDiscount,
+        netAfterItemDiscount,
+      };
+    }
+
     const unitPrice = Math.max(0, Number(item.unitPrice || 0));
     const grossAmount = round2(qty * unitPrice);
 
@@ -188,7 +305,16 @@ export function calculateGstDocument(
     }
 
     const netAfterItemDiscount = Math.max(0, round2(safeSub(grossAmount, itemDiscount)));
-    return { item, qty, unitPrice, grossAmount, itemDiscount, netAfterItemDiscount };
+    return {
+      item,
+      qty,
+      entryMode,
+      enteredTotal: undefined as number | undefined,
+      unitPrice,
+      grossAmount,
+      itemDiscount,
+      netAfterItemDiscount,
+    };
   });
 
   // Optional invoice-level discount allocation across lines proportionally
@@ -217,7 +343,7 @@ export function calculateGstDocument(
   let unroundedSumIgst = 0;
 
   const calculatedItems: InvoiceItem[] = prePass.map((row, idx) => {
-    const { item, qty, unitPrice, grossAmount, itemDiscount, netAfterItemDiscount } = row;
+    const { item, qty, entryMode, enteredTotal, unitPrice, grossAmount, itemDiscount, netAfterItemDiscount } = row;
 
     let invDiscShare = 0;
     if (totalInvDiscTarget > 0 && netSumBeforeInvDisc > 0) {
@@ -319,6 +445,9 @@ export function calculateGstDocument(
 
     return {
       ...item,
+      entryMode,
+      ...(entryMode === 'line_total' ? { enteredLineTotal: enteredTotal } : {}),
+      unitPrice,
       supplyCategory: lineSupplyCat,
       taxInclusive: lineInclusive,
       taxableValue,

@@ -1,13 +1,15 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import { File, Directory, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
-import type { InvoiceType } from '@shared-types';
+import type { InvoiceMode, InvoiceType, LineEntryMode } from '@shared-types';
 
 export interface LocalInvoiceDraft {
   draftId: string;
   businessId: string;
   idempotencyKey: string;
   type: InvoiceType;
+  invoiceMode?: InvoiceMode;
+  warehouseId?: string;
   partyId: string;
   partyName: string;
   date: string;
@@ -21,6 +23,8 @@ export interface LocalInvoiceDraft {
     sacCode?: string;
     qty: number;
     unit: string;
+    entryMode?: LineEntryMode;
+    enteredLineTotal?: number;
     rate: number;
     gstRate: number;
   }>;

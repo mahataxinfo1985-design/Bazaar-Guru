@@ -26,6 +26,7 @@ export default function WorkspaceSelectScreen() {
   const {
     user,
     businesses,
+    pendingInvitations,
     activeBusinessId,
     businessError,
     refreshBusinesses,
@@ -100,6 +101,19 @@ export default function WorkspaceSelectScreen() {
             Signed in as {user?.email || 'Authenticated User'}
           </Text>
         </View>
+
+        {pendingInvitations && pendingInvitations.length > 0 ? (
+          <BgCard style={{ borderColor: BG_COLORS.blue, backgroundColor: BG_COLORS.blueSoft, gap: 6 }}>
+            <Text style={{ fontSize: 13, color: BG_COLORS.navy, fontWeight: '800' }}>
+              Pending Team Invitation
+            </Text>
+            <Text style={{ fontSize: 12, color: BG_COLORS.navy, lineHeight: 17 }}>
+              You were invited to join{' '}
+              {pendingInvitations.map((i) => `${i.businessName} (${i.assignedRole.replace('_', ' ')})`).join(', ')}.
+              Open the invitation link sent to your email to join directly without creating a separate empty workspace.
+            </Text>
+          </BgCard>
+        ) : null}
 
         {businessError ? (
           <BgCard style={{ borderColor: BG_COLORS.red, backgroundColor: BG_COLORS.redSoft }}>

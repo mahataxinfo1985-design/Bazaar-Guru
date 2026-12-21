@@ -170,12 +170,24 @@ export default function InvoiceDetailScreen() {
     <ScreenShell isOnline={isOnline}>
       {/* Theme Selector Toolbar */}
       <BgCard style={{ gap: 8 }}>
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <Text style={{ fontSize: 13, fontWeight: '800', color: BG_COLORS.navy }}>Invoice Preview Theme</Text>
-          <Badge
-            label={invoice.status === 'Cancelled' ? 'Cancelled' : invoice.paymentStatus}
-            tone={invoice.status === 'Cancelled' ? 'red' : invoice.paymentStatus === 'Paid' ? 'green' : 'orange'}
-          />
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            {invoice.invoiceMode ? (
+              <Badge
+                label={
+                  invoice.invoiceMode === 'inventory_linked'
+                    ? `Inventory-Linked${invoice.warehouseName ? ` • ${invoice.warehouseName}` : ''}`
+                    : 'Non-Inventory'
+                }
+                tone={invoice.invoiceMode === 'inventory_linked' ? 'green' : 'blue'}
+              />
+            ) : null}
+            <Badge
+              label={invoice.status === 'Cancelled' ? 'Cancelled' : invoice.paymentStatus}
+              tone={invoice.status === 'Cancelled' ? 'red' : invoice.paymentStatus === 'Paid' ? 'green' : 'orange'}
+            />
+          </View>
         </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
           {THEMES.map((t) => (

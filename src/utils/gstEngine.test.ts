@@ -305,6 +305,60 @@ export function runTests(): { success: boolean; results: string[] } {
     assert.strictEqual(rate.gstRate, 3);
   });
 
+  check('Phase 4: Qty + Line Total entry mode (exclusive 10 qty Rs 5,000 -> rate 500, GST 900, total 5,900 & inclusive back-calc)', () => {
+    const excl = calculateGstDocument(
+      [
+        {
+          id: 'p4_1',
+          name: 'CNC Service',
+          hsnCode: '',
+          sacCode: '998314',
+          qty: 10,
+          unit: 'NOS',
+          entryMode: 'line_total',
+          enteredLineTotal: 5000,
+          unitPrice: 0,
+          discount: 0,
+          discountType: 'percentage',
+          gstRate: 18,
+          taxInclusive: false,
+        },
+      ],
+      { supplierState: 'Karnataka', supplierGstin: '29AAACB1234K1Z2', businessState: 'Karnataka', partyState: 'Karnataka' }
+    );
+    assert.strictEqual(excl.items[0].unitPrice, 500);
+    assert.strictEqual(excl.taxableAmount, 5000);
+    assert.strictEqual(excl.cgst, 450);
+    assert.strictEqual(excl.sgst, 450);
+    assert.strictEqual(excl.totalTax, 900);
+    assert.strictEqual(excl.grandTotal, 5900);
+
+    const incl = calculateGstDocument(
+      [
+        {
+          id: 'p4_2',
+          name: 'Retail Supply',
+          hsnCode: '84807900',
+          qty: 10,
+          unit: 'PCS',
+          entryMode: 'line_total',
+          enteredLineTotal: 5900,
+          unitPrice: 0,
+          discount: 0,
+          discountType: 'percentage',
+          gstRate: 18,
+          taxInclusive: true,
+        },
+      ],
+      { supplierState: 'Karnataka', businessState: 'Karnataka', partyState: 'Tamil Nadu' }
+    );
+    assert.strictEqual(incl.isInterstate, true);
+    assert.strictEqual(incl.items[0].unitPrice, 590);
+    assert.strictEqual(incl.taxableAmount, 5000);
+    assert.strictEqual(incl.igst, 900);
+    assert.strictEqual(incl.grandTotal, 5900);
+  });
+
   return { success: allPassed, results };
 }
 

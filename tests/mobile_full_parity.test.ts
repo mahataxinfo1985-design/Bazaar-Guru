@@ -406,6 +406,7 @@ test('Mobile-Desktop Complete 5-Area Parity Suite', async (t) => {
     const expInv = await reqJson(server, 'POST', '/api/mobile/invoices', 'token-owner', {
       partyId: 'party_1',
       type: 'Tax Invoice',
+      invoiceMode: 'inventory_linked',
       date: '2026-06-15',
       items: [
         {
@@ -427,6 +428,7 @@ test('Mobile-Desktop Complete 5-Area Parity Suite', async (t) => {
     const okInv = await reqJson(server, 'POST', '/api/mobile/invoices', 'token-owner', {
       partyId: 'party_1',
       type: 'Tax Invoice',
+      invoiceMode: 'inventory_linked',
       date: '2026-06-15',
       paymentMode: 'Credit',
       amountReceived: 0,
@@ -797,11 +799,11 @@ test('Mobile-Desktop Complete 5-Area Parity Suite', async (t) => {
     assert.ok(csvText.startsWith('\uFEFF'), 'CSV should begin with UTF-8 BOM for Excel India compatibility');
   });
 
-  await t.test('5. Complete Backup & Restore: Encrypted .invbak (device-side), Server Schema/Checksum Guards, .vyb & Atomic Rollback', async () => {
-    // Plain .invbak server export blocked when LEGACY_PLAIN_INVBAK_EXPORT=false (default)
+  await t.test('5. Complete Backup & Restore: Server-Sealed .invbak (Fail-Closed without Key) + Legacy v1, Schema/Checksum Guards, .vyb & Atomic Rollback', async () => {
+    // Without configured server keyring, .invbak v2 export fails closed (never silently exports plaintext when LEGACY_PLAIN_INVBAK_EXPORT=false)
     const blockedPlain = await reqJson(server, 'POST', '/api/backup/full/export', 'token-owner', { format: 'invbak' });
-    assert.equal(blockedPlain.status, 400);
-    assert.equal(blockedPlain.body.code, 'PLAIN_INVBAK_DISABLED');
+    assert.equal(blockedPlain.status, 503);
+    assert.equal(blockedPlain.body.code, 'BACKUP_MASTER_KEY_UNCONFIGURED');
 
     // Mobile/client fetches plaintext JSON backup, encrypts on-device with AES-256-GCM + scrypt, then decrypts on-device before restore
     const expJson = await reqJson(server, 'POST', '/api/backup/full/export', 'token-owner', { format: 'json' });

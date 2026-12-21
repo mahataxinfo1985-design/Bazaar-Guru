@@ -4,15 +4,28 @@ import {
   CustomerBranch,
   CustomerGroup,
   CustomerGroupMember,
+  DuplicateAndNameLinkedReport,
+  DuplicatePartyGroup,
   GstRegistrationStatus,
   HierarchicalParty,
   HierarchyMigrationPreview,
+  NameLinkedRecordIssue,
   PartyContact,
   PartyCreditPolicy,
   PartyGstRegistration,
   PartyHierarchyKind,
   PartyStatus,
 } from '../../src/types/hierarchy';
+import { Invoice } from '../../src/types';
+import { JournalEntry, PaymentVoucher } from '../../src/types/accounting';
+import { ChequeRecord } from '../../src/types/banking';
+import {
+  HierarchicalLedgerResult,
+  HierarchicalOutstandingSummary,
+  LedgerScopeMode,
+  buildHierarchicalLedger,
+  computeHierarchicalOutstanding,
+} from '../../src/services/accounting/hierarchicalLedger';
 import { GSTRegistrationType } from '../../src/types/workspace';
 import { GST_STATE_CODES } from '../../src/services/gst/gstConstants';
 import { validateGstinDetails } from '../../packages/validation/index';
@@ -97,6 +110,20 @@ export interface CustomerDetailBundle {
   contacts: PartyContact[];
 }
 
+export interface CustomerWorkspaceBundle extends CustomerDetailBundle {
+  invoices: Invoice[];
+  paymentVouchers: PaymentVoucher[];
+  ledger: HierarchicalLedgerResult;
+  outstandingSummary: HierarchicalOutstandingSummary;
+  appliedFilter: {
+    scope: LedgerScopeMode;
+    branchId: string | null;
+    gstRegistrationId: string | null;
+    financialYear?: string;
+    asOfDate?: string;
+  };
+}
+
 export interface CustomerHierarchyImportRow {
   id?: string;
   name: string;
@@ -179,6 +206,12 @@ export interface CustomerHierarchyStore {
     contactId: string,
     patch: Partial<PartyContact>
   ): Promise<PartyContact>;
+
+  // Optional workspace financial queries (strictly filtered by business_id + party_id)
+  listInvoices?(businessId: string, partyId?: string): Promise<Invoice[]>;
+  listPaymentVouchers?(businessId: string, partyId?: string): Promise<PaymentVoucher[]>;
+  listJournalEntries?(businessId: string): Promise<JournalEntry[]>;
+  listChequeRecords?(businessId: string): Promise<ChequeRecord[]>;
 }
 
 function mapPartyRow(row: any): HierarchicalParty {
@@ -769,6 +802,154 @@ export class SupabaseCustomerHierarchyStore implements CustomerHierarchyStore {
     if (error) throw new Error(error.message);
     return mapContactRow(data);
   }
+
+  public async listInvoices(businessId: string, partyId?: string): Promise<Invoice[]> {
+    const admin = getSupabaseAdmin();
+    let q = admin.from('invoices').select('*, invoice_items(*)').eq('business_id', businessId);
+    if (partyId) q = q.eq('party_id', partyId);
+    const { data, error } = await q.order('date', { ascending: false });
+    if (error) throw new Error(error.message);
+    return (data || []).map((r: any) => ({
+      id: String(r.id),
+      invoiceNumber: String(r.invoice_number),
+      type: r.type,
+      date: String(r.date),
+      dueDate: String(r.due_date || r.date),
+      partyId: String(r.party_id || ''),
+      partyType: r.party_type || 'customer',
+      originalInvoiceId: r.original_invoice_id ? String(r.original_invoice_id) : undefined,
+      invoiceMode: r.invoice_mode === 'inventory_linked' ? 'inventory_linked' : r.invoice_mode === 'non_inventory' ? 'non_inventory' : undefined,
+      warehouseId: r.warehouse_id ? String(r.warehouse_id) : undefined,
+      warehouseName: r.warehouse_name ? String(r.warehouse_name) : undefined,
+      items: Array.isArray(r.invoice_items) && r.invoice_items.length > 0
+        ? r.invoice_items.map((it: any) => ({
+            id: String(it.id),
+            itemId: it.item_id || it.id,
+            name: String(it.name || ''),
+            hsn: String(it.hsn || ''),
+            type: it.type || 'goods',
+            quantity: Number(it.quantity ?? 0),
+            unit: String(it.unit || 'PCS'),
+            rate: Number(it.rate ?? 0),
+            discount: Number(it.discount ?? 0),
+            gstRate: Number(it.gst_rate ?? 0),
+            taxableValue: Number(it.taxable_value ?? 0),
+            cgstAmount: Number(it.cgst_amount ?? 0),
+            sgstAmount: Number(it.sgst_amount ?? 0),
+            igstAmount: Number(it.igst_amount ?? 0),
+            total: Number(it.total ?? 0),
+            taxInclusive: Boolean(it.tax_inclusive),
+            entryMode: it.entry_mode || undefined,
+            enteredLineTotal: it.entered_line_total !== null && it.entered_line_total !== undefined ? Number(it.entered_line_total) : undefined,
+          }))
+        : Array.isArray(r.items)
+        ? r.items
+        : [],
+      subtotal: Number(r.subtotal ?? 0),
+      discount: Number(r.discount ?? 0),
+      taxableAmount: Number(r.taxable_amount ?? 0),
+      cgst: Number(r.cgst ?? 0),
+      sgst: Number(r.sgst ?? 0),
+      igst: Number(r.igst ?? 0),
+      cess: Number(r.cess ?? 0),
+      roundOff: Number(r.round_off ?? 0),
+      grandTotal: Number(r.grand_total ?? 0),
+      amountInWords: String(r.amount_in_words || ''),
+      paymentMode: r.payment_mode || 'Cash',
+      amountReceived: Number(r.amount_received ?? 0),
+      balanceDue: Number(r.balance_due ?? 0),
+      paymentStatus: r.payment_status || 'Unpaid',
+      status: r.status || 'Active',
+      deleted: Boolean(r.deleted),
+      createdAt: String(r.created_at || ''),
+      updatedAt: String(r.updated_at || ''),
+      auditTrail: [],
+      parentPartyIdSnapshot: r.parent_party_id_snapshot || null,
+      branchId: r.branch_id || null,
+      gstRegistrationId: r.gst_registration_id || null,
+      billedGstinSnapshot: r.billed_gstin_snapshot || undefined,
+      billedAddressSnapshot: r.billed_address_snapshot || undefined,
+      billedStateSnapshot: r.billed_state_snapshot || undefined,
+      financialYear: r.financial_year || undefined,
+    }));
+  }
+
+  public async listPaymentVouchers(businessId: string, partyId?: string): Promise<PaymentVoucher[]> {
+    const admin = getSupabaseAdmin();
+    let q = admin.from('payment_vouchers').select('*, payment_allocations(*)').eq('business_id', businessId);
+    if (partyId) q = q.eq('party_id', partyId);
+    const { data, error } = await q.order('date', { ascending: false });
+    if (error) throw new Error(error.message);
+    return (data || []).map((r: any) => ({
+      id: String(r.id),
+      businessId: String(r.business_id),
+      voucherNumber: String(r.voucher_number),
+      type: r.type,
+      partyId: r.party_id ? String(r.party_id) : undefined,
+      partyName: r.party_name || undefined,
+      branchId: r.branch_id || null,
+      gstRegistrationId: r.gst_registration_id || null,
+      parentPartyIdSnapshot: r.parent_party_id_snapshot || null,
+      date: String(r.date),
+      paymentMode: r.payment_mode || 'Cash',
+      amount: Number(r.amount ?? 0),
+      referenceNumber: r.reference_number || undefined,
+      notes: r.notes || undefined,
+      allocations: Array.isArray(r.payment_allocations)
+        ? r.payment_allocations.map((a: any) => ({
+            id: String(a.id),
+            invoiceId: String(a.invoice_id),
+            invoiceNumber: String(a.invoice_number || ''),
+            amount: Number(a.amount ?? 0),
+          }))
+        : [],
+      status: r.status || 'completed',
+      createdAt: String(r.created_at || ''),
+    }));
+  }
+
+  public async listJournalEntries(businessId: string): Promise<JournalEntry[]> {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin.from('journal_entries').select('*').eq('business_id', businessId);
+    if (error) throw new Error(error.message);
+    return (data || []).map((r: any) => ({
+      id: String(r.id),
+      businessId: String(r.business_id),
+      entryNumber: String(r.entry_number || ''),
+      date: String(r.date),
+      sourceType: r.source_type || 'manual',
+      sourceId: r.source_id || undefined,
+      partyId: r.party_id || undefined,
+      branchId: r.branch_id || null,
+      status: r.status || 'posted',
+      lines: Array.isArray(r.lines) ? r.lines : [],
+      createdAt: String(r.created_at || ''),
+    }));
+  }
+
+  public async listChequeRecords(businessId: string): Promise<ChequeRecord[]> {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin.from('cheque_records').select('*').eq('business_id', businessId);
+    if (error) return [];
+    return (data || []).map((r: any) => ({
+      id: String(r.id),
+      direction: r.direction || 'received',
+      partyId: String(r.party_id || ''),
+      partyName: String(r.party_name || ''),
+      invoiceId: r.invoice_id || undefined,
+      paymentVoucherId: r.payment_voucher_id || undefined,
+      bankAccountId: String(r.bank_account_id || ''),
+      bankName: String(r.bank_name || ''),
+      chequeNumber: String(r.cheque_number || ''),
+      chequeDate: String(r.cheque_date || ''),
+      amount: Number(r.amount ?? 0),
+      status: r.status || 'in_hand',
+      issuedOrReceivedDate: String(r.issued_or_received_date || r.cheque_date || ''),
+      clearedDate: r.cleared_date || undefined,
+      bounceReason: r.bounce_reason || undefined,
+      createdAt: String(r.created_at || ''),
+    }));
+  }
 }
 
 export class CustomerHierarchyService {
@@ -924,6 +1105,137 @@ export class CustomerHierarchyService {
       branches,
       gstRegistrations,
       contacts,
+    };
+  }
+
+  /**
+   * Returns a complete Customer Workspace bundle strictly scoped by `businessId` + `partyId`
+   * (plus optional `branchId` / `gstRegistrationId`). Never matches or leaks records by party name.
+   */
+  public async getCustomerWorkspace(
+    businessId: string,
+    partyId: string,
+    options?: {
+      scope?: LedgerScopeMode;
+      branchId?: string;
+      gstRegistrationId?: string;
+      financialYear?: string;
+      asOfDate?: string;
+    }
+  ): Promise<CustomerWorkspaceBundle> {
+    const detail = await this.getCustomerDetail(businessId, partyId);
+    const scope: LedgerScopeMode = options?.branchId
+      ? 'branch'
+      : options?.scope || 'entity';
+
+    if (options?.branchId) {
+      const targetBranch = detail.branches.find((b) => b.id === options.branchId);
+      if (!targetBranch || targetBranch.partyId !== partyId) {
+        throw new CustomerHierarchyError(
+          'Selected branch does not belong to this customer.',
+          'BRANCH_PARTY_MISMATCH',
+          403
+        );
+      }
+    }
+
+    if (options?.gstRegistrationId) {
+      const targetGst = detail.gstRegistrations.find((g) => g.id === options.gstRegistrationId);
+      if (!targetGst || targetGst.partyId !== partyId) {
+        throw new CustomerHierarchyError(
+          'Selected GST registration does not belong to this customer.',
+          'GST_REG_PARTY_MISMATCH',
+          403
+        );
+      }
+    }
+
+    const [allParties, allBranches, rawInvoices, rawVouchers, journalEntries] = await Promise.all([
+      this.store.listParties(businessId),
+      this.store.listBranches(businessId),
+      this.store.listInvoices
+        ? this.store.listInvoices(businessId, scope === 'parent_consolidated' ? undefined : partyId)
+        : Promise.resolve([]),
+      this.store.listPaymentVouchers
+        ? this.store.listPaymentVouchers(businessId, scope === 'parent_consolidated' ? undefined : partyId)
+        : Promise.resolve([]),
+      this.store.listJournalEntries
+        ? this.store.listJournalEntries(businessId)
+        : Promise.resolve([]),
+    ]);
+
+    const includedPartyIds = new Set<string>(
+      scope === 'parent_consolidated'
+        ? [partyId, ...detail.children.map((c) => c.id)]
+        : [partyId]
+    );
+
+    // Strictly ID-scoped filtering (never match by partyName)
+    const scopedInvoices = rawInvoices.filter((inv) => {
+      if (!inv.partyId || !includedPartyIds.has(inv.partyId)) return false;
+      if (options?.branchId && inv.branchId !== options.branchId) return false;
+      if (options?.gstRegistrationId && inv.gstRegistrationId !== options.gstRegistrationId) return false;
+      return true;
+    });
+
+    const scopedVouchers = rawVouchers.filter((v) => {
+      if (!v.partyId || !includedPartyIds.has(v.partyId)) return false;
+      if (options?.branchId && v.branchId !== options.branchId) return false;
+      if (options?.gstRegistrationId && v.gstRegistrationId !== options.gstRegistrationId) return false;
+      return true;
+    });
+
+    const ledger = buildHierarchicalLedger({
+      filter: {
+        scope,
+        partyId,
+        branchId: options?.branchId,
+        financialYear: options?.financialYear,
+        asOfDate: options?.asOfDate,
+      },
+      parties: allParties,
+      branches: allBranches,
+      invoices: scopedInvoices,
+      vouchers: scopedVouchers,
+      journalEntries,
+    });
+
+    const outstandingSummary = computeHierarchicalOutstanding({
+      partyId,
+      parties: allParties,
+      branches: allBranches,
+      invoices: rawInvoices.filter(
+        (inv) =>
+          inv.partyId === partyId ||
+          inv.parentPartyIdSnapshot === partyId ||
+          detail.children.some((c) => c.id === inv.partyId) ||
+          (detail.party.parentPartyId ? inv.partyId === detail.party.parentPartyId : false)
+      ),
+      vouchers: rawVouchers.filter(
+        (v) =>
+          v.partyId === partyId ||
+          v.parentPartyIdSnapshot === partyId ||
+          detail.children.some((c) => c.id === v.partyId) ||
+          (detail.party.parentPartyId ? v.partyId === detail.party.parentPartyId : false)
+      ),
+      journalEntries,
+      financialYear: options?.financialYear,
+      asOfDate: options?.asOfDate,
+    });
+
+    return {
+      ...detail,
+      invoices: scopedInvoices,
+      paymentVouchers: scopedVouchers,
+      ledger,
+      outstandingSummary,
+      appliedFilter: {
+        scope,
+        branchId: options?.branchId || null,
+        gstRegistrationId: options?.gstRegistrationId || null,
+        financialYear: options?.financialYear,
+        asOfDate: options?.asOfDate,
+      },
     };
   }
 
@@ -1540,6 +1852,8 @@ export class CustomerHierarchyService {
       .filter(([, ids]) => ids.length > 1)
       .map(([gstin, partyIds]) => ({ gstin, partyIds }));
 
+    const duplicateAndNameLinkedReport = await this.getDuplicateAndNameLinkedReport(businessId);
+
     return {
       existingPartiesCount: parties.length,
       updatedPartiesCount: parties.filter((p) => !p.legalName || !p.displayName).length,
@@ -1548,6 +1862,227 @@ export class CustomerHierarchyService {
       duplicateGstins,
       invalidRelationships,
       branchesAutoCreated: 0, // Strictly zero: shipping addresses must never become branches automatically
+      duplicateAndNameLinkedReport,
+    };
+  }
+
+  /**
+   * Non-destructive diagnostic reporting duplicate parties (e.g. customer + supplier entered separately)
+   * and unlinked or name-linked financial records. Never merges or mutates records without explicit approval.
+   */
+  public async getDuplicateAndNameLinkedReport(
+    businessId: string
+  ): Promise<DuplicateAndNameLinkedReport> {
+    const [parties, invoices, vouchers, cheques] = await Promise.all([
+      this.store.listParties(businessId),
+      this.store.listInvoices ? this.store.listInvoices(businessId) : Promise.resolve([]),
+      this.store.listPaymentVouchers ? this.store.listPaymentVouchers(businessId) : Promise.resolve([]),
+      this.store.listChequeRecords ? this.store.listChequeRecords(businessId) : Promise.resolve([]),
+    ]);
+
+    const partyById = new Map(parties.map((p) => [p.id, p]));
+    const byNormalizedName = new Map<string, HierarchicalParty[]>();
+    const byGstin = new Map<string, HierarchicalParty[]>();
+    const byPan = new Map<string, HierarchicalParty[]>();
+    const byPhone = new Map<string, HierarchicalParty[]>();
+
+    for (const p of parties) {
+      const nName = String(p.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (nName) {
+        const list = byNormalizedName.get(nName) || [];
+        list.push(p);
+        byNormalizedName.set(nName, list);
+      }
+      const g = String(p.gstin || '').trim().toUpperCase();
+      if (g) {
+        const list = byGstin.get(g) || [];
+        list.push(p);
+        byGstin.set(g, list);
+      }
+      const pan = String(p.pan || '').trim().toUpperCase();
+      if (pan) {
+        const list = byPan.get(pan) || [];
+        list.push(p);
+        byPan.set(pan, list);
+      }
+      const phone = String(p.phone || '').replace(/\D/g, '');
+      if (phone.length >= 10) {
+        const list = byPhone.get(phone.slice(-10)) || [];
+        list.push(p);
+        byPhone.set(phone.slice(-10), list);
+      }
+    }
+
+    const duplicatePartyGroups: DuplicatePartyGroup[] = [];
+    const seenGroupSignatures = new Set<string>();
+
+    const pushGroup = (
+      matchKey: string,
+      matchReason: DuplicatePartyGroup['matchReason'],
+      matched: HierarchicalParty[]
+    ) => {
+      if (matched.length < 2) return;
+      const sig = matched.map((m) => m.id).sort().join('|');
+      if (seenGroupSignatures.has(sig)) return;
+      seenGroupSignatures.add(sig);
+
+      const hasCustomer = matched.some((m) => m.type === 'customer' || m.dualRole);
+      const hasSupplier = matched.some((m) => m.type === 'supplier' || m.dualRole);
+      const suggestedDualRole = hasCustomer && hasSupplier;
+      const sorted = [...matched].sort((a, b) =>
+        (a.createdAt || a.id).localeCompare(b.createdAt || b.id)
+      );
+      const canonical = sorted[0];
+
+      duplicatePartyGroups.push({
+        matchKey,
+        matchReason,
+        parties: matched.map((m) => ({
+          id: m.id,
+          name: m.name,
+          type: m.type,
+          dualRole: Boolean(m.dualRole),
+          gstin: m.gstin,
+          pan: m.pan,
+          phone: m.phone,
+          status: m.status,
+        })),
+        suggestedCanonicalPartyId: canonical.id,
+        suggestedDualRole,
+        requiresUserApproval: true,
+        proposedAction: suggestedDualRole
+          ? `Propose merging ${matched.map((m) => m.id).join(', ')} into '${canonical.name}' (${canonical.id}) with dualRole=true after explicit user approval.`
+          : `Propose consolidating duplicate party records into canonical ID '${canonical.id}' after explicit user approval.`,
+      });
+    };
+
+    for (const [k, list] of byGstin.entries()) pushGroup(k, 'gstin', list);
+    for (const [k, list] of byPan.entries()) pushGroup(k, 'pan', list);
+    for (const [k, list] of byPhone.entries()) pushGroup(k, 'phone', list);
+    for (const [k, list] of byNormalizedName.entries()) pushGroup(k, 'normalized_name', list);
+
+    const nameLinkedOrUnlinkedRecords: NameLinkedRecordIssue[] = [];
+    const placeholderIds = new Set(['', 'walkin', 'walk-in', 'cash_party', 'cash', 'unknown']);
+
+    const checkRecord = (
+      recordType: NameLinkedRecordIssue['recordType'],
+      recordId: string,
+      referenceNumber: string,
+      date: string,
+      amount: number,
+      recordedPartyId?: string | null,
+      recordedPartyName?: string | null
+    ) => {
+      const pid = String(recordedPartyId || '').trim();
+      const pNameClean = String(recordedPartyName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      const byNameMatches = pNameClean ? byNormalizedName.get(pNameClean) || [] : [];
+      const suggested = byNameMatches.length === 1 ? byNameMatches[0] : undefined;
+
+      if (!pid || placeholderIds.has(pid.toLowerCase())) {
+        nameLinkedOrUnlinkedRecords.push({
+          recordType,
+          recordId,
+          referenceNumber,
+          date,
+          amount,
+          recordedPartyId: recordedPartyId || null,
+          recordedPartyName: recordedPartyName || null,
+          issueType: 'missing_or_placeholder_party_id',
+          suggestedPartyId: suggested?.id || null,
+          suggestedPartyName: suggested?.name || null,
+          requiresUserApproval: true,
+        });
+        return;
+      }
+
+      const linkedParty = partyById.get(pid);
+      if (!linkedParty) {
+        nameLinkedOrUnlinkedRecords.push({
+          recordType,
+          recordId,
+          referenceNumber,
+          date,
+          amount,
+          recordedPartyId: pid,
+          recordedPartyName: recordedPartyName || null,
+          issueType: 'dangling_party_id',
+          suggestedPartyId: suggested?.id || null,
+          suggestedPartyName: suggested?.name || null,
+          requiresUserApproval: true,
+        });
+        return;
+      }
+
+      if (
+        pNameClean &&
+        linkedParty.name.trim().toLowerCase().replace(/\s+/g, ' ') !== pNameClean &&
+        (!linkedParty.legalName || linkedParty.legalName.trim().toLowerCase().replace(/\s+/g, ' ') !== pNameClean)
+      ) {
+        nameLinkedOrUnlinkedRecords.push({
+          recordType,
+          recordId,
+          referenceNumber,
+          date,
+          amount,
+          recordedPartyId: pid,
+          recordedPartyName: recordedPartyName || null,
+          issueType: 'party_name_mismatch',
+          suggestedPartyId: suggested?.id || linkedParty.id,
+          suggestedPartyName: suggested?.name || linkedParty.name,
+          requiresUserApproval: true,
+        });
+      }
+    };
+
+    for (const inv of invoices) {
+      checkRecord(
+        'invoice',
+        inv.id,
+        inv.invoiceNumber,
+        inv.date,
+        Number(inv.grandTotal || 0),
+        inv.partyId,
+        (inv as any).party?.name || (inv as any).partyName || null
+      );
+    }
+
+    for (const v of vouchers) {
+      checkRecord(
+        'payment_voucher',
+        v.id,
+        v.voucherNumber,
+        v.date,
+        Number(v.amount || 0),
+        v.partyId,
+        v.partyName || null
+      );
+    }
+
+    for (const ch of cheques) {
+      checkRecord(
+        'cheque_record',
+        ch.id,
+        ch.chequeNumber,
+        ch.chequeDate,
+        Number(ch.amount || 0),
+        ch.partyId,
+        ch.partyName || null
+      );
+    }
+
+    const crossRoleDuplicateCount = duplicatePartyGroups.filter((g) => g.suggestedDualRole).length;
+
+    return {
+      businessId,
+      generatedAt: new Date().toISOString(),
+      autoMergedCount: 0,
+      duplicatePartyGroups,
+      nameLinkedOrUnlinkedRecords,
+      summary: {
+        duplicateGroupCount: duplicatePartyGroups.length,
+        crossRoleDuplicateCount,
+        unlinkedOrNameLinkedRecordCount: nameLinkedOrUnlinkedRecords.length,
+      },
     };
   }
 

@@ -7,7 +7,7 @@ import type {
   Party,
   StockMovement,
 } from '../shared-types';
-import type { PaymentVoucher } from '../shared-types';
+import type { PaymentVoucher, Warehouse } from '../shared-types';
 import type { BusinessRole } from '../shared-types';
 import type {
   ClientBusinessAccess,
@@ -87,6 +87,7 @@ export interface MobileBootstrapPayload {
   settingsPayload: Record<string, any> | null;
   parties: Party[];
   items: Item[];
+  warehouses?: Warehouse[];
   invoices: Invoice[];
   expenses: Expense[];
   paymentVouchers: PaymentVoucher[];
@@ -226,6 +227,57 @@ export function createBazaarApiClient(config: ApiClientConfig) {
   }
 
   return {
+    // Authentication, Username Resolution & Workspace Provisioning
+    loginWithIdentifier: (identifier: string, password: string) =>
+      request<{
+        session: {
+          access_token: string;
+          refresh_token: string;
+          expires_at?: number;
+          expires_in?: number;
+          token_type?: string;
+        };
+        user: { id: string; email?: string | null };
+      }>('POST', '/api/auth/login', {
+        body: { identifier, password },
+        skipAuth: true,
+      }),
+
+    checkUsernameAvailability: (username: string) =>
+      request<{ username: string; valid: boolean; available: boolean; error?: string }>(
+        'GET',
+        `/api/auth/check-username?username=${encodeURIComponent(username)}`,
+        { skipAuth: true }
+      ),
+
+    ensureWorkspace: (payload?: {
+      fullName?: string;
+      businessName?: string;
+      username?: string;
+      inviteToken?: string | null;
+    }) =>
+      request<{
+        status: 'ready' | 'pending_invitation' | 'requires_selection';
+        created: boolean;
+        businesses: Array<{
+          businessId: string;
+          name: string;
+          role: BusinessRole;
+          isOwner: boolean;
+          isActiveContext: boolean;
+        }>;
+        activeBusinessId: string | null;
+        role: BusinessRole | null;
+        pendingInvitations: Array<{
+          id: string;
+          businessId: string;
+          businessName: string;
+          assignedRole: string;
+          expiresAt: string;
+        }>;
+        username?: string | null;
+      }>('POST', '/api/auth/ensure-workspace', { body: payload || {} }),
+
     // Business Directory & Switching
     listBusinesses: () =>
       request<{
@@ -319,6 +371,34 @@ export function createBazaarApiClient(config: ApiClientConfig) {
         groups: CustomerGroup[];
         children: any[];
       }>('GET', `/api/customers/${encodeURIComponent(partyId)}`),
+
+    getCustomerWorkspace: (
+      partyId: string,
+      options?: {
+        scope?: 'entity' | 'branch' | 'parent_consolidated';
+        branchId?: string;
+        gstRegistrationId?: string;
+      }
+    ) => {
+      const qs = new URLSearchParams();
+      if (options?.scope) qs.set('scope', options.scope);
+      if (options?.branchId) qs.set('branchId', options.branchId);
+      if (options?.gstRegistrationId) qs.set('gstRegistrationId', options.gstRegistrationId);
+      const q = qs.toString();
+      return request<{
+        party: any;
+        parent: any;
+        branches: CustomerBranch[];
+        gstRegistrations: PartyGstRegistration[];
+        contacts: PartyContact[];
+        groups: CustomerGroup[];
+        children: any[];
+        invoices: Invoice[];
+        paymentVouchers: PaymentVoucher[];
+        ledger: any;
+        outstandingSummary: any;
+      }>('GET', `/api/customers/${encodeURIComponent(partyId)}/workspace${q ? `?${q}` : ''}`);
+    },
 
     listCustomerGroups: () =>
       request<{ groups: CustomerGroup[] }>('GET', '/api/customers/groups'),

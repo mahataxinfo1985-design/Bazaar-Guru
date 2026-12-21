@@ -154,15 +154,18 @@ function extractRequestedBusinessId(req: AuthenticatedRequest): {
 } {
   const headerVal =
     typeof req.headers['x-business-id'] === 'string' ? req.headers['x-business-id'].trim() : '';
+  const queryVal =
+    typeof req.query?.businessId === 'string' ? req.query.businessId.trim() : '';
   const bodyVal =
     req.body && !Buffer.isBuffer(req.body) && typeof req.body.businessId === 'string'
       ? req.body.businessId.trim()
       : '';
 
-  if (headerVal && bodyVal && headerVal !== bodyVal) {
+  const provided = Array.from(new Set([headerVal, queryVal, bodyVal].filter(Boolean)));
+  if (provided.length > 1) {
     return { conflict: true };
   }
-  return { value: headerVal || bodyVal || undefined };
+  return { value: provided[0] || undefined };
 }
 
 /**

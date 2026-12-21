@@ -24,7 +24,7 @@ interface PartiesViewProps {
   onEditParty?: (party: HierarchicalParty) => void;
   onInspectParty?: (party: HierarchicalParty) => void;
   onViewLedger: (party: Party) => void;
-  onRecordPayment: (party: Party) => void;
+  onRecordPayment: (party: Party, direction?: 'payment_in' | 'payment_out') => void;
   onExportHierarchy?: () => void;
 }
 
@@ -58,7 +58,7 @@ export default function PartiesView({
 
   const filteredParties = useMemo(() => {
     return parties
-      .filter((p) => p.type === activeType || (activeType === 'supplier' && p.dualRole))
+      .filter((p) => p.type === activeType || Boolean(p.dualRole))
       .filter((p) => {
         const st = p.status || (p.isActive === false ? 'inactive' : 'active');
         if (statusFilter === 'all') return true;
@@ -205,6 +205,11 @@ export default function PartiesView({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <h4 className="font-bold text-[#12263A] text-sm truncate">{p.name}</h4>
+                        {p.dualRole && (
+                          <span className="px-1.5 py-0.5 rounded-sm text-[10px] font-semibold bg-[#FFF8EC] text-[#E0771A] border border-[#E0771A]/30">
+                            Dual Role
+                          </span>
+                        )}
                         {p.status === 'inactive' && (
                           <span className="px-1.5 py-0.5 rounded-sm text-[10px] font-semibold bg-[#FDECEC] text-[#C23B3B]">
                             Inactive
@@ -284,7 +289,7 @@ export default function PartiesView({
                         className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E8DFCF] bg-white hover:bg-[#FFFBF3] text-xs font-semibold text-[#12263A] transition cursor-pointer"
                       >
                         <Building2 size={13} />
-                        <span>Details & Branches</span>
+                        <span>Open Workspace</span>
                       </button>
                     )}
                     <button
@@ -295,7 +300,7 @@ export default function PartiesView({
                       <span>View Statement</span>
                     </button>
                     <button
-                      onClick={() => onRecordPayment(p)}
+                      onClick={() => onRecordPayment(p, activeType === 'supplier' ? 'payment_out' : 'payment_in')}
                       className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg border border-[#1E8E5A]/30 bg-[#E6F6EE] hover:bg-[#1E8E5A]/15 text-xs font-semibold text-[#1E8E5A] transition cursor-pointer"
                     >
                       <IndianRupee size={13} />

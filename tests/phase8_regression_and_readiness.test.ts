@@ -469,6 +469,7 @@ function createPhase8MobileStore(parityStore: InMemoryParityStore, customerStore
       return parityStore.saveStockMovement(b, m);
     },
     listBankAccounts: (b) => parityStore.listBankAccounts(b),
+    listWarehouses: (b) => parityStore.listWarehouses(b),
     listAccountingPeriods: (b) => parityStore.listAccountingPeriods(b),
     listBatches: (b) => parityStore.listBatches(b),
     upsertPushToken: async (r) => r,
@@ -858,6 +859,7 @@ describe('Phase 8 Final Regression, Parity, Security, Backup & Performance Suite
     // --- Scenario B: Complete Sales Cycle (Invoice -> Stock decrement -> Partial & Final Payments -> Ledger -> Mobile Parity) ---
     const saleInvRes = await api('POST', '/api/mobile/invoices', 'tok-owner', {
       type: 'Tax Invoice',
+      invoiceMode: 'inventory_linked',
       date: '2026-06-10',
       partyId: 'p8_cust',
       partyName: 'Western Infra Pvt Ltd',
@@ -915,6 +917,7 @@ describe('Phase 8 Final Regression, Parity, Security, Backup & Performance Suite
     // --- Scenario C: Purchase Cycle (Purchase -> Payment Out -> Purchase Return) ---
     const purchRes = await api('POST', '/api/mobile/invoices', 'tok-owner', {
       type: 'Purchase Invoice',
+      invoiceMode: 'inventory_linked',
       date: '2026-06-14',
       partyId: 'p8_sup',
       partyName: 'Karnataka Semiconductors',
@@ -956,6 +959,7 @@ describe('Phase 8 Final Regression, Parity, Security, Backup & Performance Suite
 
     const prRes = await api('POST', '/api/mobile/invoices', 'tok-owner', {
       type: 'Purchase Return',
+      invoiceMode: 'inventory_linked',
       date: '2026-06-16',
       partyId: 'p8_sup',
       partyName: 'Karnataka Semiconductors',
@@ -1235,6 +1239,7 @@ describe('Phase 8 Final Regression, Parity, Security, Backup & Performance Suite
 
     const payload = {
       type: 'Tax Invoice',
+      invoiceMode: 'inventory_linked',
       date: '2026-06-20',
       partyId: 'p8_cust',
       partyName: 'Western Infra Pvt Ltd',

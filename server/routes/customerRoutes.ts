@@ -70,6 +70,20 @@ export function createCustomerRouter(options?: {
   );
 
   router.get(
+    '/duplicates-report',
+    requireAuth,
+    requirePermission('view', 'customers'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const report = await service.getDuplicateAndNameLinkedReport(req.businessId!);
+        return res.status(200).json({ report });
+      } catch (err) {
+        return handleCustomerError(res, err);
+      }
+    }
+  );
+
+  router.get(
     '/export',
     requireAuth,
     requirePermission('export', 'customers'),
@@ -219,6 +233,40 @@ export function createCustomerRouter(options?: {
       try {
         const customer = await service.createCustomer(req.businessId!, req.body || {});
         return res.status(201).json({ customer });
+      } catch (err) {
+        return handleCustomerError(res, err);
+      }
+    }
+  );
+
+  router.get(
+    '/:id/workspace',
+    requireAuth,
+    requirePermission('view', 'customers'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const scopeParam = typeof req.query.scope === 'string' ? req.query.scope : undefined;
+        const branchId = typeof req.query.branchId === 'string' && req.query.branchId.trim()
+          ? req.query.branchId.trim()
+          : undefined;
+        const gstRegistrationId =
+          typeof req.query.gstRegistrationId === 'string' && req.query.gstRegistrationId.trim()
+            ? req.query.gstRegistrationId.trim()
+            : undefined;
+        const financialYear = typeof req.query.fy === 'string' ? req.query.fy : undefined;
+        const asOfDate = typeof req.query.asOfDate === 'string' ? req.query.asOfDate : undefined;
+
+        const workspace = await service.getCustomerWorkspace(req.businessId!, req.params.id, {
+          scope:
+            scopeParam === 'parent_consolidated' || scopeParam === 'branch' || scopeParam === 'entity'
+              ? scopeParam
+              : undefined,
+          branchId,
+          gstRegistrationId,
+          financialYear,
+          asOfDate,
+        });
+        return res.status(200).json(workspace);
       } catch (err) {
         return handleCustomerError(res, err);
       }

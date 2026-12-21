@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, IndianRupee, Calendar, FileText, CheckCircle2 } from 'lucide-react';
 import { Party, Invoice, PaymentMode } from '../../types';
 import { Account, PaymentVoucher, PaymentAllocation } from '../../types/accounting';
@@ -41,10 +41,27 @@ export default function PaymentVoucherModal({
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    if (!isOpen) return;
+    setType(initialType);
+    setPartyId(preselectedPartyId || '');
+    setError('');
+    if (preselectedInvoiceId) {
+      const target = invoices.find((inv) => inv.id === preselectedInvoiceId);
+      if (target && target.balanceDue > 0) {
+        setAmount(target.balanceDue);
+        return;
+      }
+    }
+    setAmount(0);
+  }, [isOpen, initialType, preselectedPartyId, preselectedInvoiceId]);
+
   if (!isOpen) return null;
 
   const relevantParties = parties.filter((p) =>
-    type === 'payment_in' ? p.type === 'customer' : p.type === 'supplier'
+    type === 'payment_in'
+      ? p.type === 'customer' || Boolean((p as any).dualRole)
+      : p.type === 'supplier' || Boolean((p as any).dualRole)
   );
 
   // Unpaid invoices for this party

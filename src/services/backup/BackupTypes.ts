@@ -35,6 +35,8 @@ export interface UnifiedRestorePreview extends RestorePreviewResult {
   };
   idMappingsCount?: number;
   parsedBackup?: BusinessBackupV3;
+  serverEncryptedContentBase64?: string;
+  serverFileName?: string;
 }
 
 export interface UnifiedRestoreReport extends RestoreExecutionResult {
