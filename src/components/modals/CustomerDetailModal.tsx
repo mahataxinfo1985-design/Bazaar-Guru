@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   Building2,
@@ -13,9 +13,17 @@ import {
   AlertCircle,
   Edit3,
   Link2Off,
+  Receipt,
+  IndianRupee,
+  BookOpen,
+  Power,
+  Eye,
 } from 'lucide-react';
 import LucidTabBar from '../shared/LucidTabBar';
 import { INDIAN_STATES } from '../../utils/gstEngine';
+import { Invoice } from '../../types';
+import { JournalEntry, PaymentVoucher } from '../../types/accounting';
+import { buildHierarchicalLedger, LedgerScopeMode } from '../../services/accounting/hierarchicalLedger';
 import {
   CustomerBranch,
   CustomerGroup,
@@ -26,7 +34,7 @@ import {
 } from '../../types/hierarchy';
 import { GSTRegistrationType } from '../../types/workspace';
 import {
-  CustomerDetailDTO,
+  CustomerWorkspaceDTO,
   addPartyContact,
   addPartyGstRegistration,
   archiveCustomerBranch,
@@ -34,9 +42,10 @@ import {
   assignPartyToGroup,
   createCustomerBranch,
   createCustomerGroup,
-  getCustomerHierarchyDetail,
+  getCustomerWorkspace,
   removePartyFromGroup,
   updateCustomerBranch,
+  updateHierarchicalCustomer,
   updatePartyContact,
   updatePartyGstRegistration,
 } from '../../services/parties/customerHierarchyClient';
@@ -46,27 +55,55 @@ interface CustomerDetailModalProps {
   party: HierarchicalParty | null;
   allParties: HierarchicalParty[];
   allGroups: CustomerGroup[];
+  invoices?: Invoice[];
+  paymentVouchers?: PaymentVoucher[];
+  journalEntries?: JournalEntry[];
   onClose: () => void;
   onEditParty: (party: HierarchicalParty) => void;
+  onCreateInvoice?: (party: HierarchicalParty, branchId?: string, gstRegistrationId?: string) => void;
+  onRecordPayment?: (party: HierarchicalParty, direction: 'payment_in' | 'payment_out') => void;
+  onViewLedger?: (party: HierarchicalParty) => void;
+  onViewInvoice?: (invoice: Invoice) => void;
+  onToggleStatus?: (party: HierarchicalParty, nextStatus: 'active' | 'inactive') => Promise<void> | void;
   onRefreshHierarchy: () => void;
 }
 
-type DetailTab = 'overview' | 'hierarchy' | 'branches' | 'gst' | 'contacts' | 'groups';
+type DetailTab =
+  | 'overview'
+  | 'transactions'
+  | 'payments'
+  | 'ledger'
+  | 'hierarchy'
+  | 'branches'
+  | 'gst'
+  | 'contacts'
+  | 'groups';
 
 export default function CustomerDetailModal({
   isOpen,
   party,
   allParties,
   allGroups,
+  invoices = [],
+  paymentVouchers = [],
+  journalEntries = [],
   onClose,
   onEditParty,
+  onCreateInvoice,
+  onRecordPayment,
+  onViewLedger,
+  onViewInvoice,
+  onToggleStatus,
   onRefreshHierarchy,
 }: CustomerDetailModalProps) {
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
-  const [detail, setDetail] = useState<CustomerDetailDTO | null>(null);
+  const [detail, setDetail] = useState<CustomerWorkspaceDTO | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [ledgerScope, setLedgerScope] = useState<LedgerScopeMode>('entity');
+  const [filterBranchId, setFilterBranchId] = useState<string>('');
+  const [filterGstRegId, setFilterGstRegId] = useState<string>('');
 
   // Form states
   const [selectedParentId, setSelectedParentId] = useState('');
@@ -101,28 +138,98 @@ export default function CustomerDetailModal({
   const [newGroupName, setNewGroupName] = useState('');
   const [selectedGroupId, setSelectedGroupId] = useState('');
 
-  const loadDetail = async () => {
+  const buildLocalFallbackWorkspace = (
+    targetParty: HierarchicalParty,
+    scope: LedgerScopeMode,
+    brId: string,
+    gstId: string
+  ): CustomerWorkspaceDTO => {
+    const children = allParties.filter((p) => p.parentPartyId === targetParty.id);
+    const parent = targetParty.parentPartyId
+      ? allParties.find((p) => p.id === targetParty.parentPartyId) || null
+      : null;
+    const allowedPartyIds = new Set(
+      scope === 'parent_consolidated' ? [targetParty.id, ...children.map((c) => c.id)] : [targetParty.id]
+    );
+    const scopedInv = invoices.filter(
+      (inv) =>
+        inv.partyId &&
+        allowedPartyIds.has(inv.partyId) &&
+        (!brId || inv.branchId === brId) &&
+        (!gstId || inv.gstRegistrationId === gstId)
+    );
+    const scopedPay = paymentVouchers.filter(
+      (v) =>
+        v.partyId &&
+        allowedPartyIds.has(v.partyId) &&
+        (!brId || v.branchId === brId) &&
+        (!gstId || v.gstRegistrationId === gstId)
+    );
+    const fallbackLedger = buildHierarchicalLedger({
+      filter: { scope: brId ? 'branch' : scope === 'branch' ? 'entity' : scope, partyId: targetParty.id, branchId: brId || undefined },
+      parties: allParties,
+      branches: [],
+      invoices: scopedInv,
+      vouchers: scopedPay,
+      journalEntries,
+    });
+    return {
+      party: targetParty,
+      parent,
+      children,
+      groups: [],
+      branches: [],
+      gstRegistrations: [],
+      contacts: [],
+      invoices: scopedInv,
+      paymentVouchers: scopedPay,
+      ledger: fallbackLedger,
+      outstandingSummary: {
+        partyId: targetParty.id,
+        partyName: targetParty.name,
+        scopeType: children.length > 0 ? 'parent_group' : targetParty.parentPartyId ? 'child_entity' : 'standalone',
+        consolidatedNetReceivable: fallbackLedger.netReceivableSigned,
+        parentStandaloneReceivable: fallbackLedger.netReceivableSigned,
+        childrenTotalReceivable: 0,
+        totalInvoiced: fallbackLedger.totalInvoiced,
+        totalPaid: fallbackLedger.totalPaid,
+        unallocatedToBranchNet: fallbackLedger.netReceivableSigned,
+        entityBreakdown: [],
+        branchBreakdown: [],
+      },
+      appliedFilter: {
+        scope: brId ? 'branch' : scope,
+        branchId: brId || null,
+        gstRegistrationId: gstId || null,
+      },
+    };
+  };
+
+  const loadDetail = async (
+    scopeOverride?: LedgerScopeMode,
+    branchOverride?: string,
+    gstOverride?: string
+  ) => {
     if (!party) return;
+    const effScope = scopeOverride ?? ledgerScope;
+    const effBranch = branchOverride ?? filterBranchId;
+    const effGst = gstOverride ?? filterGstRegId;
     setLoading(true);
     setError('');
     try {
-      const data = await getCustomerHierarchyDetail(party.id);
+      const data = await getCustomerWorkspace(party.id, {
+        scope: effBranch ? 'branch' : effScope,
+        branchId: effBranch || undefined,
+        gstRegistrationId: effGst || undefined,
+      });
       setDetail(data);
       setSelectedParentId(data.party.parentPartyId || '');
     } catch (err: any) {
-      // Graceful fallback to local party view if party has not synced to normalized tables yet
-      setDetail({
-        party,
-        parent: party.parentPartyId
-          ? allParties.find((p) => p.id === party.parentPartyId) || null
-          : null,
-        children: allParties.filter((p) => p.parentPartyId === party.id),
-        groups: [],
-        branches: [],
-        gstRegistrations: [],
-        contacts: [],
-      });
-      setError(err?.message || 'Unable to load remote hierarchy details.');
+      // Graceful fallback to strictly ID-filtered local view when offline or remote record is queued
+      setDetail(buildLocalFallbackWorkspace(party, effScope, effBranch, effGst));
+      if (!String(err?.message || '').includes('Failed to fetch')) {
+        setError(err?.message || 'Showing local workspace snapshot.');
+      }
     } finally {
       setLoading(false);
     }
@@ -131,15 +238,53 @@ export default function CustomerDetailModal({
   useEffect(() => {
     if (isOpen && party) {
       setActiveTab('overview');
+      setLedgerScope('entity');
+      setFilterBranchId('');
+      setFilterGstRegId('');
       setNotice('');
       setError('');
-      loadDetail();
+      loadDetail('entity', '', '');
     }
   }, [isOpen, party?.id]);
 
-  if (!isOpen || !party) return null;
-
   const activeParty = detail?.party || party;
+  const partyBranches = detail?.branches || [];
+  const partyGstRegs = detail?.gstRegistrations || [];
+
+  const workspaceInvoices = useMemo(() => {
+    const source = detail?.invoices || [];
+    return source.filter((inv) => {
+      if (!activeParty) return false;
+      const validPartyIds = new Set(
+        ledgerScope === 'parent_consolidated'
+          ? [activeParty.id, ...(detail?.children || []).map((c) => c.id)]
+          : [activeParty.id]
+      );
+      if (!inv.partyId || !validPartyIds.has(inv.partyId)) return false;
+      if (filterBranchId && inv.branchId !== filterBranchId) return false;
+      if (filterGstRegId && inv.gstRegistrationId !== filterGstRegId) return false;
+      return true;
+    });
+  }, [detail, activeParty?.id, ledgerScope, filterBranchId, filterGstRegId]);
+
+  const workspacePayments = useMemo(() => {
+    const source = detail?.paymentVouchers || [];
+    return source.filter((v) => {
+      if (!activeParty) return false;
+      const validPartyIds = new Set(
+        ledgerScope === 'parent_consolidated'
+          ? [activeParty.id, ...(detail?.children || []).map((c) => c.id)]
+          : [activeParty.id]
+      );
+      if (!v.partyId || !validPartyIds.has(v.partyId)) return false;
+      if (filterBranchId && v.branchId !== filterBranchId) return false;
+      if (filterGstRegId && v.gstRegistrationId !== filterGstRegId) return false;
+      return true;
+    });
+  }, [detail, activeParty?.id, ledgerScope, filterBranchId, filterGstRegId]);
+
+  if (!isOpen || !party || !activeParty) return null;
+
   const eligibleParents = allParties.filter(
     (p) =>
       p.id !== activeParty.id &&
@@ -197,13 +342,70 @@ export default function CustomerDetailModal({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onCreateInvoice && activeParty.status !== 'inactive' && (activeParty.type === 'customer' || activeParty.dualRole) && (
+              <button
+                type="button"
+                onClick={() => onCreateInvoice(activeParty, filterBranchId || undefined, filterGstRegId || undefined)}
+                className="flex items-center gap-1 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] px-3 py-1.5 text-xs font-semibold text-white transition cursor-pointer"
+              >
+                <Receipt size={13} /> New Invoice
+              </button>
+            )}
+            {onRecordPayment && (
+              <button
+                type="button"
+                onClick={() =>
+                  onRecordPayment(
+                    activeParty,
+                    activeParty.type === 'supplier' ? 'payment_out' : 'payment_in'
+                  )
+                }
+                className="flex items-center gap-1 rounded-lg border border-[#1E8E5A]/30 bg-[#E6F6EE] hover:bg-[#1E8E5A]/15 px-3 py-1.5 text-xs font-semibold text-[#1E8E5A] transition cursor-pointer"
+              >
+                <IndianRupee size={13} /> {activeParty.type === 'supplier' ? 'Pay' : 'Receive Payment'}
+              </button>
+            )}
+            {onViewLedger && (
+              <button
+                type="button"
+                onClick={() => onViewLedger(activeParty)}
+                className="flex items-center gap-1 rounded-lg border border-[#E8DFCF] bg-white hover:bg-[#EAF5FD] px-3 py-1.5 text-xs font-semibold text-[#1F86CC] transition cursor-pointer"
+              >
+                <BookOpen size={13} /> Statement
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onEditParty(activeParty)}
-              className="flex items-center gap-1.5 rounded-lg border border-[#E8DFCF] bg-white hover:bg-[#EAF5FD] px-3 py-1.5 text-xs font-semibold text-[#1F86CC] transition cursor-pointer"
+              className="flex items-center gap-1 rounded-lg border border-[#E8DFCF] bg-white hover:bg-[#EAF5FD] px-3 py-1.5 text-xs font-semibold text-[#12263A] transition cursor-pointer"
             >
-              <Edit3 size={13} /> Edit Party
+              <Edit3 size={13} /> Edit
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                runAction(async () => {
+                  const nextStatus = activeParty.status === 'inactive' ? 'active' : 'inactive';
+                  try {
+                    await updateHierarchicalCustomer(activeParty.id, { status: nextStatus });
+                  } catch {
+                    // Fallback to caller handler when local-only/offline
+                  }
+                  if (onToggleStatus) {
+                    await onToggleStatus(activeParty, nextStatus);
+                  }
+                }, activeParty.status === 'inactive' ? 'Customer reactivated.' : 'Customer marked inactive.')
+              }
+              className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                activeParty.status === 'inactive'
+                  ? 'border-[#1E8E5A]/30 bg-[#E6F6EE] text-[#1E8E5A]'
+                  : 'border-[#C23B3B]/30 bg-[#FDECEC] text-[#C23B3B]'
+              }`}
+              title={activeParty.status === 'inactive' ? 'Reactivate Customer' : 'Deactivate Customer'}
+            >
+              <Power size={13} />
+              <span>{activeParty.status === 'inactive' ? 'Activate' : 'Deactivate'}</span>
             </button>
             <button
               type="button"
@@ -223,14 +425,70 @@ export default function CustomerDetailModal({
             onChange={(id) => setActiveTab(id as DetailTab)}
             tabs={[
               { id: 'overview', label: 'Overview' },
+              { id: 'transactions', label: `Invoices (${workspaceInvoices.length})` },
+              { id: 'payments', label: `Payments (${workspacePayments.length})` },
+              { id: 'ledger', label: 'Ledger' },
               { id: 'hierarchy', label: `Hierarchy (${detail?.children.length || 0})` },
               { id: 'branches', label: `Branches (${detail?.branches.length || 0})` },
-              { id: 'gst', label: `GST Registrations (${detail?.gstRegistrations.length || 0})` },
+              { id: 'gst', label: `GSTINs (${detail?.gstRegistrations.length || 0})` },
               { id: 'contacts', label: `Contacts (${detail?.contacts.length || 0})` },
               { id: 'groups', label: `Groups (${detail?.groups.length || 0})` },
             ]}
           />
         </div>
+
+        {/* Customer-Scoped Branch / GSTIN Context Filter */}
+        {(partyBranches.length > 0 || partyGstRegs.length > 0 || (detail?.children.length || 0) > 0) && (
+          <div className="px-6 py-2 bg-[#FFFBF3] border-b border-[#E8DFCF] flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-[#3E5368]">Workspace Scope:</span>
+            <select
+              value={filterBranchId ? `branch:${filterBranchId}` : ledgerScope}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v.startsWith('branch:')) {
+                  const brId = v.slice('branch:'.length);
+                  setFilterBranchId(brId);
+                  setLedgerScope('branch');
+                  loadDetail('branch', brId, filterGstRegId);
+                } else {
+                  const sc = (v === 'parent_consolidated' ? 'parent_consolidated' : 'entity') as LedgerScopeMode;
+                  setFilterBranchId('');
+                  setLedgerScope(sc);
+                  loadDetail(sc, '', filterGstRegId);
+                }
+              }}
+              className="rounded-lg border border-[#E8DFCF] bg-white px-2.5 py-1 text-xs text-[#12263A]"
+            >
+              <option value="entity">This Customer Only ({activeParty.name})</option>
+              {(detail?.children.length || 0) > 0 && (
+                <option value="parent_consolidated">Consolidated Family ({1 + (detail?.children.length || 0)} entities)</option>
+              )}
+              {partyBranches.map((br) => (
+                <option key={br.id} value={`branch:${br.id}`}>
+                  Branch: {br.branchName} ({br.state})
+                </option>
+              ))}
+            </select>
+            {partyGstRegs.length > 0 && (
+              <select
+                value={filterGstRegId}
+                onChange={(e) => {
+                  const gId = e.target.value;
+                  setFilterGstRegId(gId);
+                  loadDetail(ledgerScope, filterBranchId, gId);
+                }}
+                className="rounded-lg border border-[#E8DFCF] bg-white px-2.5 py-1 text-xs text-[#12263A]"
+              >
+                <option value="">All Customer GSTINs</option>
+                {partyGstRegs.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    GSTIN: {g.gstin}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        )}
 
         {/* Body */}
         <div className="p-6 overflow-y-auto space-y-4 flex-1 bg-white">
@@ -255,48 +513,313 @@ export default function CustomerDetailModal({
             <>
               {/* OVERVIEW TAB */}
               {activeTab === 'overview' && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="rounded-xl border border-[#E8DFCF] bg-[#FFFBF3] p-4 space-y-2 text-xs">
-                    <h3 className="font-bold text-[#12263A] uppercase tracking-wider text-[11px]">
-                      Identity & Tax Profile
-                    </h3>
-                    <div className="grid grid-cols-2 gap-y-1.5 text-[#3E5368]">
-                      <span>Commercial Name:</span>
-                      <span className="font-semibold text-[#12263A]">{activeParty.name}</span>
-                      <span>Legal Entity Name:</span>
-                      <span className="font-semibold text-[#12263A]">{activeParty.legalName || activeParty.name}</span>
-                      <span>PAN:</span>
-                      <span className="font-mono text-[#12263A]">{activeParty.pan || 'N/A'}</span>
-                      <span>Primary GSTIN:</span>
-                      <span className="font-mono text-[#12263A]">{activeParty.gstin || 'Unregistered'}</span>
-                      <span>Dual Role:</span>
-                      <span className="font-semibold text-[#12263A]">
-                        {activeParty.dualRole ? 'Customer & Supplier' : activeParty.type === 'customer' ? 'Customer' : 'Supplier'}
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                    <div className="rounded-xl border border-[#E8DFCF] bg-[#FFFBF3] p-3">
+                      <span className="text-[11px] text-[#3E5368] block">Closing Balance</span>
+                      <span className="text-base font-bold text-[#E0771A] tabular-nums">
+                        ₹{Number(detail?.ledger?.closingBalance ?? Math.abs(activeParty.outstandingBalance || 0)).toLocaleString('en-IN')}{' '}
+                        <span className="text-[11px] font-semibold">
+                          ({detail?.ledger?.closingBalanceType || (activeParty.type === 'supplier' ? 'Cr' : 'Dr')})
+                        </span>
+                      </span>
+                    </div>
+                    <div className="rounded-xl border border-[#E8DFCF] bg-white p-3">
+                      <span className="text-[11px] text-[#3E5368] block">Total Billed</span>
+                      <span className="text-base font-bold text-[#12263A] tabular-nums">
+                        ₹{Number(detail?.ledger?.totalInvoiced ?? 0).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                    <div className="rounded-xl border border-[#E8DFCF] bg-white p-3">
+                      <span className="text-[11px] text-[#3E5368] block">Total Paid / Received</span>
+                      <span className="text-base font-bold text-[#1E8E5A] tabular-nums">
+                        ₹{Number(detail?.ledger?.totalPaid ?? 0).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                    <div className="rounded-xl border border-[#E8DFCF] bg-white p-3">
+                      <span className="text-[11px] text-[#3E5368] block">Credit Terms</span>
+                      <span className="text-sm font-bold text-[#12263A]">
+                        {activeParty.creditLimit && activeParty.creditLimit > 0
+                          ? `₹${activeParty.creditLimit.toLocaleString('en-IN')}`
+                          : 'No Limit'}{' '}
+                        • {activeParty.creditPeriodDays ?? 30}d
                       </span>
                     </div>
                   </div>
 
-                  <div className="rounded-xl border border-[#E8DFCF] bg-[#FFFBF3] p-4 space-y-2 text-xs">
-                    <h3 className="font-bold text-[#12263A] uppercase tracking-wider text-[11px]">
-                      Relationship & Address Summary
-                    </h3>
-                    <div className="grid grid-cols-2 gap-y-1.5 text-[#3E5368]">
-                      <span>Parent Entity:</span>
-                      <span className="font-semibold text-[#12263A]">{detail?.parent?.name || 'None (Top-Level)'}</span>
-                      <span>Child Customers:</span>
-                      <span className="font-semibold text-[#12263A]">{detail?.children.length || 0}</span>
-                      <span>Active Branches:</span>
-                      <span className="font-semibold text-[#12263A]">
-                        {detail?.branches.filter((b) => b.isActive).length || 0}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="rounded-xl border border-[#E8DFCF] bg-[#FFFBF3] p-4 space-y-2 text-xs">
+                      <h3 className="font-bold text-[#12263A] uppercase tracking-wider text-[11px]">
+                        Identity, Contact & Tax Profile
+                      </h3>
+                      <div className="grid grid-cols-2 gap-y-1.5 text-[#3E5368]">
+                        <span>Commercial Name:</span>
+                        <span className="font-semibold text-[#12263A]">{activeParty.name}</span>
+                        <span>Legal / Display:</span>
+                        <span className="font-semibold text-[#12263A]">
+                          {activeParty.legalName || activeParty.name}
+                          {activeParty.displayName && activeParty.displayName !== activeParty.name
+                            ? ` (${activeParty.displayName})`
+                            : ''}
+                        </span>
+                        <span>Phone / Email:</span>
+                        <span className="font-medium text-[#12263A] truncate">
+                          {activeParty.phone || 'N/A'} {activeParty.email ? `• ${activeParty.email}` : ''}
+                        </span>
+                        <span>PAN / GST Type:</span>
+                        <span className="font-mono text-[#12263A]">
+                          {activeParty.pan || 'N/A'} • {activeParty.registrationType || 'regular'}
+                        </span>
+                        <span>Primary GSTIN:</span>
+                        <span className="font-mono text-[#12263A]">{activeParty.gstin || 'Unregistered'}</span>
+                        <span>Role Mode:</span>
+                        <span className="font-semibold text-[#12263A]">
+                          {activeParty.dualRole
+                            ? 'Customer & Supplier (Dual Role)'
+                            : activeParty.type === 'customer'
+                            ? 'Customer'
+                            : 'Supplier'}
+                        </span>
+                        <span>Opening Balance:</span>
+                        <span className="font-semibold text-[#12263A]">
+                          ₹{Number(activeParty.openingBalance || 0).toLocaleString('en-IN')} (
+                          {activeParty.openingBalanceType === 'credit' ? 'Cr' : 'Dr'})
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-[#E8DFCF] bg-[#FFFBF3] p-4 space-y-2 text-xs">
+                      <h3 className="font-bold text-[#12263A] uppercase tracking-wider text-[11px]">
+                        Relationship, Policy & Addresses
+                      </h3>
+                      <div className="grid grid-cols-2 gap-y-1.5 text-[#3E5368]">
+                        <span>Parent Entity:</span>
+                        <span className="font-semibold text-[#12263A]">{detail?.parent?.name || 'None (Top-Level)'}</span>
+                        <span>Child Customers:</span>
+                        <span className="font-semibold text-[#12263A]">{detail?.children.length || 0}</span>
+                        <span>Active Branches:</span>
+                        <span className="font-semibold text-[#12263A]">
+                          {detail?.branches.filter((b) => b.isActive).length || 0}
+                        </span>
+                        <span>Credit Policy:</span>
+                        <span className="font-semibold text-[#12263A]">
+                          {activeParty.creditPolicy || 'child_independent'}
+                        </span>
+                        <span>Customer Groups:</span>
+                        <span className="font-semibold text-[#12263A]">
+                          {detail?.groups.length ? detail.groups.map((g) => g.name).join(', ') : 'Ungrouped'}
+                        </span>
+                      </div>
+                      <p className="pt-2 border-t border-[#E8DFCF] text-[#3E5368]">
+                        Billing Address: <span className="text-[#12263A]">{activeParty.billingAddress || 'N/A'}</span>
+                      </p>
+                      {activeParty.shippingAddress && (
+                        <p className="text-[#3E5368]">
+                          Shipping Address: <span className="text-[#12263A]">{activeParty.shippingAddress}</span>
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TRANSACTIONS TAB */}
+              {activeTab === 'transactions' && (
+                <div className="space-y-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <p className="text-[#3E5368]">
+                      Showing strictly ID-matched documents for <strong>{activeParty.name}</strong>
+                      {filterBranchId ? ' (filtered by selected branch)' : ''}.
+                    </p>
+                    {onCreateInvoice && activeParty.status !== 'inactive' && (
+                      <button
+                        type="button"
+                        onClick={() => onCreateInvoice(activeParty, filterBranchId || undefined, filterGstRegId || undefined)}
+                        className="flex items-center gap-1 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] px-3 py-1.5 font-semibold text-white cursor-pointer"
+                      >
+                        <Plus size={13} /> New Invoice
+                      </button>
+                    )}
+                  </div>
+                  <div className="divide-y divide-[#E8DFCF] rounded-xl border border-[#E8DFCF]">
+                    {workspaceInvoices.length === 0 ? (
+                      <div className="p-6 text-center text-[#3E5368]">
+                        No invoices or bills recorded for this scope yet.
+                      </div>
+                    ) : (
+                      workspaceInvoices.map((inv) => (
+                        <div key={inv.id} className="p-3.5 flex items-center justify-between gap-3 hover:bg-[#FFFBF3]">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-[#12263A]">{inv.invoiceNumber}</span>
+                              <span className="px-2 py-0.5 rounded-sm text-[10px] font-semibold bg-[#EAF5FD] text-[#1F86CC]">
+                                {inv.type}
+                              </span>
+                              <span className="text-[11px] text-[#3E5368]">{inv.date}</span>
+                            </div>
+                            <p className="text-[11px] text-[#3E5368] mt-0.5">
+                              Status: {inv.status} • Payment: {inv.paymentStatus}
+                              {inv.billedGstinSnapshot ? ` • GSTIN: ${inv.billedGstinSnapshot}` : ''}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <div className="text-right">
+                              <span className="font-bold text-[#12263A] tabular-nums block">
+                                ₹{Number(inv.grandTotal || 0).toLocaleString('en-IN')}
+                              </span>
+                              {inv.balanceDue > 0 && (
+                                <span className="text-[11px] text-[#E0771A] tabular-nums">
+                                  Due: ₹{Number(inv.balanceDue).toLocaleString('en-IN')}
+                                </span>
+                              )}
+                            </div>
+                            {onViewInvoice && (
+                              <button
+                                type="button"
+                                onClick={() => onViewInvoice(inv)}
+                                className="flex items-center gap-1 rounded-lg border border-[#E8DFCF] px-2.5 py-1 text-xs font-semibold text-[#1F86CC] hover:bg-[#EAF5FD] cursor-pointer"
+                              >
+                                <Eye size={12} /> View
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* PAYMENTS TAB */}
+              {activeTab === 'payments' && (
+                <div className="space-y-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <p className="text-[#3E5368]">
+                      Receipts & supplier disbursements linked strictly by party ID.
+                    </p>
+                    {onRecordPayment && (
+                      <div className="flex items-center gap-2">
+                        {(activeParty.type === 'customer' || activeParty.dualRole) && (
+                          <button
+                            type="button"
+                            onClick={() => onRecordPayment(activeParty, 'payment_in')}
+                            className="flex items-center gap-1 rounded-lg bg-[#1E8E5A] hover:bg-[#166D45] px-3 py-1.5 font-semibold text-white cursor-pointer"
+                          >
+                            <Plus size={13} /> Receive Payment
+                          </button>
+                        )}
+                        {(activeParty.type === 'supplier' || activeParty.dualRole) && (
+                          <button
+                            type="button"
+                            onClick={() => onRecordPayment(activeParty, 'payment_out')}
+                            className="flex items-center gap-1 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] px-3 py-1.5 font-semibold text-white cursor-pointer"
+                          >
+                            <Plus size={13} /> Pay Supplier
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="divide-y divide-[#E8DFCF] rounded-xl border border-[#E8DFCF]">
+                    {workspacePayments.length === 0 ? (
+                      <div className="p-6 text-center text-[#3E5368]">
+                        No payment vouchers found for this customer scope.
+                      </div>
+                    ) : (
+                      workspacePayments.map((v) => (
+                        <div key={v.id} className="p-3.5 flex items-center justify-between gap-3">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-[#12263A]">{v.voucherNumber}</span>
+                              <span
+                                className={`px-2 py-0.5 rounded-sm text-[10px] font-semibold ${
+                                  v.type === 'payment_in'
+                                    ? 'bg-[#E6F6EE] text-[#1E8E5A]'
+                                    : 'bg-[#FFF8EC] text-[#E0771A]'
+                                }`}
+                              >
+                                {v.type === 'payment_in' ? 'Receipt' : 'Disbursement'}
+                              </span>
+                              <span className="text-[11px] text-[#3E5368]">{v.date}</span>
+                            </div>
+                            <p className="text-[11px] text-[#3E5368] mt-0.5">
+                              Mode: {v.paymentMode} {v.referenceNumber ? `• Ref: ${v.referenceNumber}` : ''}
+                            </p>
+                          </div>
+                          <span className="font-bold text-[#12263A] tabular-nums">
+                            ₹{Number(v.amount || 0).toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* LEDGER TAB */}
+              {activeTab === 'ledger' && (
+                <div className="space-y-3 text-xs">
+                  <div className="flex items-center justify-between rounded-xl border border-[#E8DFCF] bg-[#FFFBF3] p-3">
+                    <div>
+                      <span className="text-[#3E5368] block text-[11px]">
+                        Reconciled Ledger Closing ({detail?.ledger?.scope || ledgerScope})
                       </span>
-                      <span>Customer Groups:</span>
-                      <span className="font-semibold text-[#12263A]">
-                        {detail?.groups.length ? detail.groups.map((g) => g.name).join(', ') : 'Ungrouped'}
+                      <span className="text-base font-bold text-[#E0771A] tabular-nums">
+                        ₹{Number(detail?.ledger?.closingBalance ?? 0).toLocaleString('en-IN')}{' '}
+                        ({detail?.ledger?.closingBalanceType || 'Dr'})
                       </span>
                     </div>
-                    <p className="pt-2 border-t border-[#E8DFCF] text-[#3E5368]">
-                      Billing Address: <span className="text-[#12263A]">{activeParty.billingAddress || 'N/A'}</span>
-                    </p>
+                    {onViewLedger && (
+                      <button
+                        type="button"
+                        onClick={() => onViewLedger(activeParty)}
+                        className="flex items-center gap-1.5 rounded-lg bg-[#1F86CC] hover:bg-[#166EA8] px-3 py-1.5 font-semibold text-white cursor-pointer"
+                      >
+                        <BookOpen size={13} /> Open Printable Statement
+                      </button>
+                    )}
+                  </div>
+                  <div className="overflow-x-auto rounded-xl border border-[#E8DFCF]">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-[#FFFBF3] border-b border-[#E8DFCF] text-[11px] text-[#3E5368]">
+                          <th className="py-2 px-3">Date</th>
+                          <th className="py-2 px-3">Ref</th>
+                          <th className="py-2 px-3">Narration</th>
+                          <th className="py-2 px-3 text-right">Debit</th>
+                          <th className="py-2 px-3 text-right">Credit</th>
+                          <th className="py-2 px-3 text-right">Balance</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E8DFCF]">
+                        {(detail?.ledger?.entries || []).length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="py-6 text-center text-[#3E5368]">
+                              No ledger entries posted for this scope.
+                            </td>
+                          </tr>
+                        ) : (
+                          (detail?.ledger?.entries || []).map((entry) => (
+                            <tr key={entry.id}>
+                              <td className="py-2 px-3 whitespace-nowrap">{entry.date}</td>
+                              <td className="py-2 px-3 font-medium text-[#12263A] whitespace-nowrap">
+                                {entry.referenceNumber}
+                              </td>
+                              <td className="py-2 px-3 text-[#3E5368]">{entry.narration}</td>
+                              <td className="py-2 px-3 text-right tabular-nums">
+                                {entry.debit > 0 ? `₹${entry.debit.toLocaleString('en-IN')}` : '-'}
+                              </td>
+                              <td className="py-2 px-3 text-right tabular-nums">
+                                {entry.credit > 0 ? `₹${entry.credit.toLocaleString('en-IN')}` : '-'}
+                              </td>
+                              <td className="py-2 px-3 text-right font-semibold tabular-nums whitespace-nowrap">
+                                ₹{entry.runningBalance.toLocaleString('en-IN')} ({entry.balanceType})
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
                   </div>
                 </div>
               )}

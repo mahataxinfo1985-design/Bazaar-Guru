@@ -13,7 +13,18 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { Plus, Save, ScanBarcode, Trash2, X } from 'lucide-react-native';
-import { calculateGstDocument, formatINRCurrency, round2, safeAdd, safeSub } from '@business-rules';
+import {
+  calculateGstDocument,
+  calculationResultFromStoredInvoice,
+  computeGodownStockQty,
+  formatINRCurrency,
+  INVOICE_MODE_OPTIONS,
+  resolveEffectiveWarehouse,
+  round2,
+  safeAdd,
+  safeSub,
+  shouldRecalculateDocument,
+} from '@business-rules';
 import { getDocumentPermissionScope } from '@permissions';
 import { generateIdempotencyKey } from '@api-client';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
@@ -36,7 +47,7 @@ import {
   removeUnconfirmedDraft,
   saveUnconfirmedDraft,
 } from '../../storage/draftStorage';
-import type { InvoiceType } from '@shared-types';
+import type { InvoiceMode, InvoiceType, LineEntryMode } from '@shared-types';
 
 type DraftLine = LocalInvoiceDraft['items'][number];
 
@@ -51,6 +62,8 @@ export default function CreateInvoiceScreen() {
     scannedItemId?: string;
     editInvoiceId?: string;
     duplicateInvoiceId?: string;
+    partyId?: string;
+    branchId?: string;
   }>();
 
   const { activeBusinessId, isOnline, can } = useAuthBusiness();
@@ -59,7 +72,9 @@ export default function CreateInvoiceScreen() {
   const [docType, setDocType] = useState<InvoiceType>(
     (params.type as InvoiceType) || 'Tax Invoice'
   );
-  const [partyId, setPartyId] = useState('');
+  const [invoiceMode, setInvoiceMode] = useState<InvoiceMode>('non_inventory');
+  const [warehouseId, setWarehouseId] = useState('');
+  const [partyId, setPartyId] = useState(params.partyId || '');
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [paymentMode, setPaymentMode] = useState<'Cash' | 'Bank Transfer' | 'UPI' | 'Cheque' | 'Credit'>('Credit');
   const [amountReceived, setAmountReceived] = useState('');
@@ -68,7 +83,7 @@ export default function CreateInvoiceScreen() {
   const [terms, setTerms] = useState('');
   const [placeOfSupplyState, setPlaceOfSupplyState] = useState('');
   const [invoiceDiscount, setInvoiceDiscount] = useState('');
-  const [branchId, setBranchId] = useState('');
+  const [branchId, setBranchId] = useState(params.branchId || '');
   const [partyBranches, setPartyBranches] = useState<any[]>([]);
   const [exportType, setExportType] = useState<'without_payment' | 'with_payment'>('without_payment');
   const [lutNumber, setLutNumber] = useState('');
@@ -79,7 +94,7 @@ export default function CreateInvoiceScreen() {
   const [taxInclusive, setTaxInclusive] = useState(false);
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<
-    Array<DraftLine & { batchNumber?: string; discount?: number; cessRate?: number }>
+    Array<DraftLine & { entryMode?: LineEntryMode; enteredLineTotal?: number; batchNumber?: string; discount?: number; cessRate?: number }>
   >([]);
   const [batches, setBatches] = useState<any[]>([]);
   const [scannerOpen, setScannerOpen] = useState(false);
@@ -137,6 +152,8 @@ export default function CreateInvoiceScreen() {
                     businessId: activeBusinessId,
                     idempotencyKey,
                     type: docType as any,
+                    invoiceMode,
+                    warehouseId: invoiceMode === 'inventory_linked' ? warehouseId : undefined,
                     partyId,
                     partyName: selectedParty?.name || '',
                     date,
@@ -179,10 +196,21 @@ export default function CreateInvoiceScreen() {
     [params.editInvoiceId, params.duplicateInvoiceId, data?.invoices]
   );
 
+  useEffect(() => {
+    const warehouses = data?.warehouses || [];
+    if (!warehouseId && warehouses.length > 0) {
+      setWarehouseId(resolveEffectiveWarehouse(warehouses).id);
+    }
+  }, [data?.warehouses, warehouseId]);
+
   // Restore existing server document when launched in Edit mode
   useEffect(() => {
     if (!editingInvoice) return;
     setDocType(editingInvoice.type);
+    setInvoiceMode(editingInvoice.invoiceMode || 'non_inventory');
+    if (editingInvoice.warehouseId) {
+      setWarehouseId(editingInvoice.warehouseId);
+    }
     setPartyId(editingInvoice.partyId);
     setDate(editingInvoice.date);
     setPaymentMode((editingInvoice.paymentMode as any) || 'Credit');
@@ -197,6 +225,8 @@ export default function CreateInvoiceScreen() {
         sacCode: l.sacCode,
         qty: l.qty,
         unit: l.unit || 'PCS',
+        entryMode: l.entryMode === 'line_total' ? 'line_total' : 'rate',
+        enteredLineTotal: l.enteredLineTotal,
         rate: Number((l as { rate?: number }).rate ?? l.unitPrice ?? 0),
         gstRate: l.gstRate,
         batchNumber: (l as any).batchNumber,
@@ -208,6 +238,10 @@ export default function CreateInvoiceScreen() {
   useEffect(() => {
     if (!duplicateSourceInvoice) return;
     setDocType(duplicateSourceInvoice.type);
+    setInvoiceMode(duplicateSourceInvoice.invoiceMode || 'non_inventory');
+    if (duplicateSourceInvoice.warehouseId) {
+      setWarehouseId(duplicateSourceInvoice.warehouseId);
+    }
     setPartyId(duplicateSourceInvoice.partyId);
     setDate(new Date().toISOString().slice(0, 10));
     setPaymentMode('Credit');
@@ -222,6 +256,8 @@ export default function CreateInvoiceScreen() {
         sacCode: l.sacCode,
         qty: l.qty,
         unit: l.unit || 'PCS',
+        entryMode: l.entryMode === 'line_total' ? 'line_total' : 'rate',
+        enteredLineTotal: l.enteredLineTotal,
         rate: Number((l as { rate?: number }).rate ?? l.unitPrice ?? 0),
         gstRate: l.gstRate,
         batchNumber: (l as any).batchNumber,
@@ -236,6 +272,8 @@ export default function CreateInvoiceScreen() {
       const found = all.find((d) => d.draftId === params.draftId);
       if (found) {
         setDocType(found.type);
+        setInvoiceMode(found.invoiceMode || 'non_inventory');
+        if (found.warehouseId) setWarehouseId(found.warehouseId);
         setPartyId(found.partyId);
         setDate(found.date);
         setPaymentMode(found.paymentMode);
@@ -297,10 +335,33 @@ export default function CreateInvoiceScreen() {
   const selectedParty = parties.find((p) => p.id === partyId);
   const selectedBranch = partyBranches.find((b) => b.id === branchId);
 
+  const isPostedLocked = Boolean(editingInvoice && !shouldRecalculateDocument(editingInvoice));
+
   const totals = useMemo(() => {
+    if (isPostedLocked && editingInvoice) {
+      const stored = calculationResultFromStoredInvoice(editingInvoice);
+      return {
+        items: stored.items,
+        taxable: stored.taxableAmount,
+        gst: stored.totalTax,
+        cgst: stored.cgst,
+        sgst: stored.sgst,
+        utgst: stored.utgst,
+        igst: stored.igst,
+        cess: stored.cess,
+        grand: stored.grandTotal,
+        roundOff: stored.roundOff,
+      };
+    }
     const isPurchaseSide =
       docType.includes('Purchase') || docType === 'Debit Note' || docType === 'Import Invoice';
-    const explicitPos = placeOfSupplyState.trim() || undefined;
+    const explicitPos = placeOfSupplyState.trim();
+    const profState = data?.profile?.state || 'Maharashtra';
+    const supplierState = isPurchaseSide ? selectedBranch?.state || selectedParty?.state || profState : profState;
+    const supplierGstin = isPurchaseSide ? selectedParty?.gstin : data?.profile?.gstin;
+    const resolvedPos = isPurchaseSide
+      ? explicitPos || profState
+      : explicitPos || selectedBranch?.state || selectedParty?.state || profState;
     const calc = calculateGstDocument(
       lines.map((l, idx) => ({
         id: `m_line_${idx}`,
@@ -311,6 +372,8 @@ export default function CreateInvoiceScreen() {
         sacCode: l.sacCode,
         qty: l.qty,
         unit: l.unit,
+        entryMode: l.entryMode === 'line_total' ? 'line_total' : 'rate',
+        enteredLineTotal: l.enteredLineTotal,
         unitPrice: l.rate,
         discount: Number(l.discount || 0),
         discountType: 'percentage' as const,
@@ -319,12 +382,13 @@ export default function CreateInvoiceScreen() {
         taxInclusive,
       })),
       {
-        businessState: isPurchaseSide ? explicitPos || data?.profile?.state || 'Maharashtra' : data?.profile?.state || 'Maharashtra',
-        businessGstin: isPurchaseSide && explicitPos ? undefined : data?.profile?.gstin,
-        partyState: isPurchaseSide
-          ? selectedBranch?.state || selectedParty?.state || data?.profile?.state || 'Maharashtra'
-          : explicitPos || selectedBranch?.state || selectedParty?.state || data?.profile?.state || 'Maharashtra',
-        partyGstin: selectedParty?.gstin,
+        businessState: supplierState,
+        businessGstin: supplierGstin,
+        supplierState,
+        supplierGstin,
+        partyState: resolvedPos,
+        partyGstin: explicitPos ? undefined : isPurchaseSide ? data?.profile?.gstin : selectedParty?.gstin,
+        placeOfSupplyState: explicitPos || undefined,
         documentType: docType,
         businessRegime: data?.profile?.gstRegime || (data?.profile?.isComposition ? 'composition' : 'regular'),
         isReverseCharge,
@@ -335,6 +399,7 @@ export default function CreateInvoiceScreen() {
       }
     );
     return {
+      items: calc.items,
       taxable: calc.taxableAmount,
       gst: calc.totalTax,
       cgst: calc.cgst,
@@ -346,6 +411,8 @@ export default function CreateInvoiceScreen() {
       roundOff: calc.roundOff,
     };
   }, [
+    isPostedLocked,
+    editingInvoice,
     lines,
     data?.profile,
     selectedParty,
@@ -356,7 +423,6 @@ export default function CreateInvoiceScreen() {
     taxInclusive,
     invoiceDiscount,
     exportType,
-    lutNumber,
   ]);
 
   const addCatalogItem = (itemId: string) => {
@@ -498,6 +564,8 @@ export default function CreateInvoiceScreen() {
       businessId: activeBusinessId,
       idempotencyKey,
       type: docType as any,
+      invoiceMode,
+      warehouseId: invoiceMode === 'inventory_linked' ? warehouseId : undefined,
       partyId,
       partyName: selectedParty?.name || '',
       date,
@@ -541,8 +609,12 @@ export default function CreateInvoiceScreen() {
       const parsedReceived = amountReceived.trim() !== '' ? Number(amountReceived) : 0;
       const received = Number.isFinite(parsedReceived) && parsedReceived > 0 ? parsedReceived : 0;
 
+      const warehouses = data?.warehouses || [];
+      const resolvedWh = resolveEffectiveWarehouse(warehouses, warehouseId);
       const payloadBody = {
         type: docType,
+        invoiceMode,
+        warehouseId: invoiceMode === 'inventory_linked' ? resolvedWh.id : undefined,
         partyId,
         branchId: branchId || undefined,
         date,
@@ -551,6 +623,7 @@ export default function CreateInvoiceScreen() {
         terms: terms.trim() || undefined,
         placeOfSupply: placeOfSupplyState.trim() || selectedBranch?.state || selectedParty?.state || undefined,
         discount: Number(invoiceDiscount || 0) || undefined,
+        invoiceDiscount: Number(invoiceDiscount || 0) || undefined,
         exportType: docType === 'Export Invoice' || docType === 'SEZ Invoice' ? exportType : undefined,
         lutNumber: lutNumber.trim() || undefined,
         shippingBillNo: shippingBillNo.trim() || undefined,
@@ -571,6 +644,8 @@ export default function CreateInvoiceScreen() {
           sacCode: l.sacCode,
           qty: l.qty,
           unit: l.unit,
+          entryMode: (l.entryMode === 'line_total' ? 'line_total' : 'rate') as LineEntryMode,
+          ...(l.entryMode === 'line_total' ? { enteredLineTotal: Number(l.enteredLineTotal || 0) } : {}),
           rate: l.rate,
           discount: Number(l.discount || 0),
           discountType: 'percentage' as const,
@@ -654,6 +729,79 @@ export default function CreateInvoiceScreen() {
             </TouchableOpacity>
           ))}
         </ScrollView>
+
+        {/* Invoice Mode Selector (Non-Inventory default vs Inventory-Linked with Godown) */}
+        <BgCard style={{ gap: 8 }}>
+          <Text style={styles.label}>Invoice Mode</Text>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {INVOICE_MODE_OPTIONS.map((opt) => {
+              const selected = invoiceMode === opt.value;
+              return (
+                <TouchableOpacity
+                  key={opt.value}
+                  onPress={() => {
+                    setInvoiceMode(opt.value);
+                    setHasEdited(true);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  style={[
+                    styles.modeChip,
+                    {
+                      flex: 1,
+                      minHeight: 44,
+                      justifyContent: 'center',
+                      alignItems: 'center',
+                      paddingVertical: 8,
+                    },
+                    selected && {
+                      backgroundColor: opt.value === 'inventory_linked' ? BG_COLORS.blue : BG_COLORS.orange,
+                      borderColor: opt.value === 'inventory_linked' ? BG_COLORS.blue : BG_COLORS.orange,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: '700',
+                      color: selected ? '#FFFFFF' : BG_COLORS.navy,
+                      textAlign: 'center',
+                    }}
+                  >
+                    {opt.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
+            {INVOICE_MODE_OPTIONS.find((opt) => opt.value === invoiceMode)?.description}
+          </Text>
+          {invoiceMode === 'inventory_linked' ? (
+            <SearchableSelectField
+              label="Godown / Warehouse *"
+              valueId={warehouseId || resolveEffectiveWarehouse(data?.warehouses || []).id}
+              placeholder="Select Godown / Warehouse..."
+              modalTitle="Select Godown / Warehouse"
+              searchPlaceholder="Search godowns..."
+              emptyText="No warehouses found."
+              options={(data?.warehouses && data.warehouses.length > 0
+                ? data.warehouses
+                : [resolveEffectiveWarehouse([])]
+              ).map((wh: any) => ({
+                id: wh.id,
+                label: wh.name,
+                subtitle: `${wh.code || 'MAIN'}${wh.address ? ` • ${wh.address}` : ''}`,
+                badge: wh.isDefault ? 'Default' : undefined,
+                badgeTone: 'blue' as const,
+              }))}
+              onSelect={(id) => {
+                setWarehouseId(id);
+                setHasEdited(true);
+              }}
+            />
+          ) : null}
+        </BgCard>
 
         {/* Party Picker */}
         <BgCard style={{ gap: 10 }}>
@@ -769,7 +917,31 @@ export default function CreateInvoiceScreen() {
         <BgCard style={{ gap: 10 }}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
             <Text style={styles.label}>Line Items ({lines.length})</Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              {invoiceMode === 'non_inventory' ? (
+                <OutlineButton
+                  title="Custom Line"
+                  color={BG_COLORS.navy}
+                  icon={<Plus size={14} color={BG_COLORS.navy} />}
+                  onPress={() => {
+                    setLines((prev) => [
+                      ...prev,
+                      {
+                        itemId: '',
+                        name: `Custom Line ${prev.length + 1}`,
+                        itemType: 'service',
+                        hsnCode: '',
+                        sacCode: '998314',
+                        qty: 1,
+                        unit: 'NOS',
+                        rate: 0,
+                        gstRate: 18,
+                      },
+                    ]);
+                    setHasEdited(true);
+                  }}
+                />
+              ) : null}
               <OutlineButton
                 title="New Item"
                 color={BG_COLORS.orange}
@@ -804,14 +976,37 @@ export default function CreateInvoiceScreen() {
               modalTitle="Add Catalog Item to Document"
               searchPlaceholder="Search by item name, HSN/SAC, SKU, barcode..."
               emptyText="No matching products or services."
-              options={(data?.items || []).map((item) => ({
-                id: item.id,
-                label: item.name,
-                subtitle: `${item.itemType === 'service' ? `SAC ${item.sacCode || item.hsnCode || '-'}` : `HSN ${item.hsnCode || '-'}`} • ${formatINRCurrency(docType === 'Purchase Invoice' ? item.purchasePrice || item.unitPrice : item.unitPrice)} • GST ${item.gstRate}%`,
-                badge: item.itemType === 'service' ? 'Service' : `Qty ${item.stockQty}`,
-                badgeTone: item.itemType === 'service' ? 'blue' : item.stockQty > 0 ? 'green' : 'red',
-                keywords: `${item.hsnCode || ''} ${item.sacCode || ''} ${item.barcode || ''} ${item.sku || ''}`,
-              }))}
+              options={(data?.items || []).map((item) => {
+                const displayQty =
+                  invoiceMode === 'inventory_linked'
+                    ? computeGodownStockQty({
+                        item,
+                        warehouseId: warehouseId || resolveEffectiveWarehouse(data?.warehouses || []).id,
+                        stockMovements: data?.stockMovements || [],
+                        warehouses: data?.warehouses || [],
+                      })
+                    : item.stockQty;
+                return {
+                  id: item.id,
+                  label: item.name,
+                  subtitle: `${item.itemType === 'service' ? `SAC ${item.sacCode || item.hsnCode || '-'}` : `HSN ${item.hsnCode || '-'}`} • ${formatINRCurrency(docType === 'Purchase Invoice' ? item.purchasePrice || item.unitPrice : item.unitPrice)} • GST ${item.gstRate}%`,
+                  badge:
+                    item.itemType === 'service'
+                      ? 'Service'
+                      : invoiceMode === 'inventory_linked'
+                        ? `Godown ${displayQty}`
+                        : 'No Stock Check',
+                  badgeTone:
+                    item.itemType === 'service'
+                      ? 'blue'
+                      : invoiceMode === 'inventory_linked'
+                        ? displayQty > 0
+                          ? 'green'
+                          : 'red'
+                        : 'blue',
+                  keywords: `${item.hsnCode || ''} ${item.sacCode || ''} ${item.barcode || ''} ${item.sku || ''}`,
+                };
+              })}
               onSelect={(id) => {
                 if (id) {
                   addCatalogItem(id);
@@ -839,14 +1034,66 @@ export default function CreateInvoiceScreen() {
                   <Trash2 size={16} color={BG_COLORS.red} />
                 </TouchableOpacity>
               </View>
+              {!line.itemId ? (
+                <BgInput
+                  label="Custom Item / Service Name"
+                  value={line.name}
+                  onChangeText={(v) => {
+                    setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, name: v } : l)));
+                    setHasEdited(true);
+                  }}
+                />
+              ) : null}
               <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
                 {line.itemType === 'service' ? `SAC ${line.sacCode}` : `HSN ${line.hsnCode}`} • GST {line.gstRate}%
               </Text>
+              <View style={{ flexDirection: 'row', gap: 6, marginTop: 4 }}>
+                {(['rate', 'line_total'] as const).map((m) => {
+                  const active = (line.entryMode || 'rate') === m;
+                  return (
+                    <TouchableOpacity
+                      key={m}
+                      disabled={isPostedLocked}
+                      onPress={() => {
+                        const calcLine = totals.items?.[idx];
+                        const initialTotal = taxInclusive
+                          ? Number(calcLine?.total ?? 0)
+                          : Number(calcLine?.taxableValue ?? 0);
+                        setLines((prev) =>
+                          prev.map((l, i) =>
+                            i === idx
+                              ? {
+                                  ...l,
+                                  entryMode: m,
+                                  ...(m === 'line_total' ? { enteredLineTotal: l.enteredLineTotal ?? initialTotal } : {}),
+                                }
+                              : l
+                          )
+                        );
+                        setHasEdited(true);
+                      }}
+                      style={[
+                        styles.modeChip,
+                        { flex: 1, paddingVertical: 6, minHeight: 36, justifyContent: 'center', alignItems: 'center' },
+                        active && {
+                          backgroundColor: m === 'line_total' ? BG_COLORS.blue : BG_COLORS.orange,
+                          borderColor: m === 'line_total' ? BG_COLORS.blue : BG_COLORS.orange,
+                        },
+                      ]}
+                    >
+                      <Text style={{ fontSize: 10.5, fontWeight: '700', color: active ? '#FFF' : BG_COLORS.muted }}>
+                        {m === 'rate' ? 'Qty × Rate' : 'Qty + Line Total'}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
               <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
                 <View style={{ flex: 1 }}>
                   <BgInput
                     label="Qty"
                     keyboardType="numeric"
+                    editable={!isPostedLocked}
                     value={String(line.qty)}
                     onChangeText={(v) =>
                       setLines((prev) =>
@@ -856,18 +1103,38 @@ export default function CreateInvoiceScreen() {
                   />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <BgInput
-                    label="Rate (₹)"
-                    keyboardType="numeric"
-                    value={String(line.rate)}
-                    onChangeText={(v) =>
-                      setLines((prev) =>
-                        prev.map((l, i) => (i === idx ? { ...l, rate: Number(v) || 0 } : l))
-                      )
-                    }
-                  />
+                  {line.entryMode === 'line_total' ? (
+                    <BgInput
+                      label={taxInclusive ? 'Line Total (₹, Incl. GST)' : 'Taxable Total (₹, Excl. GST)'}
+                      keyboardType="numeric"
+                      editable={!isPostedLocked}
+                      value={line.enteredLineTotal !== undefined ? String(line.enteredLineTotal) : ''}
+                      onChangeText={(v) =>
+                        setLines((prev) =>
+                          prev.map((l, i) => (i === idx ? { ...l, enteredLineTotal: Number(v) || 0 } : l))
+                        )
+                      }
+                    />
+                  ) : (
+                    <BgInput
+                      label={taxInclusive ? 'Rate (₹, Incl. GST)' : 'Rate (₹, Excl. GST)'}
+                      keyboardType="numeric"
+                      editable={!isPostedLocked}
+                      value={String(line.rate)}
+                      onChangeText={(v) =>
+                        setLines((prev) =>
+                          prev.map((l, i) => (i === idx ? { ...l, rate: Number(v) || 0 } : l))
+                        )
+                      }
+                    />
+                  )}
                 </View>
               </View>
+              {totals.items?.[idx] ? (
+                <Text style={{ fontSize: 10.5, color: BG_COLORS.muted, marginTop: 2 }}>
+                  Rate: {formatINRCurrency(totals.items[idx].unitPrice)} • Taxable: {formatINRCurrency(totals.items[idx].taxableValue)} • Line Total: {formatINRCurrency(totals.items[idx].total)}
+                </Text>
+              ) : null}
               <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
                 <View style={{ flex: 1 }}>
                   <BgInput

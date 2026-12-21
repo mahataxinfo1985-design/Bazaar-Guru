@@ -14,17 +14,19 @@ import { BgCard, BgInput, OutlineButton, PrimaryButton, ScreenShell, SectionHead
 import { SearchableSelectField } from '../../components/SearchableSelectModal';
 
 export default function PaymentsExpensesScreen() {
-  const params = useLocalSearchParams<{ section?: string }>();
+  const params = useLocalSearchParams<{ section?: string; partyId?: string; payType?: string }>();
   const router = useRouter();
   const queryClient = useQueryClient();
   const { activeBusinessId, isOnline, can } = useAuthBusiness();
   const { data } = useWorkspaceData();
 
   const [section, setSection] = useState<'payment' | 'bank'>('payment');
-  const [payType, setPayType] = useState<'payment_in' | 'payment_out'>('payment_in');
+  const [payType, setPayType] = useState<'payment_in' | 'payment_out'>(
+    params.payType === 'payment_out' ? 'payment_out' : 'payment_in'
+  );
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [accountId, setAccountId] = useState('');
-  const [partyId, setPartyId] = useState('');
+  const [partyId, setPartyId] = useState(params.partyId || '');
   const [invoiceId, setInvoiceId] = useState('');
   const [amount, setAmount] = useState('');
   const [mode, setMode] = useState<'Cash' | 'UPI' | 'Bank Transfer' | 'Cheque'>('Cash');
@@ -36,7 +38,11 @@ export default function PaymentsExpensesScreen() {
     if (params.section === 'payment' || params.section === 'bank') {
       setSection(params.section);
     }
-  }, [params.section]);
+    if (params.partyId) setPartyId(params.partyId);
+    if (params.payType === 'payment_in' || params.payType === 'payment_out') {
+      setPayType(params.payType);
+    }
+  }, [params.section, params.partyId, params.payType]);
 
   const openPartyInvoices = (data?.invoices || []).filter(
     (inv) => !inv.deleted && inv.status === 'Active' && inv.partyId === partyId && inv.balanceDue > 0

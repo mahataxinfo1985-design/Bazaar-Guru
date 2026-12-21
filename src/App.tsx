@@ -25,6 +25,7 @@ import {
   fetchExpenses, fetchAccounts, fetchJournalEntries, fetchPaymentVouchers,
   fetchBankAccounts, fetchWarehouses, clearBusinessIdCache,
   resolveActiveBusinessContext, BusinessResolutionError, createIntentionalBusiness,
+  ensureUserWorkspace,
   fetchCloudWorkspaceSnapshot, saveCloudWorkspaceSnapshot,
   upsertInvoice, upsertParty, upsertItem, upsertExpense, 
   insertPaymentVoucher, insertJournalEntry, softDeleteInvoice, deleteParty, deleteItem, deleteExpense,
@@ -42,6 +43,14 @@ import { DEFAULT_WAREHOUSE, executeStockTransfer } from './services/inventory/wa
 import { 
   createStockMovement, validateStockAvailability, isPhysicalInventoryTracked 
 } from './services/inventory/stockMovementService';
+import {
+  computeGodownStockQty,
+  isNonPostingDocument,
+  isPhysicalGoodsLine,
+  resolveEffectiveWarehouse,
+  resolveNewInvoiceMode,
+  shouldAffectInventoryForDocument,
+} from './services/inventory/invoiceModeService';
 import { 
   computeWeightedAverageCost, calculateCOGSWeightedAverage, 
   consumeFIFOLayers, addValuationLayer, restoreFIFOLayers 
@@ -173,9 +182,18 @@ export default function App() {
     if (typeof window === 'undefined') return null;
     const params = new URLSearchParams(window.location.search);
     const q = params.get('invite');
-    if (q && q.trim()) return q.trim();
+    if (q && q.trim()) {
+      sessionStorage.setItem('bg_pending_invite_token', q.trim());
+      return q.trim();
+    }
     const match = window.location.pathname.match(/^\/invite\/([^/]+)$/);
-    return match ? decodeURIComponent(match[1]) : null;
+    if (match) {
+      const tok = decodeURIComponent(match[1]);
+      sessionStorage.setItem('bg_pending_invite_token', tok);
+      return tok;
+    }
+    const saved = sessionStorage.getItem('bg_pending_invite_token');
+    return saved && saved.trim() ? saved.trim() : null;
   });
 
   // Business Data State
@@ -228,6 +246,11 @@ export default function App() {
     partyToEdit: null,
   });
   const [customerDetailPartyId, setCustomerDetailPartyId] = useState<string | null>(null);
+  const [salesPreselection, setSalesPreselection] = useState<{
+    partyId?: string;
+    branchId?: string;
+    gstRegistrationId?: string;
+  }>({});
   const [hierarchySummaries, setHierarchySummaries] = useState<CustomerSummaryDTO[]>([]);
   const [customerGroups, setCustomerGroups] = useState<CustomerGroup[]>([]);
   const [portalMode, setPortalMode] = useState(false);
@@ -365,8 +388,9 @@ export default function App() {
     }
   }, []);
 
-  // Cloud-First: Authoritative Data Loading from Supabase (Strictly Membership-Gated)
+  // Cloud-First: Authoritative Data Loading from Supabase (Strictly Membership-Gated & Flight-Deduplicated)
   const cloudHydratedRef = useRef(false);
+  const cloudLoadFlightRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
 
   const canPerform = useCallback(
     (action: ActionPermission, resource: ResourceScope): boolean => {
@@ -377,8 +401,53 @@ export default function App() {
   );
 
   const loadCloudBusinessData = async (userId: string, authUser?: any) => {
+    if (cloudLoadFlightRef.current?.userId === userId) {
+      return cloudLoadFlightRef.current.promise;
+    }
+    const job = executeLoadCloudBusinessData(userId, authUser).finally(() => {
+      if (cloudLoadFlightRef.current?.promise === job) {
+        cloudLoadFlightRef.current = null;
+      }
+    });
+    cloudLoadFlightRef.current = { userId, promise: job };
+    return job;
+  };
+
+  const executeLoadCloudBusinessData = async (userId: string, authUser?: any) => {
     try {
-      const ctx = await resolveActiveBusinessContext(userId);
+      let ctx;
+      try {
+        ctx = await resolveActiveBusinessContext(userId);
+      } catch (firstErr: any) {
+        if (
+          firstErr instanceof BusinessResolutionError &&
+          (firstErr.code === 'NO_ACTIVE_MEMBERSHIP' || firstErr.code === 'INVALID_ACTIVE_BUSINESS')
+        ) {
+          const ensured = await ensureUserWorkspace({
+            fullName: authUser?.user_metadata?.full_name || authUser?.user_metadata?.name,
+            businessName: authUser?.user_metadata?.business_name,
+            username: authUser?.user_metadata?.username,
+            inviteToken: inviteToken || authUser?.user_metadata?.invite_token || null,
+          });
+          if (ensured?.status === 'pending_invitation') {
+            const names = ensured.pendingInvitations.map((i) => i.businessName).filter(Boolean).join(', ');
+            throw new BusinessResolutionError(
+              'PENDING_INVITATION',
+              names
+                ? `You have a pending team invitation for ${names}. Please open your invitation link to join without creating an empty business.`
+                : 'You have a pending team or client invitation. Open your invitation link to join without creating an empty business.'
+            );
+          }
+          if (ensured?.status === 'ready') {
+            clearBusinessIdCache(userId);
+            ctx = await resolveActiveBusinessContext(userId);
+          } else {
+            throw firstErr;
+          }
+        } else {
+          throw firstErr;
+        }
+      }
       setActiveBusinessId(ctx.businessId);
       setActiveBusinessRole(ctx.role);
       setBusinessAuthError(null);
@@ -613,21 +682,74 @@ export default function App() {
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
-    // Setup Auth listener
+    // Setup Auth listener (handles INITIAL_SESSION, SIGNED_IN, TOKEN_REFRESHED, USER_UPDATED, SIGNED_OUT cleanly)
+    const clearWorkspaceOnSignOut = async () => {
+      currentUserIdRef.current = null;
+      cloudHydratedRef.current = false;
+      cloudLoadFlightRef.current = null;
+      clearBusinessIdCache();
+      setActiveBusinessId(null);
+      setActiveBusinessRole(null);
+      setUserBusinesses([]);
+      setBusinessAuthError(null);
+      setUser(null);
+      setSession(null);
+      setInvoices([]);
+      setParties([]);
+      setItems([]);
+      setExpenses([]);
+      setPaymentVouchers([]);
+      setJournalEntries([]);
+      setBankAccounts([]);
+      completeSettingsRef.current = null;
+      setProfile(DEFAULT_BUSINESS_PROFILE);
+      const db = await getIDB().catch(() => null);
+      if (db) {
+        await Promise.all([
+          db.clear('profile').catch(() => {}),
+          db.clear('parties').catch(() => {}),
+          db.clear('items').catch(() => {}),
+          db.clear('invoices').catch(() => {}),
+          db.clear('expenses').catch(() => {}),
+          db.clear('journal_entries').catch(() => {}),
+          db.clear('payment_vouchers').catch(() => {}),
+          db.clear('bank_accounts').catch(() => {}),
+          db.clear('notifications').catch(() => {}),
+        ]);
+      }
+      localStorage.removeItem('invoice_pro_profile');
+      localStorage.removeItem('invoice_pro_parties');
+      localStorage.removeItem('invoice_pro_items');
+      localStorage.removeItem('invoice_pro_invoices');
+      localStorage.removeItem('bazaar_guru_complete_settings_v1');
+      localStorage.removeItem('bazaar_guru_dismissed_notifications_v1');
+      sessionStorage.removeItem('bg_active_tab');
+      setCurrentTab('landing');
+    };
+
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, newSession) => {
       if (!isMounted) return;
       const prevUserId = currentUserIdRef.current;
       setSession(newSession);
       setUser(newSession?.user ?? null);
 
-      if ((event === 'SIGNED_IN' || event === 'USER_UPDATED') && newSession?.user) {
-        // Prevent unnecessary full reload when user returns to or focuses the browser tab
-        if (newSession.user.id !== prevUserId) {
+      if (event === 'SIGNED_OUT' || (!newSession && prevUserId)) {
+        await clearWorkspaceOnSignOut();
+        return;
+      }
+
+      if (
+        (event === 'INITIAL_SESSION' ||
+          event === 'SIGNED_IN' ||
+          event === 'TOKEN_REFRESHED' ||
+          event === 'USER_UPDATED') &&
+        newSession?.user
+      ) {
+        if (newSession.user.id !== prevUserId || !cloudHydratedRef.current) {
           currentUserIdRef.current = newSession.user.id;
           await loadCloudBusinessData(newSession.user.id, newSession.user);
         }
-        // Retain user's current view if they were already inside the application
-        setCurrentTab(prev => {
+        setCurrentTab((prev) => {
           if (prev === 'landing') {
             const savedTab = sessionStorage.getItem('bg_active_tab');
             return savedTab && savedTab !== 'landing' ? savedTab : 'dashboard';
@@ -635,47 +757,6 @@ export default function App() {
           return prev;
         });
         setIsAuthModalOpen(false);
-      } else if (event === 'SIGNED_OUT') {
-        currentUserIdRef.current = null;
-        cloudHydratedRef.current = false;
-        clearBusinessIdCache();
-        setActiveBusinessId(null);
-        setActiveBusinessRole(null);
-        setUserBusinesses([]);
-        setBusinessAuthError(null);
-        setUser(null);
-        setSession(null);
-        setInvoices([]);
-        setParties([]);
-        setItems([]);
-        setExpenses([]);
-        setPaymentVouchers([]);
-        setJournalEntries([]);
-        setBankAccounts([]);
-        completeSettingsRef.current = null;
-        setProfile(DEFAULT_BUSINESS_PROFILE);
-        const db = await getIDB().catch(() => null);
-        if (db) {
-          await Promise.all([
-            db.clear('profile').catch(() => {}),
-            db.clear('parties').catch(() => {}),
-            db.clear('items').catch(() => {}),
-            db.clear('invoices').catch(() => {}),
-            db.clear('expenses').catch(() => {}),
-            db.clear('journal_entries').catch(() => {}),
-            db.clear('payment_vouchers').catch(() => {}),
-            db.clear('bank_accounts').catch(() => {}),
-            db.clear('notifications').catch(() => {}),
-          ]);
-        }
-        localStorage.removeItem('invoice_pro_profile');
-        localStorage.removeItem('invoice_pro_parties');
-        localStorage.removeItem('invoice_pro_items');
-        localStorage.removeItem('invoice_pro_invoices');
-        localStorage.removeItem('bazaar_guru_complete_settings_v1');
-        localStorage.removeItem('bazaar_guru_dismissed_notifications_v1');
-        sessionStorage.removeItem('bg_active_tab');
-        setCurrentTab('landing');
       }
     });
 
@@ -809,136 +890,195 @@ export default function App() {
         return;
       }
       const srv = hsnCheck.authoritativeInvoice;
-      const finalInvoice: Invoice = srv
-        ? {
-            ...invoice,
-            items: srv.items || invoice.items,
-            subtotal: srv.subtotal ?? invoice.subtotal,
-            discount: srv.discount ?? invoice.discount,
-            taxableAmount: srv.taxableAmount ?? invoice.taxableAmount,
-            cgst: srv.cgst ?? invoice.cgst,
-            sgst: srv.sgst ?? invoice.sgst,
-            utgst: srv.utgst ?? invoice.utgst,
-            igst: srv.igst ?? invoice.igst,
-            cess: srv.cess ?? invoice.cess,
-            roundOff: srv.roundOff ?? invoice.roundOff,
-            grandTotal: srv.grandTotal ?? invoice.grandTotal,
-            amountInWords: srv.amountInWords ?? invoice.amountInWords,
-            placeOfSupply: srv.placeOfSupply ?? invoice.placeOfSupply,
-            placeOfSupplyCode: srv.placeOfSupplyCode ?? invoice.placeOfSupplyCode,
-            supplyType: srv.supplyType ?? invoice.supplyType,
-            calculationMetadata: srv.calculationMetadata ?? invoice.calculationMetadata,
-            balanceDue: srv.balanceDue ?? invoice.balanceDue,
-            billedGstinSnapshot: invoice.billedGstinSnapshot ?? customer?.gstin,
-            billedStateSnapshot: invoice.billedStateSnapshot ?? customer?.state,
-            status,
-          }
-        : {
-            ...invoice,
-            billedGstinSnapshot: invoice.billedGstinSnapshot ?? customer?.gstin,
-            billedStateSnapshot: invoice.billedStateSnapshot ?? customer?.state,
-            status,
-          };
+      const explicitMode = resolveNewInvoiceMode(invoice.invoiceMode);
+      const resolvedWh = resolveEffectiveWarehouse(warehouses, invoice.warehouseId);
+      const existingInv = invoices.find((inv) => inv.id === invoice.id);
+      const existingWasPosting = Boolean(existingInv && existingInv.status === 'Active' && !isNonPostingDocument(existingInv));
+      const existingAffectedInventory = Boolean(
+        existingInv && shouldAffectInventoryForDocument(existingInv, stockMovements)
+      );
 
-      // Stock availability check if negative stock is disallowed
-      const allowNegative = profile.inventoryConfig?.allowNegativeStock ?? false;
-      for (const line of finalInvoice.items) {
-        const prod = items.find(it => it.id === line.itemId || it.name.toLowerCase() === line.name.toLowerCase()) as Product | undefined;
-        if (prod && isPhysicalInventoryTracked(prod.itemType, prod.trackStock)) {
-          const check = validateStockAvailability(prod.stockQty || 0, line.qty, allowNegative);
+      const finalInvoice: Invoice = {
+        ...(srv
+          ? {
+              ...invoice,
+              items: srv.items || invoice.items,
+              subtotal: srv.subtotal ?? invoice.subtotal,
+              discount: srv.discount ?? invoice.discount,
+              taxableAmount: srv.taxableAmount ?? invoice.taxableAmount,
+              cgst: srv.cgst ?? invoice.cgst,
+              sgst: srv.sgst ?? invoice.sgst,
+              utgst: srv.utgst ?? invoice.utgst,
+              igst: srv.igst ?? invoice.igst,
+              cess: srv.cess ?? invoice.cess,
+              roundOff: srv.roundOff ?? invoice.roundOff,
+              grandTotal: srv.grandTotal ?? invoice.grandTotal,
+              amountInWords: srv.amountInWords ?? invoice.amountInWords,
+              placeOfSupply: srv.placeOfSupply ?? invoice.placeOfSupply,
+              placeOfSupplyCode: srv.placeOfSupplyCode ?? invoice.placeOfSupplyCode,
+              supplyType: srv.supplyType ?? invoice.supplyType,
+              calculationMetadata: srv.calculationMetadata ?? invoice.calculationMetadata,
+              balanceDue: srv.balanceDue ?? invoice.balanceDue,
+            }
+          : invoice),
+        invoiceMode: explicitMode,
+        warehouseId: explicitMode === 'inventory_linked' ? resolvedWh.id : undefined,
+        warehouseName: explicitMode === 'inventory_linked' ? resolvedWh.name : undefined,
+        billedGstinSnapshot: invoice.billedGstinSnapshot ?? customer?.gstin,
+        billedStateSnapshot: invoice.billedStateSnapshot ?? customer?.state,
+        status,
+      };
+
+      const isPosting = status === 'Active' && !isNonPostingDocument(finalInvoice);
+      const stockActive = isPosting && shouldAffectInventoryForDocument(finalInvoice, stockMovements);
+
+      // Base items after restoring any prior active inventory-linked lines during edit
+      let baseItems = [...items];
+      let nextMovements: StockMovement[] = [];
+      if (existingAffectedInventory && existingInv) {
+        baseItems = baseItems.map((it) => {
+          const oldQty = existingInv.items
+            .filter((li) => isPhysicalGoodsLine(li) && (li.itemId === it.id || li.name.toLowerCase() === it.name.toLowerCase()))
+            .reduce((sum, li) => sum + Number(li.qty || 0), 0);
+          if (oldQty <= 0) return it;
+          return { ...it, stockQty: safeAdd(it.stockQty, oldQty) };
+        });
+      }
+
+      // Stock availability check by selected godown (ONLY for Inventory-Linked posting invoices)
+      const allowNegative = profile.inventoryConfig?.allowNegativeStock === true;
+      if (stockActive && !allowNegative) {
+        for (const line of finalInvoice.items) {
+          if (!isPhysicalGoodsLine(line)) continue;
+          const prod = baseItems.find((it) => it.id === line.itemId || it.name.toLowerCase() === line.name.toLowerCase()) as Product | undefined;
+          if (!prod) continue;
+          const lineWhId = line.warehouseId || resolvedWh.id;
+          const priorQtyRestored = existingAffectedInventory && existingInv
+            ? existingInv.items
+                .filter((li) => isPhysicalGoodsLine(li) && (li.itemId === prod.id || li.name.toLowerCase() === prod.name.toLowerCase()))
+                .reduce((s, li) => s + Number(li.qty || 0), 0)
+            : 0;
+          const availInGodown = computeGodownStockQty({
+            item: { ...prod, stockQty: safeSub(prod.stockQty, priorQtyRestored) },
+            warehouseId: lineWhId,
+            stockMovements,
+            warehouses,
+          }) + priorQtyRestored;
+          const check = validateStockAvailability(availInGodown, line.qty, allowNegative);
           if (!check.allowed) {
-            alert(check.error || `Insufficient stock for ${prod.name}`);
+            alert(
+              `${check.error || `Insufficient stock for ${prod.name}`} in ${resolvedWh.name} (available ${availInGodown}, requested ${line.qty}).`
+            );
             return;
           }
         }
       }
 
-      // A. Generate Double Entry Journal
-      const journal = createSalesInvoiceJournalEntry(finalInvoice, accounts, customerName);
+      // Remove prior journals for edited invoice so duplicates can never occur
+      const staleJournals = journalEntries.filter((j) => j.sourceId === finalInvoice.id);
+      for (const sj of staleJournals) {
+        await idbDelete('journal_entries', sj.id);
+      }
 
-      // B. Compute COGS and create Stock Movements for line items
-      const newMovements: StockMovement[] = [];
+      // A. Generate Double Entry Sales Journal (only when Active & posting)
+      const journal = isPosting ? createSalesInvoiceJournalEntry(finalInvoice, accounts, customerName) : null;
+
+      // B. Compute COGS and create Stock Movements ONLY when Inventory-Linked & posting
       let updatedLayers = [...inventoryLayers];
       let totalInvoiceCOGS = 0;
       const valuationMethod = profile.inventoryConfig?.defaultValuationMethod || 'weighted_average';
-
-      const updatedItems = items.map(item => {
-        const line = finalInvoice.items.find(i => i.name.toLowerCase() === item.name.toLowerCase() || i.itemId === item.id);
-        if (line) {
-          const prod = item as Product;
-          let lineCOGS = 0;
-
-          if (isPhysicalInventoryTracked(prod.itemType, prod.trackStock)) {
-            if (valuationMethod === 'fifo') {
-              const fifoRes = consumeFIFOLayers(updatedLayers, item.id, line.qty);
-              lineCOGS = fifoRes.cogsAmount;
-              updatedLayers = fifoRes.updatedLayers;
-            } else {
-              const unitCost = item.purchasePrice || item.costPrice || 0;
-              const wacRes = calculateCOGSWeightedAverage(line.qty, item.stockQty, unitCost);
-              lineCOGS = wacRes.cogsAmount;
-            }
-            totalInvoiceCOGS = safeAdd(totalInvoiceCOGS, lineCOGS);
-
-            const movement = createStockMovement({
-              productId: item.id,
-              productName: item.name,
-              sku: prod.sku,
-              warehouseId: DEFAULT_WAREHOUSE.id,
-              warehouseName: DEFAULT_WAREHOUSE.name,
-              movementType: 'sales',
-              quantityOut: line.qty,
-              unitCost: line.qty > 0 ? (lineCOGS / line.qty) : (item.purchasePrice || 0),
-              referenceType: 'invoice',
-              referenceId: finalInvoice.id,
-              referenceNumber: finalInvoice.invoiceNumber,
-              notes: `Sales invoice ${finalInvoice.invoiceNumber}`
-            });
-            newMovements.push(movement);
+      const updatedItems = baseItems.map((item) => {
+        if (!stockActive) {
+          if (existingAffectedInventory) {
+            idbPut('items', item);
+            enqueueMutation('upsert_item', item.id, item);
           }
-
-          const newQty = Math.max(0, safeSub(item.stockQty, line.qty));
-          const updatedItem = { ...item, stockQty: newQty };
-          idbPut('items', updatedItem);
-          enqueueMutation('upsert_item', updatedItem.id, updatedItem);
-          return updatedItem;
+          return item;
         }
-        return item;
+        const matchingLines = finalInvoice.items.filter(
+          (i) => isPhysicalGoodsLine(i) && (i.itemId === item.id || i.name.toLowerCase() === item.name.toLowerCase())
+        );
+        if (matchingLines.length === 0) {
+          return item;
+        }
+        let runningQty = Number(item.stockQty || 0);
+        for (const line of matchingLines) {
+          let lineCOGS = 0;
+          if (valuationMethod === 'fifo') {
+            const fifoRes = consumeFIFOLayers(updatedLayers, item.id, line.qty, resolvedWh.id);
+            lineCOGS = fifoRes.cogsAmount;
+            updatedLayers = fifoRes.updatedLayers;
+          } else {
+            const unitCost = item.purchasePrice || item.costPrice || 0;
+            const wacRes = calculateCOGSWeightedAverage(line.qty, runningQty, unitCost);
+            lineCOGS = wacRes.cogsAmount;
+          }
+          totalInvoiceCOGS = safeAdd(totalInvoiceCOGS, lineCOGS);
+          runningQty = allowNegative ? safeSub(runningQty, line.qty) : Math.max(0, safeSub(runningQty, line.qty));
+
+          const movement = createStockMovement({
+            productId: item.id,
+            productName: item.name,
+            sku: (item as Product).sku,
+            warehouseId: line.warehouseId || resolvedWh.id,
+            warehouseName: resolvedWh.name,
+            movementType: 'sales',
+            quantityOut: line.qty,
+            unitCost: line.qty > 0 ? lineCOGS / line.qty : (item.purchasePrice || 0),
+            referenceType: 'invoice',
+            referenceId: finalInvoice.id,
+            referenceNumber: finalInvoice.invoiceNumber,
+            notes: `Sales invoice ${finalInvoice.invoiceNumber} (${resolvedWh.name})`,
+          });
+          nextMovements.push(movement);
+        }
+        const updatedItem = { ...item, stockQty: runningQty };
+        idbPut('items', updatedItem);
+        enqueueMutation('upsert_item', updatedItem.id, updatedItem);
+        return updatedItem;
       });
 
-      // C. Generate COGS Journal Entry if applicable
+      // C. Generate COGS Journal Entry ONLY when stockActive & totalInvoiceCOGS > 0
       let cogsJournal: JournalEntry | null = null;
-      if (totalInvoiceCOGS > 0) {
+      if (stockActive && totalInvoiceCOGS > 0) {
         cogsJournal = createCOGSJournalEntry({
           invoiceId: finalInvoice.id,
           invoiceNumber: finalInvoice.invoiceNumber,
           date: finalInvoice.date,
           cogsAmount: totalInvoiceCOGS,
-          accounts
+          accounts,
         });
         if (cogsJournal) {
           await idbPut('journal_entries', cogsJournal);
         }
       }
 
-      // D. Update Customer Outstanding Balance
-      const updatedParties = parties.map(p => {
-        if (p.id === finalInvoice.partyId) {
-          const newBal = safeAdd(p.outstandingBalance || 0, finalInvoice.balanceDue);
-          const updatedParty = { ...p, outstandingBalance: newBal };
-          idbPut('parties', updatedParty);
-          enqueueMutation('upsert_party', updatedParty.id, updatedParty);
-          return updatedParty;
-        }
-        return p;
-      });
+      // D. Update Customer Outstanding Balance (reverse old delta if editing, apply new only if posting)
+      const oldBalDelta = existingWasPosting && existingInv ? Number(existingInv.balanceDue || 0) : 0;
+      const newBalDelta = isPosting ? Number(finalInvoice.balanceDue || 0) : 0;
+      const netBalDelta = safeSub(newBalDelta, oldBalDelta);
+      const updatedParties =
+        netBalDelta === 0
+          ? parties
+          : parties.map((p) => {
+              if (p.id === finalInvoice.partyId) {
+                const newBal = safeAdd(p.outstandingBalance || 0, netBalDelta);
+                const updatedParty = { ...p, outstandingBalance: newBal };
+                idbPut('parties', updatedParty);
+                enqueueMutation('upsert_party', updatedParty.id, updatedParty);
+                return updatedParty;
+              }
+              return p;
+            });
 
       // E. Persist Invoice & Journal to IDB
       await idbPut('invoices', finalInvoice);
-      await idbPut('journal_entries', journal);
+      if (journal) {
+        await idbPut('journal_entries', journal);
+      }
 
       // F. Persist Stock Movements & Layers
-      for (const m of newMovements) {
+      for (const m of nextMovements) {
         await idbPut('stock_movements', m);
         await enqueueMutation('upsert_stock_movement', m.id, m);
       }
@@ -950,21 +1090,25 @@ export default function App() {
       if (user?.id && isOnline) {
         await Promise.all([
           upsertInvoice(finalInvoice, user.id),
-          insertJournalEntry(journal, user.id),
+          ...(journal ? [insertJournalEntry(journal, user.id)] : []),
           ...(cogsJournal ? [insertJournalEntry(cogsJournal, user.id)] : []),
-          ...updatedItems.map((it) => upsertItem(it, user.id)),
-          ...updatedParties.map((p) => upsertParty(p, user.id)),
+          ...(stockActive || existingAffectedInventory ? updatedItems.map((it) => upsertItem(it, user.id)) : []),
+          ...(netBalDelta !== 0 ? updatedParties.map((p) => upsertParty(p, user.id)) : []),
         ]);
       } else {
         await enqueueMutation('upsert_invoice', finalInvoice.id, finalInvoice);
       }
 
-      // H. Update in-memory state
-      setInvoices(prev => [finalInvoice, ...prev.filter(inv => inv.id !== finalInvoice.id)]);
+      // H. Update in-memory state (deduplicating journals by sourceId so edits never create duplicates)
+      setInvoices((prev) => [finalInvoice, ...prev.filter((inv) => inv.id !== finalInvoice.id)]);
       setItems(updatedItems);
       setParties(updatedParties);
-      setJournalEntries(prev => cogsJournal ? [cogsJournal, journal, ...prev] : [journal, ...prev]);
-      setStockMovements(prev => [...newMovements, ...prev]);
+      setJournalEntries((prev) => {
+        const filtered = prev.filter((j) => j.sourceId !== finalInvoice.id);
+        const added = [journal, cogsJournal].filter((x): x is JournalEntry => Boolean(x));
+        return [...added, ...filtered];
+      });
+      setStockMovements((prev) => [...nextMovements, ...prev]);
       setInventoryLayers(updatedLayers);
 
       await refreshPendingCount();
@@ -998,107 +1142,122 @@ export default function App() {
         return;
       }
       const srv = hsnCheck.authoritativeInvoice;
-      const finalBill: Invoice = srv
-        ? {
-            ...bill,
-            items: srv.items || bill.items,
-            subtotal: srv.subtotal ?? bill.subtotal,
-            discount: srv.discount ?? bill.discount,
-            taxableAmount: srv.taxableAmount ?? bill.taxableAmount,
-            cgst: srv.cgst ?? bill.cgst,
-            sgst: srv.sgst ?? bill.sgst,
-            utgst: srv.utgst ?? bill.utgst,
-            igst: srv.igst ?? bill.igst,
-            cess: srv.cess ?? bill.cess,
-            roundOff: srv.roundOff ?? bill.roundOff,
-            grandTotal: srv.grandTotal ?? bill.grandTotal,
-            amountInWords: srv.amountInWords ?? bill.amountInWords,
-            placeOfSupply: srv.placeOfSupply ?? bill.placeOfSupply,
-            placeOfSupplyCode: srv.placeOfSupplyCode ?? bill.placeOfSupplyCode,
-            supplyType: srv.supplyType ?? bill.supplyType,
-            calculationMetadata: srv.calculationMetadata ?? bill.calculationMetadata,
-            balanceDue: srv.balanceDue ?? bill.balanceDue,
-            billedGstinSnapshot: bill.billedGstinSnapshot ?? supplier?.gstin,
-            billedStateSnapshot: bill.billedStateSnapshot ?? supplier?.state,
-            status,
-          }
-        : {
-            ...bill,
-            billedGstinSnapshot: bill.billedGstinSnapshot ?? supplier?.gstin,
-            billedStateSnapshot: bill.billedStateSnapshot ?? supplier?.state,
-            status,
-          };
+      const explicitMode = resolveNewInvoiceMode(bill.invoiceMode);
+      const resolvedWh = resolveEffectiveWarehouse(warehouses, bill.warehouseId);
+      const finalBill: Invoice = {
+        ...(srv
+          ? {
+              ...bill,
+              items: srv.items || bill.items,
+              subtotal: srv.subtotal ?? bill.subtotal,
+              discount: srv.discount ?? bill.discount,
+              taxableAmount: srv.taxableAmount ?? bill.taxableAmount,
+              cgst: srv.cgst ?? bill.cgst,
+              sgst: srv.sgst ?? bill.sgst,
+              utgst: srv.utgst ?? bill.utgst,
+              igst: srv.igst ?? bill.igst,
+              cess: srv.cess ?? bill.cess,
+              roundOff: srv.roundOff ?? bill.roundOff,
+              grandTotal: srv.grandTotal ?? bill.grandTotal,
+              amountInWords: srv.amountInWords ?? bill.amountInWords,
+              placeOfSupply: srv.placeOfSupply ?? bill.placeOfSupply,
+              placeOfSupplyCode: srv.placeOfSupplyCode ?? bill.placeOfSupplyCode,
+              supplyType: srv.supplyType ?? bill.supplyType,
+              calculationMetadata: srv.calculationMetadata ?? bill.calculationMetadata,
+              balanceDue: srv.balanceDue ?? bill.balanceDue,
+            }
+          : bill),
+        invoiceMode: explicitMode,
+        warehouseId: explicitMode === 'inventory_linked' ? resolvedWh.id : undefined,
+        warehouseName: explicitMode === 'inventory_linked' ? resolvedWh.name : undefined,
+        billedGstinSnapshot: bill.billedGstinSnapshot ?? supplier?.gstin,
+        billedStateSnapshot: bill.billedStateSnapshot ?? supplier?.state,
+        status,
+      };
 
-      // A. Generate Double Entry Journal
-      const journal = createPurchaseInvoiceJournalEntry(finalBill, accounts, supplierName);
+      const isPosting = status === 'Active' && !isNonPostingDocument(finalBill);
+      const stockActive = isPosting && shouldAffectInventoryForDocument(finalBill, stockMovements);
 
-      // B. Increase Inventory Stock and update valuation for line items
+      const staleJournals = journalEntries.filter((j) => j.sourceId === finalBill.id);
+      for (const sj of staleJournals) {
+        await idbDelete('journal_entries', sj.id);
+      }
+
+      // A. Generate Double Entry Journal (only when posting)
+      const journal = isPosting ? createPurchaseInvoiceJournalEntry(finalBill, accounts, supplierName) : null;
+
+      // B. Increase Inventory Stock & valuation layers ONLY when Inventory-Linked & posting
       const newMovements: StockMovement[] = [];
       let updatedLayers = [...inventoryLayers];
       const valuationMethod = profile.inventoryConfig?.defaultValuationMethod || 'weighted_average';
 
-      const updatedItems = items.map(item => {
-        const line = finalBill.items.find(i => i.name.toLowerCase() === item.name.toLowerCase() || i.itemId === item.id);
-        if (line) {
-          const prod = item as Product;
-          const unitRate = line.unitPrice || 0;
-          let newCost = item.purchasePrice || item.costPrice || unitRate;
-
-          if (isPhysicalInventoryTracked(prod.itemType, prod.trackStock)) {
-            if (valuationMethod === 'weighted_average') {
-              newCost = computeWeightedAverageCost(item.stockQty, item.purchasePrice || item.costPrice || 0, line.qty, unitRate);
-            } else {
-              updatedLayers = addValuationLayer(updatedLayers, {
+      const updatedItems = !stockActive
+        ? items
+        : items.map((item) => {
+            const matchingLines = finalBill.items.filter(
+              (i) => isPhysicalGoodsLine(i) && (i.itemId === item.id || i.name.toLowerCase() === item.name.toLowerCase())
+            );
+            if (matchingLines.length === 0) return item;
+            let runningQty = Number(item.stockQty || 0);
+            let newCost = item.purchasePrice || item.costPrice || 0;
+            for (const line of matchingLines) {
+              const unitRate = line.unitPrice || 0;
+              if (valuationMethod === 'weighted_average') {
+                newCost = computeWeightedAverageCost(runningQty, runningQty * newCost, line.qty, unitRate);
+              } else {
+                updatedLayers = addValuationLayer(updatedLayers, {
+                  productId: item.id,
+                  warehouseId: line.warehouseId || resolvedWh.id,
+                  purchaseDate: finalBill.date,
+                  referenceType: 'purchase',
+                  referenceId: finalBill.id,
+                  quantity: line.qty,
+                  unitCost: unitRate,
+                });
+                newCost = unitRate || newCost;
+              }
+              runningQty = safeAdd(runningQty, line.qty);
+              const movement = createStockMovement({
                 productId: item.id,
-                quantity: line.qty,
+                productName: item.name,
+                sku: (item as Product).sku,
+                warehouseId: line.warehouseId || resolvedWh.id,
+                warehouseName: resolvedWh.name,
+                movementType: 'purchase',
+                quantityIn: line.qty,
                 unitCost: unitRate,
-                purchaseDate: finalBill.date,
                 referenceType: 'purchase',
-                referenceId: finalBill.id
+                referenceId: finalBill.id,
+                referenceNumber: finalBill.invoiceNumber,
+                notes: `Purchase bill ${finalBill.invoiceNumber} (${resolvedWh.name})`,
               });
+              newMovements.push(movement);
             }
+            const updatedItem = { ...item, stockQty: runningQty, purchasePrice: newCost, costPrice: newCost };
+            idbPut('items', updatedItem);
+            enqueueMutation('upsert_item', updatedItem.id, updatedItem);
+            return updatedItem;
+          });
 
-            const movement = createStockMovement({
-              productId: item.id,
-              productName: item.name,
-              sku: prod.sku,
-              warehouseId: DEFAULT_WAREHOUSE.id,
-              warehouseName: DEFAULT_WAREHOUSE.name,
-              movementType: 'purchase',
-              quantityIn: line.qty,
-              unitCost: unitRate,
-              referenceType: 'purchase',
-              referenceId: finalBill.id,
-              referenceNumber: finalBill.invoiceNumber,
-              notes: `Purchase bill ${finalBill.invoiceNumber}`
-            });
-            newMovements.push(movement);
-          }
-
-          const newQty = safeAdd(item.stockQty, line.qty);
-          const updatedItem = { ...item, stockQty: newQty, purchasePrice: newCost, costPrice: newCost };
-          idbPut('items', updatedItem);
-          enqueueMutation('upsert_item', updatedItem.id, updatedItem);
-          return updatedItem;
-        }
-        return item;
-      });
-
-      // C. Update Supplier Outstanding Balance (Payable increases)
-      const updatedParties = parties.map(p => {
-        if (p.id === finalBill.partyId) {
-          const newBal = safeSub(p.outstandingBalance || 0, finalBill.balanceDue);
-          const updatedParty = { ...p, outstandingBalance: newBal };
-          idbPut('parties', updatedParty);
-          enqueueMutation('upsert_party', updatedParty.id, updatedParty);
-          return updatedParty;
-        }
-        return p;
-      });
+      // C. Update Supplier Outstanding Balance (only when posting)
+      const updatedParties = !isPosting
+        ? parties
+        : parties.map((p) => {
+            if (p.id === finalBill.partyId) {
+              const newBal = safeSub(p.outstandingBalance || 0, finalBill.balanceDue);
+              const updatedParty = { ...p, outstandingBalance: newBal };
+              idbPut('parties', updatedParty);
+              enqueueMutation('upsert_party', updatedParty.id, updatedParty);
+              return updatedParty;
+            }
+            return p;
+          });
 
       // D. Persist Bill & Journal to IDB
       await idbPut('invoices', finalBill);
-      await idbPut('journal_entries', journal);
+      if (journal) {
+        await idbPut('journal_entries', journal);
+      }
 
       // E. Persist Movements & Layers
       for (const m of newMovements) {
@@ -1113,20 +1272,23 @@ export default function App() {
       if (user?.id && isOnline) {
         await Promise.all([
           upsertInvoice(finalBill, user.id),
-          insertJournalEntry(journal, user.id),
-          ...updatedItems.map((it) => upsertItem(it, user.id)),
-          ...updatedParties.map((p) => upsertParty(p, user.id)),
+          ...(journal ? [insertJournalEntry(journal, user.id)] : []),
+          ...(stockActive ? updatedItems.map((it) => upsertItem(it, user.id)) : []),
+          ...(isPosting ? updatedParties.map((p) => upsertParty(p, user.id)) : []),
         ]);
       } else {
         await enqueueMutation('upsert_invoice', finalBill.id, finalBill);
       }
 
       // G. Update in-memory state
-      setInvoices(prev => [finalBill, ...prev.filter(inv => inv.id !== finalBill.id)]);
+      setInvoices((prev) => [finalBill, ...prev.filter((inv) => inv.id !== finalBill.id)]);
       setItems(updatedItems);
       setParties(updatedParties);
-      setJournalEntries(prev => [journal, ...prev]);
-      setStockMovements(prev => [...newMovements, ...prev]);
+      setJournalEntries((prev) => {
+        const filtered = prev.filter((j) => j.sourceId !== finalBill.id);
+        return journal ? [journal, ...filtered] : filtered;
+      });
+      setStockMovements((prev) => [...newMovements, ...prev]);
       setInventoryLayers(updatedLayers);
 
       await refreshPendingCount();
@@ -1219,32 +1381,62 @@ export default function App() {
         return;
       }
       if (!checkPeriodOpen(invoice.date)) return;
-      // A. Reversal Journal Entry
-      const origJournal = journalEntries.find(j => j.sourceId === invoice.id);
-      const reversalJournal = origJournal ? createReversalJournalEntry(origJournal, reason) : null;
+      if (invoice.status === 'Cancelled') {
+        setCancelInvoiceModal({ isOpen: false, invoice: null });
+        return;
+      }
 
-      // B. Reverse Inventory Stock (skip non-posting quotations/proformas/drafts)
+      // A. Reversal Journal Entries (all posted entries for this invoice, including COGS; never duplicate reversals)
+      const sourceJournals = journalEntries.filter(
+        (j) =>
+          j.sourceId === invoice.id &&
+          j.status === 'posted' &&
+          !j.reversalEntryId &&
+          !journalEntries.some((other) => other.reversalOf === j.id)
+      );
+      const reversalJournals = sourceJournals.map((orig) => createReversalJournalEntry(orig, reason));
+
+      // B. Reverse Inventory Stock ONLY when invoice was Inventory-Linked (or legacy with recorded stock movements)
       const isPurchaseDoc = isPurchaseScopeDocumentType(invoice.type);
-      const isNonPosting =
-        invoice.status === 'Draft' ||
-        (invoice.type as string) === 'Quotation' ||
-        invoice.type === 'Proforma Invoice';
+      const isNonPosting = isNonPostingDocument(invoice);
+      const shouldReverseStock = !isNonPosting && shouldAffectInventoryForDocument(invoice, stockMovements);
       const isSales = !isPurchaseDoc;
-      const updatedItems = isNonPosting
+      const revWh = resolveEffectiveWarehouse(warehouses, invoice.warehouseId);
+      const reversalMovements: StockMovement[] = [];
+      const updatedItems = !shouldReverseStock
         ? items
-        : items.map(item => {
-        const line = invoice.items.find(i => i.name.toLowerCase() === item.name.toLowerCase() || i.itemId === item.id);
-        if (line) {
-          const newQty = isSales 
-            ? safeAdd(item.stockQty, line.qty)
-            : Math.max(0, safeSub(item.stockQty, line.qty));
-          const updatedItem = { ...item, stockQty: newQty };
-          idbPut('items', updatedItem);
-          enqueueMutation('upsert_item', updatedItem.id, updatedItem);
-          return updatedItem;
-        }
-        return item;
-      });
+        : items.map((item) => {
+            const matchingLines = invoice.items.filter(
+              (i) => isPhysicalGoodsLine(i) && (i.itemId === item.id || i.name.toLowerCase() === item.name.toLowerCase())
+            );
+            if (matchingLines.length === 0) return item;
+            let nextQty = Number(item.stockQty || 0);
+            for (const line of matchingLines) {
+              nextQty = isSales ? safeAdd(nextQty, line.qty) : Math.max(0, safeSub(nextQty, line.qty));
+              const unitCost = item.costPrice || item.purchasePrice || line.unitPrice || 0;
+              reversalMovements.push(
+                createStockMovement({
+                  productId: item.id,
+                  productName: item.name,
+                  sku: (item as Product).sku,
+                  warehouseId: line.warehouseId || revWh.id,
+                  warehouseName: revWh.name,
+                  movementType: isSales ? 'sales_return' : 'purchase_return',
+                  quantityIn: isSales ? line.qty : 0,
+                  quantityOut: isSales ? 0 : line.qty,
+                  unitCost,
+                  referenceType: isSales ? 'credit_note' : 'debit_note',
+                  referenceId: invoice.id,
+                  referenceNumber: invoice.invoiceNumber,
+                  notes: `Cancelled ${invoice.type} #${invoice.invoiceNumber}: ${reason}`,
+                })
+              );
+            }
+            const updatedItem = { ...item, stockQty: nextQty };
+            idbPut('items', updatedItem);
+            enqueueMutation('upsert_item', updatedItem.id, updatedItem);
+            return updatedItem;
+          });
 
       // C. Reverse Party Balance
       const updatedParties = isNonPosting
@@ -1272,22 +1464,34 @@ export default function App() {
       };
 
       await idbPut('invoices', cancelledInvoice);
-      if (reversalJournal) {
-        await idbPut('journal_entries', reversalJournal);
+      for (const rj of reversalJournals) {
+        await idbPut('journal_entries', rj);
+      }
+      for (const rm of reversalMovements) {
+        await idbPut('stock_movements', rm);
+        await enqueueMutation('upsert_stock_movement', rm.id, rm);
       }
 
       if (user?.id && isOnline) {
         await Promise.all([
           upsertInvoice(cancelledInvoice, user.id),
-          ...(reversalJournal ? [insertJournalEntry(reversalJournal, user.id)] : []),
+          ...reversalJournals.map((rj) => insertJournalEntry(rj, user.id)),
+          ...(shouldReverseStock ? updatedItems.map((it) => upsertItem(it, user.id)) : []),
         ]);
       } else {
         await enqueueMutation('cancel_invoice', cancelledInvoice.id, cancelledInvoice);
       }
 
       setInvoices(prev => prev.map(i => i.id === invoice.id ? cancelledInvoice : i));
-      if (reversalJournal) {
-        setJournalEntries(prev => [reversalJournal, ...prev]);
+      if (reversalJournals.length > 0) {
+        const revByOrig = new Map(reversalJournals.map((rj) => [rj.reversalOf, rj.id]));
+        setJournalEntries((prev) => [
+          ...reversalJournals,
+          ...prev.map((j) => (revByOrig.has(j.id) ? { ...j, reversalEntryId: revByOrig.get(j.id) } : j)),
+        ]);
+      }
+      if (reversalMovements.length > 0) {
+        setStockMovements((prev) => [...reversalMovements, ...prev]);
       }
       setItems(updatedItems);
       setParties(updatedParties);
@@ -2420,6 +2624,7 @@ export default function App() {
   const clearInviteFromUrl = () => {
     setInviteToken(null);
     if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('bg_pending_invite_token');
       const url = new URL(window.location.href);
       url.searchParams.delete('invite');
       if (url.pathname.startsWith('/invite/')) {
@@ -2834,11 +3039,27 @@ export default function App() {
                 setCurrentTab('sales-create');
               }}
               onDuplicateInvoice={(inv) => {
+                const nowIso = new Date().toISOString();
                 const duplicate: Invoice = {
                   ...inv,
-                  id: `inv_${Date.now()}`,
+                  id: `inv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                   invoiceNumber: `INV-${Date.now().toString().slice(-5)}`,
-                  date: new Date().toISOString().split('T')[0],
+                  date: nowIso.split('T')[0],
+                  status: 'Draft',
+                  cancelReason: undefined,
+                  amountReceived: 0,
+                  balanceDue: inv.grandTotal,
+                  paymentStatus: 'Unpaid',
+                  invoiceMode: inv.invoiceMode ?? 'non_inventory',
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                  auditTrail: [
+                    {
+                      timestamp: nowIso,
+                      action: `Duplicated from ${inv.invoiceNumber} as Draft`,
+                      user: profile.email || 'user',
+                    },
+                  ],
                 };
                 handleSaveSalesInvoice(duplicate, 'Draft');
               }}
@@ -2861,9 +3082,22 @@ export default function App() {
               businessProfile={profile}
               parties={parties}
               items={items}
+              warehouses={warehouses}
+              stockMovements={stockMovements}
               editingInvoice={editingSalesInvoice}
-              onSave={(inv, st) => { setEditingSalesInvoice(null); return handleSaveSalesInvoice(inv, st); }}
-              onCancel={() => { setEditingSalesInvoice(null); setCurrentTab('sales'); }}
+              preselectedPartyId={salesPreselection.partyId}
+              preselectedBranchId={salesPreselection.branchId}
+              preselectedGstRegistrationId={salesPreselection.gstRegistrationId}
+              onSave={(inv, st) => {
+                setEditingSalesInvoice(null);
+                setSalesPreselection({});
+                return handleSaveSalesInvoice(inv, st);
+              }}
+              onCancel={() => {
+                setEditingSalesInvoice(null);
+                setSalesPreselection({});
+                setCurrentTab('sales');
+              }}
               onOpenPartyModal={() => setPartyModal({ isOpen: true, type: 'customer' })}
               onOpenItemModal={() => setItemModalOpen(true)}
             />
@@ -2898,6 +3132,7 @@ export default function App() {
               businessProfile={profile}
               parties={parties}
               items={items}
+              warehouses={warehouses}
               onSave={handleSavePurchaseBill}
               onCancel={() => setCurrentTab('purchase')}
               onOpenPartyModal={() => setPartyModal({ isOpen: true, type: 'supplier' })}
@@ -2941,9 +3176,9 @@ export default function App() {
               onEditParty={(p) => setPartyModal({ isOpen: true, type: p.type, partyToEdit: p })}
               onInspectParty={(p) => setCustomerDetailPartyId(p.id)}
               onViewLedger={(party) => setPartyLedgerModal({ isOpen: true, partyId: party.id })}
-              onRecordPayment={(party) => setPaymentVoucherModal({
+              onRecordPayment={(party, direction) => setPaymentVoucherModal({
                 isOpen: true,
-                defaultType: party.type === 'supplier' ? 'payment_out' : 'payment_in',
+                defaultType: direction || (party.type === 'supplier' ? 'payment_out' : 'payment_in'),
                 partyId: party.id
               })}
               onExportHierarchy={async () => {
@@ -3129,10 +3364,41 @@ export default function App() {
         party={(parties.find((p) => p.id === customerDetailPartyId) as HierarchicalParty) || null}
         allParties={parties as HierarchicalParty[]}
         allGroups={customerGroups}
+        invoices={invoices}
+        paymentVouchers={paymentVouchers}
+        journalEntries={journalEntries}
         onClose={() => setCustomerDetailPartyId(null)}
         onEditParty={(p) => {
           setCustomerDetailPartyId(null);
           setPartyModal({ isOpen: true, type: p.type, partyToEdit: p });
+        }}
+        onCreateInvoice={(p, branchId, gstRegistrationId) => {
+          setCustomerDetailPartyId(null);
+          setEditingSalesInvoice(null);
+          setSalesPreselection({ partyId: p.id, branchId, gstRegistrationId });
+          setCurrentTab('sales-create');
+        }}
+        onRecordPayment={(p, direction) => {
+          setCustomerDetailPartyId(null);
+          setPaymentVoucherModal({
+            isOpen: true,
+            defaultType: direction,
+            partyId: p.id,
+          });
+        }}
+        onViewLedger={(p) => {
+          setCustomerDetailPartyId(null);
+          setPartyLedgerModal({ isOpen: true, partyId: p.id });
+        }}
+        onViewInvoice={(inv) => {
+          setDocumentViewerModal({ isOpen: true, invoice: inv });
+        }}
+        onToggleStatus={async (p, nextStatus) => {
+          await handleSaveParty({
+            ...p,
+            status: nextStatus,
+            isActive: nextStatus === 'active',
+          });
         }}
         onRefreshHierarchy={refreshCustomerHierarchy}
       />

@@ -192,7 +192,7 @@ export function createMobileSyncRouter(options?: {
   });
 
   // GET /api/mobile/bootstrap — Full authorized relational dataset + KPI summary for active business
-  router.get('/bootstrap', requireAuth, async (req: AuthenticatedRequest, res) => {
+  router.get('/bootstrap', requireAuth, requirePermission('view', 'sales'), async (req: AuthenticatedRequest, res) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const data = await service.getWorkspaceBootstrap(req.businessId!);
@@ -203,7 +203,7 @@ export function createMobileSyncRouter(options?: {
   });
 
   // GET /api/mobile/dashboard — Server-computed dashboard KPIs
-  router.get('/dashboard', requireAuth, async (req: AuthenticatedRequest, res) => {
+  router.get('/dashboard', requireAuth, requirePermission('view', 'sales'), async (req: AuthenticatedRequest, res) => {
     try {
       const data = await service.getWorkspaceBootstrap(req.businessId!);
       return res.status(200).json({
@@ -259,10 +259,14 @@ export function createMobileSyncRouter(options?: {
     requirePermission('edit', 'inventory'),
     async (req: AuthenticatedRequest, res) => {
       try {
-        const item = await service.upsertItem(req.businessId!, {
-          ...(req.body || {}),
-          id: req.params.id,
-        });
+        const item = await service.upsertItem(
+          req.businessId!,
+          {
+            ...(req.body || {}),
+            id: req.params.id,
+          },
+          { requireExisting: true }
+        );
         return res.status(200).json({ success: true, item });
       } catch (err) {
         return handleMobileError(res, err);
@@ -320,10 +324,14 @@ export function createMobileSyncRouter(options?: {
     requirePermission('edit', 'parties'),
     async (req: AuthenticatedRequest, res) => {
       try {
-        const party = await service.upsertParty(req.businessId!, {
-          ...(req.body || {}),
-          id: req.params.id,
-        });
+        const party = await service.upsertParty(
+          req.businessId!,
+          {
+            ...(req.body || {}),
+            id: req.params.id,
+          },
+          { requireExisting: true }
+        );
         return res.status(200).json({ success: true, party });
       } catch (err) {
         return handleMobileError(res, err);
@@ -536,7 +544,8 @@ export function createMobileSyncRouter(options?: {
             ...(req.body || {}),
             id: req.params.id,
           },
-          req.userId!
+          req.userId!,
+          { requireExisting: true }
         );
         return res.status(200).json({ success: true, expense });
       } catch (err) {

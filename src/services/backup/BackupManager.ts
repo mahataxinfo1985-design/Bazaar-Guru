@@ -5,7 +5,11 @@ import { BackupValidator } from './BackupValidator';
 import { BackupRestorer } from './BackupRestorer';
 import { BackupMigrationService } from './BackupMigrationService';
 import { parseCsvToBackupData, serializeBackupToCsv } from './csvBackupCodec';
-import { verifySha256Sidecar } from '../../../packages/backup-crypto/index';
+import { isInvBakV2Bytes, verifySha256Sidecar } from '../../../packages/backup-crypto/index';
+import {
+  executeServerInvBakRestore,
+  previewServerInvBak,
+} from './invbakServerClient';
 import {
   BackupFormat,
   UnifiedRestoreMode,
@@ -99,10 +103,15 @@ export class BackupManager {
 
     let preview: UnifiedRestorePreview;
     if (detected === 'invbak') {
+      // Phase 6: v2 server-wrapped encrypted .invbak needs ONLY the single file (no passphrase, keyfile, or sidecar)
+      if (isInvBakV2Bytes(bytes)) {
+        return previewServerInvBak(bytes, file.name);
+      }
+
       const sidecarText =
         options?.sidecarText ?? (options?.sidecarFile ? await options.sidecarFile.text() : undefined);
       if (sidecarText) {
-        // Check sidecar SHA-256 BEFORE prompting for passphrase
+        // Check sidecar SHA-256 BEFORE prompting for legacy passphrase
         verifySha256Sidecar(bytes, sidecarText);
       }
 
@@ -250,6 +259,9 @@ export class BackupManager {
     preview: UnifiedRestorePreview,
     mode: UnifiedRestoreMode
   ): Promise<UnifiedRestoreReport> {
+    if (preview.serverEncryptedContentBase64) {
+      return executeServerInvBakRestore(preview, mode);
+    }
     return this.restorer.executeRestore(preview, mode);
   }
 

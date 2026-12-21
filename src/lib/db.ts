@@ -15,6 +15,7 @@ export type BusinessResolutionErrorCode =
   | 'NO_ACTIVE_MEMBERSHIP'
   | 'MEMBERSHIP_REVOKED'
   | 'MULTIPLE_MEMBERSHIPS_UNSELECTED'
+  | 'PENDING_INVITATION'
   | 'SCHEMA_NOT_READY'
   | 'DATABASE_ERROR'
   | 'BUSINESS_CREATION_FAILED';
@@ -295,6 +296,52 @@ export async function resolveActiveBusinessId(
   return ctx.businessId;
 }
 
+export interface EnsureWorkspaceResponse {
+  status: 'ready' | 'pending_invitation' | 'requires_selection';
+  created: boolean;
+  businesses: Array<{
+    businessId: string;
+    name: string;
+    role: BusinessRole;
+    isOwner: boolean;
+    isActiveContext: boolean;
+  }>;
+  activeBusinessId: string | null;
+  role: BusinessRole | null;
+  pendingInvitations: Array<{
+    id: string;
+    businessId: string;
+    businessName: string;
+    assignedRole: string;
+    expiresAt: string;
+  }>;
+}
+
+/**
+ * Calls server-side race-safe provisioning/reconciliation after signup or login.
+ * Never creates a stray workspace when a pending team invitation or client portal grant exists.
+ */
+export async function ensureUserWorkspace(payload?: {
+  fullName?: string;
+  businessName?: string;
+  username?: string;
+  inviteToken?: string | null;
+}): Promise<EnsureWorkspaceResponse | null> {
+  try {
+    const headers = await getBearerHeaders();
+    if (!headers.Authorization) return null;
+    const res = await fetch('/api/auth/ensure-workspace', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload || {}),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as EnsureWorkspaceResponse;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Intentional, user-initiated business workspace creation (calls validated RPC `create_business_with_owner`).
  * NEVER invoked automatically after schema or membership errors.
@@ -434,11 +481,22 @@ function mapProfileFromDb(db: any): BusinessProfile {
 }
 
 // Parties
-function mapPartyToDb(party: Party, bizId: string) {
+function mapPartyToDb(party: Party & Record<string, any>, bizId: string) {
   return {
     id: toCloudScopedId(party.id, bizId),
     business_id: bizId,
     name: party.name || 'Party',
+    legal_name: party.legalName || party.name || 'Party',
+    display_name: party.displayName || party.name || 'Party',
+    parent_party_id: party.parentPartyId ? toCloudScopedId(party.parentPartyId, bizId) : null,
+    party_kind: party.parentPartyId ? 'child_entity' : party.partyKind || 'standalone',
+    dual_role: Boolean(party.dualRole),
+    pan: party.pan || null,
+    registration_type: party.registrationType || (party.gstin ? 'regular' : 'unregistered'),
+    credit_limit: party.creditLimit !== undefined && party.creditLimit !== null ? Number(party.creditLimit) : null,
+    credit_period_days: party.creditPeriodDays !== undefined && party.creditPeriodDays !== null ? Number(party.creditPeriodDays) : 30,
+    credit_policy: party.creditPolicy || 'child_independent',
+    status: party.status === 'inactive' || party.isActive === false ? 'inactive' : 'active',
     phone: party.phone || '',
     email: party.email || null,
     gstin: party.gstin || null,
@@ -452,16 +510,31 @@ function mapPartyToDb(party: Party, bizId: string) {
   };
 }
 
-function mapPartyFromDb(db: any): Party {
+function mapPartyFromDb(db: any): Party & Record<string, any> {
   return {
     id: db.id,
+    businessId: db.business_id || undefined,
+    parentPartyId: db.parent_party_id || null,
     name: db.name,
+    legalName: db.legal_name || undefined,
+    displayName: db.display_name || undefined,
+    partyKind: db.party_kind || (db.parent_party_id ? 'child_entity' : 'standalone'),
+    dualRole: Boolean(db.dual_role),
+    pan: db.pan || undefined,
+    registrationType: db.registration_type || (db.gstin ? 'regular' : 'unregistered'),
+    creditLimit: db.credit_limit !== null && db.credit_limit !== undefined ? Number(db.credit_limit) : undefined,
+    creditPeriodDays: db.credit_period_days !== null && db.credit_period_days !== undefined ? Number(db.credit_period_days) : undefined,
+    creditPolicy: db.credit_policy || undefined,
+    status: db.status === 'inactive' ? 'inactive' : 'active',
+    isActive: db.status !== 'inactive',
     phone: db.phone,
     email: db.email || undefined,
     gstin: db.gstin || undefined,
     billingAddress: db.billing_address,
     shippingAddress: db.shipping_address || undefined,
     state: db.state,
+    openingBalance: db.opening_balance !== null && db.opening_balance !== undefined ? Number(db.opening_balance) : undefined,
+    openingBalanceType: db.opening_balance_type === 'credit' ? 'credit' : 'debit',
     outstandingBalance: Number(db.outstanding_balance || 0),
     type: db.type as any,
   };
@@ -532,6 +605,9 @@ function mapInvoiceToDb(invoice: Invoice, bizId: string) {
     reference_number: invoice.referenceNumber || null,
     po_number: invoice.poNumber || null,
     type: invoice.type || 'Tax Invoice',
+    invoice_mode: invoice.invoiceMode || null,
+    warehouse_id: invoice.warehouseId || null,
+    warehouse_name: invoice.warehouseName || null,
     date: safeDate,
     due_date: invoice.dueDate || safeDate,
     party_id: invoice.partyId ? toCloudScopedId(invoice.partyId, bizId) : 'cash_party',
@@ -599,6 +675,9 @@ function mapInvoiceFromDb(db: any, dbItems: any[]): Invoice {
     referenceNumber: db.reference_number || undefined,
     poNumber: db.po_number || undefined,
     type: db.type as any,
+    invoiceMode: db.invoice_mode === 'non_inventory' || db.invoice_mode === 'inventory_linked' ? db.invoice_mode : undefined,
+    warehouseId: db.warehouse_id || undefined,
+    warehouseName: db.warehouse_name || undefined,
     date: db.date,
     dueDate: db.due_date,
     partyId: db.party_id,
@@ -673,6 +752,7 @@ function mapInvoiceItemToDb(item: InvoiceItem, invoiceId: string, bizId: string)
     id: toCloudScopedId(item.id, bizId),
     invoice_id: toCloudScopedId(invoiceId, bizId),
     item_id: item.itemId ? toCloudScopedId(item.itemId, bizId) : null,
+    warehouse_id: item.warehouseId || null,
     name: item.name || 'Item',
     item_type: item.itemType === 'service' ? 'service' : 'goods',
     hsn_code: item.hsnCode || '',
@@ -681,6 +761,11 @@ function mapInvoiceItemToDb(item: InvoiceItem, invoiceId: string, bizId: string)
     qty: Number(item.qty || 0),
     unit: item.unit || 'PCS',
     uqc: item.uqc || item.unit || 'NOS',
+    entry_mode: item.entryMode === 'line_total' ? 'line_total' : 'rate',
+    entered_line_total:
+      item.entryMode === 'line_total' && item.enteredLineTotal !== undefined
+        ? Number(item.enteredLineTotal)
+        : null,
     unit_price: Number(item.unitPrice || 0),
     mrp: item.mrp !== undefined && item.mrp !== null ? Number(item.mrp) : null,
     discount: Number(item.discount || 0),
@@ -708,6 +793,7 @@ function mapInvoiceItemFromDb(db: any): InvoiceItem {
   return {
     id: db.id,
     itemId: db.item_id || undefined,
+    warehouseId: db.warehouse_id || undefined,
     name: db.name,
     itemType: db.item_type === 'service' ? 'service' : 'goods',
     hsnCode: db.hsn_code || '',
@@ -716,6 +802,11 @@ function mapInvoiceItemFromDb(db: any): InvoiceItem {
     qty: Number(db.qty || 0),
     unit: db.unit,
     uqc: db.uqc || undefined,
+    entryMode: db.entry_mode === 'line_total' ? 'line_total' : db.entry_mode === 'rate' ? 'rate' : undefined,
+    enteredLineTotal:
+      db.entered_line_total !== undefined && db.entered_line_total !== null
+        ? Number(db.entered_line_total)
+        : undefined,
     unitPrice: Number(db.unit_price || 0),
     mrp: db.mrp ? Number(db.mrp) : undefined,
     discount: Number(db.discount || 0),

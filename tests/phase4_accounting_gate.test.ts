@@ -779,6 +779,7 @@ describe('Phase 4 Completion Gate: Double-Entry Accounting, Financial Statements
       payload: {
         partyId: cust.id,
         type: 'Tax Invoice',
+        invoiceMode: 'inventory_linked',
         date: '2026-04-12',
         items: [
           {
@@ -916,11 +917,14 @@ describe('Phase 4 Completion Gate: Double-Entry Accounting, Financial Statements
     assert.strictEqual((await store.getInvoice('biz_phase4_gate', createdInv.id))?.paymentStatus, 'Unpaid');
     assert.strictEqual(store.journals.has(payRes.voucher.journalEntryId), false);
 
+    const preCancelCount = (await store.listJournalEntries()).filter(
+      (j) => j.sourceId === createdInv.id && j.status === 'posted'
+    ).length;
     await svc.cancelTransactionDocument({ businessId: 'biz_phase4_gate', invoiceId: createdInv.id, userId: 'u1', reason: 'Test cancel' });
-    // Cancel again is idempotent (only 1 reversal created)
+    // Cancel again is idempotent (no duplicate reversals beyond preCancelCount)
     await svc.cancelTransactionDocument({ businessId: 'biz_phase4_gate', invoiceId: createdInv.id, userId: 'u1', reason: 'Test cancel' });
     const allPostCancel = await store.listJournalEntries();
-    assert.strictEqual(allPostCancel.filter((j) => j.reversalOf).length, 1);
+    assert.strictEqual(allPostCancel.filter((j) => j.reversalOf).length, preCancelCount);
     assert.strictEqual((await store.getItem('biz_phase4_gate', itm.id))?.stockQty, 10);
 
     // Final Trial Balance & Balance Sheet invariant after all creates, reverses & cancels

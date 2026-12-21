@@ -1,7 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, Trash2, ArrowLeft, Save } from 'lucide-react';
-import { Invoice, InvoiceItem, Party, Item, BusinessProfile, InvoiceType, PaymentMode, InvoiceStatus } from '../../types';
-import { calculateGstDocument } from '../../utils/gstEngine';
+import { Invoice, InvoiceItem, InvoiceMode, LineEntryMode, Party, Item, BusinessProfile, InvoiceType, PaymentMode, InvoiceStatus } from '../../types';
+import { StockMovement, Warehouse } from '../../types/inventory';
+import {
+  computeGodownStockQty,
+  INVOICE_MODE_OPTIONS,
+  resolveEffectiveWarehouse,
+} from '../../services/inventory/invoiceModeService';
+import {
+  calculateGstDocument,
+  calculationResultFromStoredInvoice,
+  INDIAN_STATES,
+  shouldRecalculateDocument,
+} from '../../utils/gstEngine';
 import { ALLOWED_GST_RATES, GstSupplyCategory } from '../../services/gst/gstConstants';
 import { listBusinessLuts, type GstLutRecordDTO } from '../../services/gst/gstClientService';
 import { round2, safeSub } from '../../utils/decimal';
@@ -20,7 +31,12 @@ interface CreateSalesInvoiceViewProps {
   businessProfile: BusinessProfile;
   parties: Party[];
   items: Item[];
+  warehouses?: Warehouse[];
+  stockMovements?: StockMovement[];
   editingInvoice?: Invoice | null;
+  preselectedPartyId?: string;
+  preselectedBranchId?: string;
+  preselectedGstRegistrationId?: string;
   onSave: (invoice: Invoice, status: InvoiceStatus) => void;
   onCancel: () => void;
   onOpenPartyModal: () => void;
@@ -31,13 +47,24 @@ export default function CreateSalesInvoiceView({
   businessProfile,
   parties,
   items,
+  warehouses = [],
+  stockMovements = [],
   editingInvoice,
+  preselectedPartyId,
+  preselectedBranchId,
+  preselectedGstRegistrationId,
   onSave,
   onCancel,
   onOpenPartyModal,
   onOpenItemModal,
 }: CreateSalesInvoiceViewProps) {
   const [invoiceType, setInvoiceType] = useState<InvoiceType>('Tax Invoice');
+  const [invoiceMode, setInvoiceMode] = useState<InvoiceMode>(editingInvoice?.invoiceMode || 'non_inventory');
+  const [warehouseId, setWarehouseId] = useState<string>(() =>
+    editingInvoice?.warehouseId || resolveEffectiveWarehouse(warehouses).id
+  );
+  const [customItemName, setCustomItemName] = useState('');
+  const [customItemType, setCustomItemType] = useState<'goods' | 'service'>('service');
   const [invoiceNumber, setInvoiceNumber] = useState(`INV-${Date.now().toString().slice(-6)}`);
 
   useEffect(() => {
@@ -67,6 +94,7 @@ export default function CreateSalesInvoiceView({
   const [supplyCategory, setSupplyCategory] = useState<GstSupplyCategory>('taxable');
   const [isReverseCharge, setIsReverseCharge] = useState(false);
   const [taxInclusiveDefault, setTaxInclusiveDefault] = useState(Boolean(businessProfile.taxInclusiveDefault));
+  const [placeOfSupplyOverride, setPlaceOfSupplyOverride] = useState('');
   const [exportType, setExportType] = useState<'with_payment' | 'without_payment'>('without_payment');
   const [lutNumber, setLutNumber] = useState('');
   const [availableLuts, setAvailableLuts] = useState<GstLutRecordDTO[]>([]);
@@ -97,6 +125,8 @@ export default function CreateSalesInvoiceView({
   useEffect(() => {
     if (editingInvoice) {
       setInvoiceType(editingInvoice.type);
+      setInvoiceMode(editingInvoice.invoiceMode || 'non_inventory');
+      setWarehouseId(editingInvoice.warehouseId || resolveEffectiveWarehouse(warehouses).id);
       setInvoiceNumber(editingInvoice.invoiceNumber);
       setReferenceNumber(editingInvoice.referenceNumber || '');
       setInvoiceDate(editingInvoice.date);
@@ -110,6 +140,7 @@ export default function CreateSalesInvoiceView({
       setSupplyCategory(editingInvoice.supplyCategory || 'taxable');
       setIsReverseCharge(Boolean(editingInvoice.isReverseCharge || editingInvoice.reverseChargeApplicable));
       setTaxInclusiveDefault(Boolean(editingInvoice.taxInclusiveSnapshot ?? editingInvoice.taxInclusive));
+      setPlaceOfSupplyOverride(editingInvoice.placeOfSupply || editingInvoice.placeOfSupplyState || '');
       setExportType(editingInvoice.exportType || 'without_payment');
       setLutNumber(editingInvoice.lutNumber || '');
       setShippingBillNo(editingInvoice.shippingBillNo || editingInvoice.shippingBillNumber || '');
@@ -121,7 +152,7 @@ export default function CreateSalesInvoiceView({
       setBillItems(
         editingInvoice.items.map((it) => ({
           id: it.id,
-          itemId: it.itemId,
+          itemId: it.itemId || '',
           name: it.name,
           itemType: it.itemType || (it.sacCode ? 'service' : 'goods'),
           hsnCode: it.hsnCode,
@@ -129,15 +160,26 @@ export default function CreateSalesInvoiceView({
           classificationDescription: it.classificationDescription,
           qty: it.qty,
           unit: it.unit,
+          entryMode: it.entryMode === 'line_total' ? 'line_total' : 'rate',
+          enteredLineTotal: it.enteredLineTotal,
           unitPrice: it.unitPrice,
           mrp: it.mrp,
           discount: it.discount,
           discountType: it.discountType,
           gstRate: it.gstRate,
+          cessRate: it.cessRate,
+          taxInclusive: it.taxInclusive,
         }))
       );
     }
   }, [editingInvoice]);
+
+  useEffect(() => {
+    if (editingInvoice || !preselectedPartyId) return;
+    setPartyId(preselectedPartyId);
+    setBranchId(preselectedBranchId || '');
+    setGstRegistrationId(preselectedGstRegistrationId || '');
+  }, [editingInvoice, preselectedPartyId, preselectedBranchId, preselectedGstRegistrationId]);
 
   useEffect(() => {
     if (!partyId) {
@@ -155,9 +197,16 @@ export default function CreateSalesInvoiceView({
         setPartyBranches(activeBranches);
         setPartyGstRegs(detail.gstRegistrations.filter((r) => r.status === 'active'));
         if (!editingInvoice) {
-          const defBr = activeBranches.find((b) => b.isDefault) || null;
+          const explicitBr = preselectedPartyId === partyId && preselectedBranchId
+            ? activeBranches.find((b) => b.id === preselectedBranchId)
+            : null;
+          const defBr = explicitBr || activeBranches.find((b) => b.isDefault) || null;
           setBranchId(defBr?.id || '');
+          const explicitGst = preselectedPartyId === partyId && preselectedGstRegistrationId
+            ? detail.gstRegistrations.find((r) => r.id === preselectedGstRegistrationId && r.status === 'active')
+            : null;
           const defGst =
+            explicitGst ||
             detail.gstRegistrations.find((r) => r.status === 'active' && (defBr ? r.branchId === defBr.id : r.isPrimary)) ||
             detail.gstRegistrations.find((r) => r.status === 'active' && r.isPrimary) ||
             null;
@@ -179,29 +228,38 @@ export default function CreateSalesInvoiceView({
   const selectedBranch = partyBranches.find((b) => b.id === branchId) || null;
   const selectedGstReg = partyGstRegs.find((r) => r.id === gstRegistrationId) || null;
   const partyState =
+    placeOfSupplyOverride.trim() ||
     editingInvoice?.billedStateSnapshot ||
     selectedBranch?.state ||
     selectedParty?.state ||
     businessProfile.state;
 
-  // Real-time GST calculation via unified calculateGstDocument engine
-  const calculationResults = calculateGstDocument(billItems, {
-    businessState: businessProfile.state,
-    businessGstin: businessProfile.gstin,
-    partyState,
-    partyGstin: selectedGstReg?.gstin || selectedParty?.gstin,
-    documentType: invoiceType,
-    businessRegime: businessProfile.gstRegime || (businessProfile.isComposition ? 'composition' : 'regular'),
-    supplyCategory,
-    exportType: invoiceType === 'Export Invoice' || invoiceType === 'SEZ Invoice' ? exportType : undefined,
-    isReverseCharge,
-    taxInclusiveDefault,
-    roundOffTaxMode: businessProfile.roundOffTaxMode || 'total',
-    roundOffEnabled: true,
-    invoiceDiscount: invoiceLevelDiscount,
-    invoiceDiscountType: 'fixed',
-    invoiceCessRate: cessRate,
-  });
+  const isPostedLocked = Boolean(editingInvoice && !shouldRecalculateDocument(editingInvoice));
+
+  // Recalculate Drafts / new documents only; NEVER recalculate posted invoices
+  const calculationResults =
+    isPostedLocked && editingInvoice
+      ? calculationResultFromStoredInvoice(editingInvoice)
+      : calculateGstDocument(billItems, {
+          businessState: businessProfile.state,
+          businessGstin: businessProfile.gstin,
+          supplierState: businessProfile.state,
+          supplierGstin: businessProfile.gstin,
+          partyState,
+          partyGstin: placeOfSupplyOverride.trim() ? undefined : selectedGstReg?.gstin || selectedParty?.gstin,
+          placeOfSupplyState: placeOfSupplyOverride.trim() || undefined,
+          documentType: invoiceType,
+          businessRegime: businessProfile.gstRegime || (businessProfile.isComposition ? 'composition' : 'regular'),
+          supplyCategory,
+          exportType: invoiceType === 'Export Invoice' || invoiceType === 'SEZ Invoice' ? exportType : undefined,
+          isReverseCharge,
+          taxInclusiveDefault,
+          roundOffTaxMode: businessProfile.roundOffTaxMode || 'total',
+          roundOffEnabled: true,
+          invoiceDiscount: invoiceLevelDiscount,
+          invoiceDiscountType: 'fixed',
+          invoiceCessRate: cessRate,
+        });
 
   const balanceDue = Math.max(0, safeSub(calculationResults.grandTotal, amountReceived));
 
@@ -239,6 +297,28 @@ export default function CreateSalesInvoiceView({
 
   const handleRemoveLineItem = (id: string) => {
     setBillItems(billItems.filter((bi) => bi.id !== id));
+  };
+
+  const handleAddCustomLineItem = () => {
+    const cleanName = customItemName.trim() || 'Custom Service / Item';
+    setBillItems((prev) => [
+      ...prev,
+      {
+        id: `li_custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        itemId: '',
+        name: cleanName,
+        itemType: customItemType,
+        hsnCode: customItemType === 'goods' ? '' : '',
+        sacCode: customItemType === 'service' ? '998314' : undefined,
+        qty: 1,
+        unit: customItemType === 'service' ? 'NOS' : 'PCS',
+        unitPrice: 0,
+        discount: 0,
+        discountType: 'percentage',
+        gstRate: 18,
+      },
+    ]);
+    setCustomItemName('');
   };
 
   const handleUpdateLineItem = (id: string, property: string, value: any) => {
@@ -292,11 +372,15 @@ export default function CreateSalesInvoiceView({
           invoiceDate,
         });
 
+    const resolvedWh = resolveEffectiveWarehouse(warehouses, warehouseId);
     const payload: Invoice = {
       id: editingInvoice?.id || `inv_${Date.now()}`,
       invoiceNumber,
       referenceNumber: referenceNumber.trim() || undefined,
       type: invoiceType,
+      invoiceMode,
+      warehouseId: invoiceMode === 'inventory_linked' ? resolvedWh.id : undefined,
+      warehouseName: invoiceMode === 'inventory_linked' ? resolvedWh.name : undefined,
       date: invoiceDate,
       dueDate,
       partyId,
@@ -381,21 +465,29 @@ export default function CreateSalesInvoiceView({
         </div>
 
         <div className="flex items-center gap-3">
+          {!isPostedLocked && (
+            <button
+              onClick={() => handleSave('Draft')}
+              className="rounded-lg border border-[#14689F] bg-white px-4 py-2 text-[14px] font-semibold text-[#14689F] hover:bg-[#EAF5FD] transition cursor-pointer min-h-[40px]"
+            >
+              Save as Draft
+            </button>
+          )}
           <button
-            onClick={() => handleSave('Draft')}
-            className="rounded-lg border border-[#14689F] bg-white px-4 py-2 text-[14px] font-semibold text-[#14689F] hover:bg-[#EAF5FD] transition cursor-pointer min-h-[40px]"
-          >
-            Save as Draft
-          </button>
-          <button
-            onClick={() => handleSave('Active')}
+            onClick={() => handleSave(isPostedLocked && editingInvoice ? editingInvoice.status : 'Active')}
             className="flex items-center gap-1.5 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] px-5 py-2 text-[14px] font-semibold text-white shadow-xs transition cursor-pointer min-h-[40px]"
           >
             <Save size={16} />
-            <span>Save & Issue Invoice</span>
+            <span>{isPostedLocked ? 'Update Metadata / Notes' : 'Save & Issue Invoice'}</span>
           </button>
         </div>
       </div>
+
+      {isPostedLocked && (
+        <div className="rounded-xl border border-[#1F86CC]/40 bg-[#EAF5FD] px-4 py-3 text-[13px] text-[#12263A]">
+          <strong className="text-[#14689F]">Posted Invoice Tax Lock:</strong> Stored GST breakdown and line totals are preserved and will never be recalculated. To change quantities, rates, or tax, duplicate as a Draft or issue a Credit/Debit Note.
+        </div>
+      )}
 
       {/* Main Grid: Form Left, Summary Right */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -404,6 +496,68 @@ export default function CreateSalesInvoiceView({
           {/* Document Particulars Card */}
           <div className="rounded-xl border border-[#E8DFCF] bg-white p-5 shadow-xs space-y-4">
             <h3 className="font-semibold text-base text-[#12263A] border-b border-[#E8DFCF] pb-2">Invoice Particulars</h3>
+
+            {/* Explicit Invoice Mode Selector (Non-Inventory default vs Inventory-Linked) */}
+            <div className="rounded-xl border border-[#E8DFCF] bg-[#FFF8EC] p-3.5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <span className="block text-[12px] font-bold uppercase tracking-wider text-[#B85D0F]">
+                    Invoice Mode
+                  </span>
+                  <span className="text-[12px] text-[#3E5368]">
+                    {INVOICE_MODE_OPTIONS.find((opt) => opt.value === invoiceMode)?.description}
+                  </span>
+                </div>
+                <div className="inline-flex rounded-lg border border-[#E8DFCF] bg-white p-1 gap-1 shrink-0">
+                  {INVOICE_MODE_OPTIONS.map((opt) => {
+                    const active = invoiceMode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setInvoiceMode(opt.value)}
+                        className={`px-3 py-1.5 rounded-md text-[12px] font-semibold transition cursor-pointer ${
+                          active
+                            ? opt.value === 'inventory_linked'
+                              ? 'bg-[#1F86CC] text-white shadow-xs'
+                              : 'bg-[#E0771A] text-white shadow-xs'
+                            : 'text-[#3E5368] hover:bg-[#FFFBF3]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {invoiceMode === 'inventory_linked' && (
+                <div className="pt-2 border-t border-[#E8DFCF] grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[12px] font-semibold text-[#12263A] mb-1">
+                      Godown / Warehouse for Stock Deduction *
+                    </label>
+                    <select
+                      value={warehouseId}
+                      onChange={(e) => setWarehouseId(e.target.value)}
+                      className="w-full h-9 rounded-lg border border-[#1F86CC]/40 bg-white px-2.5 text-[12px] font-medium text-[#12263A]"
+                    >
+                      {(warehouses.length > 0 ? warehouses : [resolveEffectiveWarehouse([])]).map((wh) => (
+                        <option key={wh.id} value={wh.id}>
+                          {wh.name} {wh.isDefault ? '(Default)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex items-end text-[11.5px] text-[#3E5368] pb-1">
+                    {businessProfile.inventoryConfig?.allowNegativeStock
+                      ? 'Negative stock allowed by business settings.'
+                      : 'Overselling above available godown stock will be blocked on posting.'}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-[13px]">
               <div>
                 <label className="block text-[13px] font-medium text-[#12263A] mb-1">Document type</label>
@@ -444,6 +598,23 @@ export default function CreateSalesInvoiceView({
                   placeholder="Optional PO / Ref"
                   className="w-full h-10 rounded-lg border border-[#E8DFCF] px-3 text-[13px] text-[#12263A] focus:border-[#1F86CC] focus:ring-2 focus:ring-[#3BA0E6]/20 focus:outline-hidden"
                 />
+              </div>
+
+              <div>
+                <label className="block text-[13px] font-medium text-[#12263A] mb-1">Place of Supply State</label>
+                <select
+                  disabled={isPostedLocked}
+                  value={placeOfSupplyOverride}
+                  onChange={(e) => setPlaceOfSupplyOverride(e.target.value)}
+                  className="w-full h-10 rounded-lg border border-[#E8DFCF] px-3 text-[13px] text-[#12263A] bg-white focus:border-[#1F86CC] focus:outline-hidden disabled:opacity-60"
+                >
+                  <option value="">
+                    Customer / Branch Default ({selectedBranch?.state || selectedParty?.state || businessProfile.state})
+                  </option>
+                  {INDIAN_STATES.map((st) => (
+                    <option key={st} value={st}>{st}</option>
+                  ))}
+                </select>
               </div>
 
               <div>
@@ -651,7 +822,7 @@ export default function CreateSalesInvoiceView({
               >
                 <option value="">-- Choose registered customer --</option>
                 {parties
-                  .filter((p) => p.type === 'customer')
+                  .filter((p) => p.type === 'customer' || Boolean((p as HierarchicalParty).dualRole))
                   .map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name} {p.gstin ? `(${p.gstin})` : '(Unregistered)'} - {p.state}
@@ -747,24 +918,65 @@ export default function CreateSalesInvoiceView({
             </div>
 
             {/* Quick Add Dropdown */}
-            <div>
-              <label className="block text-[13px] font-medium text-[#12263A] mb-1">
-                Select item from catalogue
-              </label>
-              <select
-                value=""
-                onChange={(e) => {
-                  if (e.target.value) handleAddLineItem(e.target.value);
-                }}
-                className="w-full h-10 rounded-lg border border-[#E8DFCF] px-3 text-[13px] font-medium text-[#12263A] focus:border-[#1F86CC] focus:ring-2 focus:ring-[#3BA0E6]/20 focus:outline-hidden bg-white cursor-pointer"
-              >
-                <option value="">-- Choose item to add line --</option>
-                {items.map((it) => (
-                  <option key={it.id} value={it.id}>
-                    {it.name} (HSN: {it.hsnCode} | ₹{it.unitPrice} | Stock: {it.stockQty})
-                  </option>
-                ))}
-              </select>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[13px] font-medium text-[#12263A] mb-1">
+                  Select item from catalogue
+                </label>
+                <select
+                  value=""
+                  onChange={(e) => {
+                    if (e.target.value) handleAddLineItem(e.target.value);
+                  }}
+                  className="w-full h-10 rounded-lg border border-[#E8DFCF] px-3 text-[13px] font-medium text-[#12263A] focus:border-[#1F86CC] focus:ring-2 focus:ring-[#3BA0E6]/20 focus:outline-hidden bg-white cursor-pointer"
+                >
+                  <option value="">-- Choose item to add line --</option>
+                  {items.map((it) => {
+                    const whStock =
+                      invoiceMode === 'inventory_linked'
+                        ? computeGodownStockQty({
+                            item: it,
+                            warehouseId,
+                            stockMovements,
+                            warehouses,
+                          })
+                        : it.stockQty;
+                    return (
+                      <option key={it.id} value={it.id}>
+                        {it.name} (HSN/SAC: {it.sacCode || it.hsnCode} | ₹{it.unitPrice}
+                        {invoiceMode === 'inventory_linked' ? ` | Godown Stock: ${whStock}` : ' | No stock check'})
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              {invoiceMode === 'non_inventory' && (
+                <div className="flex flex-col sm:flex-row gap-2 p-2.5 rounded-lg bg-[#FFFBF3] border border-[#E8DFCF]">
+                  <input
+                    type="text"
+                    placeholder="Custom item / service description (no purchase bill needed)"
+                    value={customItemName}
+                    onChange={(e) => setCustomItemName(e.target.value)}
+                    className="flex-1 h-9 rounded-lg border border-[#E8DFCF] bg-white px-2.5 text-[12px] text-[#12263A]"
+                  />
+                  <select
+                    value={customItemType}
+                    onChange={(e) => setCustomItemType(e.target.value as 'goods' | 'service')}
+                    className="h-9 rounded-lg border border-[#E8DFCF] bg-white px-2 text-[12px] text-[#12263A]"
+                  >
+                    <option value="service">Service (SAC)</option>
+                    <option value="goods">Goods (HSN)</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleAddCustomLineItem}
+                    className="h-9 px-3 rounded-lg bg-[#1F86CC] hover:bg-[#14689F] text-white text-[12px] font-semibold cursor-pointer shrink-0"
+                  >
+                    + Add Custom Line
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Line Items Container with Sticky Columns */}
@@ -777,18 +989,65 @@ export default function CreateSalesInvoiceView({
                 ) : (
                   billItems.map((item, idx) => (
                     <div key={item.id} className="p-3.5 bg-[#FFFBF3] rounded-lg border border-[#E8DFCF] space-y-2 text-[13px]">
-                      <div className="flex justify-between items-center">
+                      <div className="flex justify-between items-center gap-2 flex-wrap">
                         <span className="font-semibold text-[#12263A]">
                           #{idx + 1}. {item.name}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveLineItem(item.id)}
-                          className="p-1.5 text-[#C23B3B] hover:bg-[#FDECEC] rounded-md transition cursor-pointer"
-                          title="Remove item"
-                        >
-                          <Trash2 size={16} />
-                        </button>
+                        <div className="flex items-center gap-2">
+                          {!isPostedLocked && (
+                            <div className="inline-flex rounded-md border border-[#E8DFCF] bg-white p-0.5 text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateLineItem(item.id, 'entryMode', 'rate' as LineEntryMode)}
+                                className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
+                                  (item.entryMode || 'rate') === 'rate'
+                                    ? 'bg-[#E0771A] text-white'
+                                    : 'text-[#3E5368]'
+                                }`}
+                              >
+                                Qty × Rate
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const computed = calculationResults.items.find((ci) => ci.id === item.id);
+                                  const lineInclusive = Boolean(item.taxInclusive ?? taxInclusiveDefault);
+                                  const initialTotal = lineInclusive
+                                    ? Number(computed?.total ?? 0)
+                                    : Number(computed?.taxableValue ?? 0);
+                                  setBillItems((prev) =>
+                                    prev.map((bi) =>
+                                      bi.id === item.id
+                                        ? {
+                                            ...bi,
+                                            entryMode: 'line_total',
+                                            enteredLineTotal: bi.enteredLineTotal ?? initialTotal,
+                                          }
+                                        : bi
+                                    )
+                                  );
+                                }}
+                                className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
+                                  item.entryMode === 'line_total'
+                                    ? 'bg-[#1F86CC] text-white'
+                                    : 'text-[#3E5368]'
+                                }`}
+                              >
+                                Qty + Line Total
+                              </button>
+                            </div>
+                          )}
+                          {!isPostedLocked && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveLineItem(item.id)}
+                              className="p-1.5 text-[#C23B3B] hover:bg-[#FDECEC] rounded-md transition cursor-pointer"
+                              title="Remove item"
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       <div className="mb-2">
@@ -813,51 +1072,83 @@ export default function CreateSalesInvoiceView({
                         />
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
                         <div>
                           <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Quantity</label>
                           <input
                             type="number"
                             min="1"
+                            disabled={isPostedLocked}
                             value={item.qty}
                             onChange={(e) => handleUpdateLineItem(item.id, 'qty', parseFloat(e.target.value) || 0)}
-                            className="w-full h-9 rounded-md border border-[#E8DFCF] bg-white px-2 text-[13px] tabular-nums"
+                            className="w-full h-9 rounded-md border border-[#E8DFCF] bg-white px-2 text-[13px] tabular-nums disabled:opacity-60"
                           />
                         </div>
-                        <div>
-                          <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Rate (₹)</label>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            value={item.unitPrice}
-                            onChange={(e) =>
-                              handleUpdateLineItem(item.id, 'unitPrice', parseFloat(e.target.value) || 0)
-                            }
-                            className="w-full h-9 rounded-md border border-[#E8DFCF] bg-white px-2 text-[13px] tabular-nums"
-                          />
-                        </div>
+                        {item.entryMode === 'line_total' ? (
+                          <div>
+                            <label className="block text-[11px] font-medium text-[#14689F] mb-1">
+                              {(item.taxInclusive ?? taxInclusiveDefault)
+                                ? 'Line Total (₹, Incl. GST)'
+                                : 'Taxable Total (₹, Excl. GST)'}
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              disabled={isPostedLocked}
+                              value={item.enteredLineTotal ?? ''}
+                              onChange={(e) =>
+                                handleUpdateLineItem(item.id, 'enteredLineTotal', parseFloat(e.target.value) || 0)
+                              }
+                              className="w-full h-9 rounded-md border border-[#1F86CC]/50 bg-white px-2 text-[13px] tabular-nums disabled:opacity-60"
+                            />
+                            <span className="block text-[10.5px] text-[#3E5368] mt-0.5 tabular-nums">
+                              Derived Rate: ₹{(calculationResults.items.find((ci) => ci.id === item.id)?.unitPrice ?? 0).toFixed(2)}
+                            </span>
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="block text-[11px] font-medium text-[#3E5368] mb-1">
+                              {(item.taxInclusive ?? taxInclusiveDefault)
+                                ? 'Unit Rate (₹, Incl. GST)'
+                                : 'Unit Rate (₹, Excl. GST)'}
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              disabled={isPostedLocked}
+                              value={item.unitPrice}
+                              onChange={(e) =>
+                                handleUpdateLineItem(item.id, 'unitPrice', parseFloat(e.target.value) || 0)
+                              }
+                              className="w-full h-9 rounded-md border border-[#E8DFCF] bg-white px-2 text-[13px] tabular-nums disabled:opacity-60"
+                            />
+                          </div>
+                        )}
                         <div>
                           <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Discount (%)</label>
                           <input
                             type="number"
                             min="0"
                             max="100"
+                            disabled={isPostedLocked}
                             value={item.discount}
                             onChange={(e) =>
                               handleUpdateLineItem(item.id, 'discount', parseFloat(e.target.value) || 0)
                             }
-                            className="w-full h-9 rounded-md border border-[#E8DFCF] bg-white px-2 text-[13px] tabular-nums"
+                            className="w-full h-9 rounded-md border border-[#E8DFCF] bg-white px-2 text-[13px] tabular-nums disabled:opacity-60"
                           />
                         </div>
                         <div>
                           <label className="block text-[12px] font-medium text-[#3E5368] mb-1">GST slab</label>
                           <select
+                            disabled={isPostedLocked}
                             value={item.gstRate}
                             onChange={(e) =>
                               handleUpdateLineItem(item.id, 'gstRate', parseFloat(e.target.value) || 0)
                             }
-                            className="w-full h-9 rounded-md border border-[#E8DFCF] bg-white px-2 text-[13px] cursor-pointer"
+                            className="w-full h-9 rounded-md border border-[#E8DFCF] bg-white px-2 text-[13px] cursor-pointer disabled:opacity-60"
                           >
                             {ALLOWED_GST_RATES.map((r) => (
                               <option key={r} value={r}>{r}%</option>
@@ -865,9 +1156,26 @@ export default function CreateSalesInvoiceView({
                           </select>
                         </div>
                         <div>
+                          <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Cess (%)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.1"
+                            disabled={isPostedLocked}
+                            value={item.cessRate || 0}
+                            onChange={(e) =>
+                              handleUpdateLineItem(item.id, 'cessRate', parseFloat(e.target.value) || 0)
+                            }
+                            className="w-full h-9 rounded-md border border-[#E8DFCF] bg-white px-2 text-[13px] tabular-nums disabled:opacity-60"
+                          />
+                        </div>
+                        <div>
                           <label className="block text-[12px] font-medium text-[#3E5368] mb-1 text-right">Line total</label>
                           <div className="pt-1.5 text-right font-semibold tabular-nums text-[#12263A]">
                             ₹{(calculationResults.items.find((ci) => ci.id === item.id)?.total ?? 0).toFixed(2)}
+                          </div>
+                          <div className="text-right text-[10.5px] text-[#3E5368] tabular-nums">
+                            Taxable: ₹{(calculationResults.items.find((ci) => ci.id === item.id)?.taxableValue ?? 0).toFixed(2)}
                           </div>
                         </div>
                       </div>

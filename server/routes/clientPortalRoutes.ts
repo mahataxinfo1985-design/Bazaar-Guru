@@ -380,7 +380,7 @@ export function createExternalClientPortalRouter(options?: {
   router.post('/:businessId/notifications/:notifId/read', requireJwt, async (req: AuthenticatedRequest, res) => {
     try {
       await service.assertActiveClient(req.userId!, req.params.businessId);
-      const updated = await service.markNotificationRead(req.userId!, req.params.notifId);
+      const updated = await service.markNotificationRead(req.userId!, req.params.notifId, req.params.businessId);
       return res.status(200).json({ notification: updated });
     } catch (err) {
       return handlePortalError(res, err);

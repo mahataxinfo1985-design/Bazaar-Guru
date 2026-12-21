@@ -195,6 +195,9 @@ export function buildHierarchicalLedger(params: {
       throw new Error('BRANCH_ID_REQUIRED: Branch scope requires branchId.');
     }
     selectedBranch = branches.find((b) => b.id === filter.branchId) || null;
+    if (!selectedBranch || selectedBranch.partyId !== targetParty.id) {
+      throw new Error('BRANCH_PARTY_MISMATCH: Selected branch does not belong to this customer.');
+    }
   }
 
   const includedPartySet = new Set(includedParties.map((p) => p.id));

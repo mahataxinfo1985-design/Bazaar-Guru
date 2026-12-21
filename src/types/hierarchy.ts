@@ -95,6 +95,52 @@ export interface PartyContact {
   updatedAt?: string;
 }
 
+export interface DuplicatePartyGroup {
+  matchKey: string;
+  matchReason: 'gstin' | 'pan' | 'phone' | 'normalized_name';
+  parties: Array<{
+    id: string;
+    name: string;
+    type: 'customer' | 'supplier';
+    dualRole: boolean;
+    gstin?: string;
+    pan?: string;
+    phone: string;
+    status?: PartyStatus;
+  }>;
+  suggestedCanonicalPartyId: string;
+  suggestedDualRole: boolean;
+  requiresUserApproval: true;
+  proposedAction: string;
+}
+
+export interface NameLinkedRecordIssue {
+  recordType: 'invoice' | 'payment_voucher' | 'cheque_record';
+  recordId: string;
+  referenceNumber: string;
+  date: string;
+  amount: number;
+  recordedPartyId?: string | null;
+  recordedPartyName?: string | null;
+  issueType: 'missing_or_placeholder_party_id' | 'dangling_party_id' | 'party_name_mismatch';
+  suggestedPartyId?: string | null;
+  suggestedPartyName?: string | null;
+  requiresUserApproval: true;
+}
+
+export interface DuplicateAndNameLinkedReport {
+  businessId: string;
+  generatedAt: string;
+  autoMergedCount: 0;
+  duplicatePartyGroups: DuplicatePartyGroup[];
+  nameLinkedOrUnlinkedRecords: NameLinkedRecordIssue[];
+  summary: {
+    duplicateGroupCount: number;
+    crossRoleDuplicateCount: number;
+    unlinkedOrNameLinkedRecordCount: number;
+  };
+}
+
 export interface HierarchyMigrationPreview {
   existingPartiesCount: number;
   updatedPartiesCount: number;
@@ -103,4 +149,5 @@ export interface HierarchyMigrationPreview {
   duplicateGstins: Array<{ gstin: string; partyIds: string[] }>;
   invalidRelationships: Array<{ partyId: string; reason: string }>;
   branchesAutoCreated: number; // Strictly 0 per Phase 5G rule
+  duplicateAndNameLinkedReport?: DuplicateAndNameLinkedReport;
 }

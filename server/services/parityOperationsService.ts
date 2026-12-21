@@ -647,6 +647,12 @@ export class SupabaseParityStore implements ParityStore {
       id: String(inv.id),
       invoiceNumber: String(inv.invoice_number),
       type: inv.type,
+      invoiceMode:
+        inv.invoice_mode === 'non_inventory' || inv.invoice_mode === 'inventory_linked'
+          ? inv.invoice_mode
+          : undefined,
+      warehouseId: inv.warehouse_id || undefined,
+      warehouseName: inv.warehouse_name || undefined,
       date: String(inv.date),
       dueDate: String(inv.due_date || inv.date),
       partyId: String(inv.party_id || ''),
@@ -1577,6 +1583,11 @@ export class ParityOperationsService {
   }
 
   public async getGodownHistory(businessId: string, warehouseId: string) {
+    const warehouses = await this.store.listWarehouses(businessId);
+    const exists = warehouses.some((w) => w.id === warehouseId);
+    if (!exists) {
+      throw new ParityError('Godown not found in this business.', 'GODOWN_NOT_FOUND', 404);
+    }
     const movements = await this.store.listStockMovements(businessId);
     return movements.filter((m) => m.warehouseId === warehouseId);
   }

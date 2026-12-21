@@ -18,6 +18,7 @@ export * from '../../src/services/accounting/financialReports';
 export * from '../../src/services/accounting/partyLedger';
 export * from '../../src/services/inventory/valuationService';
 export * from '../../src/services/inventory/batchService';
+export * from '../../src/services/inventory/invoiceModeService';
 export * from '../../src/services/banking/chequeService';
 export * from '../../src/services/banking/fundTransferService';
 export * from '../../src/services/banking/statementImportService';

@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, Trash2, ArrowLeft, Save } from 'lucide-react';
-import { Invoice, InvoiceItem, Party, Item, BusinessProfile, PaymentMode, InvoiceStatus } from '../../types';
-import { calculateGstDocument } from '../../utils/gstEngine';
+import { Invoice, InvoiceItem, InvoiceMode, LineEntryMode, Party, Item, BusinessProfile, PaymentMode, InvoiceStatus } from '../../types';
+import { Warehouse } from '../../types/inventory';
+import { INVOICE_MODE_OPTIONS, resolveEffectiveWarehouse } from '../../services/inventory/invoiceModeService';
+import { calculateGstDocument, INDIAN_STATES } from '../../utils/gstEngine';
 import { ALLOWED_GST_RATES, GstSupplyCategory } from '../../services/gst/gstConstants';
 import { safeSub } from '../../utils/decimal';
 import HsnSelector from '../../components/shared/HsnSelector';
@@ -12,6 +14,7 @@ interface CreatePurchaseBillViewProps {
   businessProfile: BusinessProfile;
   parties: Party[];
   items: Item[];
+  warehouses?: Warehouse[];
   onSave: (invoice: Invoice, status: InvoiceStatus) => void;
   onCancel: () => void;
   onOpenPartyModal: () => void;
@@ -22,12 +25,16 @@ export default function CreatePurchaseBillView({
   businessProfile,
   parties,
   items,
+  warehouses = [],
   onSave,
   onCancel,
   onOpenPartyModal,
   onOpenItemModal,
 }: CreatePurchaseBillViewProps) {
   const [billNumber, setBillNumber] = useState(`PUR-${Date.now().toString().slice(-6)}`);
+  const [invoiceMode, setInvoiceMode] = useState<InvoiceMode>('non_inventory');
+  const [warehouseId, setWarehouseId] = useState<string>(() => resolveEffectiveWarehouse(warehouses).id);
+  const [customLineName, setCustomLineName] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -46,9 +53,10 @@ export default function CreatePurchaseBillView({
   const [partyId, setPartyId] = useState('');
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('Cash');
   const [amountPaid, setAmountPaid] = useState<number>(0);
-  const [autoStockAddition, setAutoStockAddition] = useState(true);
   const [itcEligibility, setItcEligibility] = useState<'eligible' | 'ineligible' | 'partial'>('eligible');
   const [isReverseCharge, setIsReverseCharge] = useState(false);
+  const [taxInclusiveDefault, setTaxInclusiveDefault] = useState(Boolean(businessProfile.taxInclusiveDefault));
+  const [placeOfSupplyOverride, setPlaceOfSupplyOverride] = useState('');
   const [supplyCategory, setSupplyCategory] = useState<GstSupplyCategory>('taxable');
   const [billOfEntryNumber, setBillOfEntryNumber] = useState('');
   const [portDetails, setPortDetails] = useState('');
@@ -59,18 +67,22 @@ export default function CreatePurchaseBillView({
   >([]);
 
   const selectedParty = parties.find((p) => p.id === partyId);
-  const partyState = selectedParty?.state || businessProfile.state;
+  const supplierState = selectedParty?.state || businessProfile.state;
+  const placeOfSupplyState = placeOfSupplyOverride.trim() || businessProfile.state;
 
   const calculationResults = calculateGstDocument(billItems, {
-    businessState: businessProfile.state,
-    businessGstin: businessProfile.gstin,
-    partyState,
-    partyGstin: selectedParty?.gstin,
+    businessState: supplierState,
+    businessGstin: selectedParty?.gstin,
+    supplierState,
+    supplierGstin: selectedParty?.gstin,
+    partyState: placeOfSupplyState,
+    partyGstin: placeOfSupplyOverride.trim() ? undefined : businessProfile.gstin,
+    placeOfSupplyState: placeOfSupplyOverride.trim() || undefined,
     documentType: 'Purchase Invoice',
     businessRegime: businessProfile.gstRegime || (businessProfile.isComposition ? 'composition' : 'regular'),
     supplyCategory,
     isReverseCharge,
-    taxInclusiveDefault: Boolean(businessProfile.taxInclusiveDefault),
+    taxInclusiveDefault,
     roundOffTaxMode: businessProfile.roundOffTaxMode || 'total',
     roundOffEnabled: true,
   });
@@ -113,6 +125,28 @@ export default function CreatePurchaseBillView({
     setBillItems(billItems.filter((bi) => bi.id !== id));
   };
 
+  const handleAddCustomLine = () => {
+    const cleanName = customLineName.trim() || 'Custom Service / Expense Item';
+    setBillItems((prev) => [
+      ...prev,
+      {
+        id: `li_custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        itemId: '',
+        name: cleanName,
+        itemType: 'service',
+        hsnCode: '',
+        sacCode: '998314',
+        qty: 1,
+        unit: 'NOS',
+        unitPrice: 0,
+        discount: 0,
+        discountType: 'percentage',
+        gstRate: 18,
+      },
+    ]);
+    setCustomLineName('');
+  };
+
   const handleUpdateLineItem = (id: string, property: string, value: any) => {
     setBillItems(
       billItems.map((item) => {
@@ -141,11 +175,15 @@ export default function CreatePurchaseBillView({
       paymentStatus = 'Partial';
     }
 
+    const resolvedWh = resolveEffectiveWarehouse(warehouses, warehouseId);
     const payload: Invoice = {
       id: `pur_${Date.now()}`,
       invoiceNumber: billNumber,
       referenceNumber: supplierBillRef.trim() || undefined,
       type: 'Purchase Invoice',
+      invoiceMode,
+      warehouseId: invoiceMode === 'inventory_linked' ? resolvedWh.id : undefined,
+      warehouseName: invoiceMode === 'inventory_linked' ? resolvedWh.name : undefined,
       date: billDate,
       dueDate,
       partyId,
@@ -177,7 +215,7 @@ export default function CreatePurchaseBillView({
       amountReceived: status === 'Draft' ? 0 : amountPaid,
       balanceDue: status === 'Draft' ? calculationResults.grandTotal : balanceDue,
       paymentStatus: status === 'Draft' ? 'Unpaid' : paymentStatus,
-      autoStockAddition,
+      autoStockAddition: invoiceMode === 'inventory_linked',
       notes: notes.trim() || undefined,
       status,
       createdAt: new Date().toISOString(),
@@ -238,6 +276,62 @@ export default function CreatePurchaseBillView({
           {/* Bill Particulars Card */}
           <div className="rounded-xl border border-[#E8DFCF] bg-white p-5 shadow-xs space-y-4">
             <h3 className="font-semibold text-base text-[#12263A] border-b border-[#E8DFCF] pb-2">Bill Information</h3>
+
+            <div className="rounded-xl border border-[#E8DFCF] bg-[#FFF8EC] p-3.5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <span className="block text-[12px] font-bold uppercase tracking-wider text-[#B85D0F]">
+                    Purchase Mode
+                  </span>
+                  <span className="text-[12px] text-[#3E5368]">
+                    {invoiceMode === 'inventory_linked'
+                      ? 'Adds purchased goods into selected godown stock & valuation layers on posting.'
+                      : 'Non-inventory purchase bill — posts GST & accounts without altering stock.'}
+                  </span>
+                </div>
+                <div className="inline-flex rounded-lg border border-[#E8DFCF] bg-white p-1 gap-1 shrink-0">
+                  {INVOICE_MODE_OPTIONS.map((opt) => {
+                    const active = invoiceMode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setInvoiceMode(opt.value)}
+                        className={`px-3 py-1.5 rounded-md text-[12px] font-semibold transition cursor-pointer ${
+                          active
+                            ? opt.value === 'inventory_linked'
+                              ? 'bg-[#1F86CC] text-white shadow-xs'
+                              : 'bg-[#E0771A] text-white shadow-xs'
+                            : 'text-[#3E5368] hover:bg-[#FFFBF3]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {invoiceMode === 'inventory_linked' && (
+                <div className="pt-2 border-t border-[#E8DFCF]">
+                  <label className="block text-[12px] font-semibold text-[#12263A] mb-1">
+                    Receiving Godown / Warehouse *
+                  </label>
+                  <select
+                    value={warehouseId}
+                    onChange={(e) => setWarehouseId(e.target.value)}
+                    className="w-full sm:w-1/2 h-9 rounded-lg border border-[#1F86CC]/40 bg-white px-2.5 text-[12px] font-medium text-[#12263A]"
+                  >
+                    {(warehouses.length > 0 ? warehouses : [resolveEffectiveWarehouse([])]).map((wh) => (
+                      <option key={wh.id} value={wh.id}>
+                        {wh.name} {wh.isDefault ? '(Default)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-[13px]">
               <div>
                 <label className="block text-[13px] font-medium text-[#12263A] mb-1">
@@ -309,15 +403,9 @@ export default function CreatePurchaseBillView({
               </div>
 
               <div className="flex items-center pt-6">
-                <label className="flex items-center gap-2 cursor-pointer text-[13px] font-medium text-[#12263A]">
-                  <input
-                    type="checkbox"
-                    checked={autoStockAddition}
-                    onChange={(e) => setAutoStockAddition(e.target.checked)}
-                    className="w-4 h-4 rounded text-[#E0771A] focus:ring-[#F28C28]"
-                  />
-                  <span>Auto-add items to stock</span>
-                </label>
+                <span className="text-[12px] font-medium text-[#3E5368]">
+                  Mode: <strong>{invoiceMode === 'inventory_linked' ? 'Inventory-Linked' : 'Non-Inventory'}</strong>
+                </span>
               </div>
 
               <div>
@@ -347,7 +435,7 @@ export default function CreatePurchaseBillView({
                 </select>
               </div>
 
-              <div className="flex items-center pt-5">
+              <div className="flex flex-col justify-end gap-1.5 pt-3">
                 <label className="flex items-center gap-2 cursor-pointer text-[13px] font-medium text-[#12263A]">
                   <input
                     type="checkbox"
@@ -357,6 +445,29 @@ export default function CreatePurchaseBillView({
                   />
                   <span>Reverse Charge (RCM)</span>
                 </label>
+                <label className="flex items-center gap-2 cursor-pointer text-[13px] font-medium text-[#12263A]">
+                  <input
+                    type="checkbox"
+                    checked={taxInclusiveDefault}
+                    onChange={(e) => setTaxInclusiveDefault(e.target.checked)}
+                    className="w-4 h-4 rounded text-[#E0771A]"
+                  />
+                  <span>Tax-Inclusive Unit Rates</span>
+                </label>
+              </div>
+
+              <div>
+                <label className="block text-[13px] font-medium text-[#12263A] mb-1">Place of Supply State</label>
+                <select
+                  value={placeOfSupplyOverride}
+                  onChange={(e) => setPlaceOfSupplyOverride(e.target.value)}
+                  className="w-full h-10 rounded-lg border border-[#E8DFCF] px-3 text-[13px] text-[#12263A] bg-white focus:border-[#1F86CC] focus:outline-hidden"
+                >
+                  <option value="">Business Default ({businessProfile.state})</option>
+                  {INDIAN_STATES.map((st) => (
+                    <option key={st} value={st}>{st}</option>
+                  ))}
+                </select>
               </div>
 
               <div>
@@ -407,7 +518,7 @@ export default function CreatePurchaseBillView({
               >
                 <option value="">-- Choose registered supplier --</option>
                 {parties
-                  .filter((p) => p.type === 'supplier')
+                  .filter((p) => p.type === 'supplier' || Boolean((p as any).dualRole))
                   .map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name} {p.gstin ? `(${p.gstin})` : '(Unregistered)'} - {p.state}
@@ -461,6 +572,24 @@ export default function CreatePurchaseBillView({
                   </option>
                 ))}
               </select>
+              {invoiceMode === 'non_inventory' && (
+                <div className="mt-2 flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    placeholder="Custom purchase line / service description"
+                    value={customLineName}
+                    onChange={(e) => setCustomLineName(e.target.value)}
+                    className="flex-1 h-9 rounded-lg border border-[#E8DFCF] bg-[#FFFBF3] px-2.5 text-[12px] text-[#12263A]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCustomLine}
+                    className="h-9 px-3 rounded-lg bg-[#1F86CC] hover:bg-[#14689F] text-white text-[12px] font-semibold cursor-pointer shrink-0"
+                  >
+                    + Add Custom Line
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="overflow-x-auto">
@@ -472,18 +601,61 @@ export default function CreatePurchaseBillView({
                 ) : (
                   billItems.map((item, idx) => (
                     <div key={item.id} className="p-3.5 bg-[#FFFBF3] rounded-lg border border-[#E8DFCF] space-y-2 text-[13px]">
-                      <div className="flex justify-between items-center">
+                      <div className="flex justify-between items-center gap-2 flex-wrap">
                         <span className="font-semibold text-[#12263A]">
                           #{idx + 1}. {item.name}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveLineItem(item.id)}
-                          className="p-1.5 text-[#C23B3B] hover:bg-[#FDECEC] rounded-md transition cursor-pointer"
-                          title="Remove item"
-                        >
-                          <Trash2 size={16} />
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <div className="inline-flex rounded-md border border-[#E8DFCF] bg-white p-0.5 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateLineItem(item.id, 'entryMode', 'rate' as LineEntryMode)}
+                              className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
+                                (item.entryMode || 'rate') === 'rate'
+                                  ? 'bg-[#E0771A] text-white'
+                                  : 'text-[#3E5368]'
+                              }`}
+                            >
+                              Qty × Rate
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const computed = calculationResults.items.find((ci) => ci.id === item.id);
+                                const lineInclusive = Boolean(item.taxInclusive ?? taxInclusiveDefault);
+                                const initialTotal = lineInclusive
+                                  ? Number(computed?.total ?? 0)
+                                  : Number(computed?.taxableValue ?? 0);
+                                setBillItems((prev) =>
+                                  prev.map((bi) =>
+                                    bi.id === item.id
+                                      ? {
+                                          ...bi,
+                                          entryMode: 'line_total',
+                                          enteredLineTotal: bi.enteredLineTotal ?? initialTotal,
+                                        }
+                                      : bi
+                                  )
+                                );
+                              }}
+                              className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
+                                item.entryMode === 'line_total'
+                                  ? 'bg-[#1F86CC] text-white'
+                                  : 'text-[#3E5368]'
+                              }`}
+                            >
+                              Qty + Line Total
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveLineItem(item.id)}
+                            className="p-1.5 text-[#C23B3B] hover:bg-[#FDECEC] rounded-md transition cursor-pointer"
+                            title="Remove item"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
                       </div>
 
                       <div className="mb-2">
@@ -519,19 +691,46 @@ export default function CreatePurchaseBillView({
                             className="w-full h-9 rounded-md border border-[#E8DFCF] bg-white px-2 text-[13px] tabular-nums"
                           />
                         </div>
-                        <div>
-                          <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Cost Rate (₹)</label>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            value={item.unitPrice}
-                            onChange={(e) =>
-                              handleUpdateLineItem(item.id, 'unitPrice', parseFloat(e.target.value) || 0)
-                            }
-                            className="w-full h-9 rounded-md border border-[#E8DFCF] bg-white px-2 text-[13px] tabular-nums"
-                          />
-                        </div>
+                        {item.entryMode === 'line_total' ? (
+                          <div>
+                            <label className="block text-[11px] font-medium text-[#14689F] mb-1">
+                              {(item.taxInclusive ?? taxInclusiveDefault)
+                                ? 'Line Total (₹, Incl. GST)'
+                                : 'Taxable Total (₹, Excl. GST)'}
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={item.enteredLineTotal ?? ''}
+                              onChange={(e) =>
+                                handleUpdateLineItem(item.id, 'enteredLineTotal', parseFloat(e.target.value) || 0)
+                              }
+                              className="w-full h-9 rounded-md border border-[#1F86CC]/50 bg-white px-2 text-[13px] tabular-nums"
+                            />
+                            <span className="block text-[10.5px] text-[#3E5368] mt-0.5 tabular-nums">
+                              Derived Rate: ₹{(calculationResults.items.find((ci) => ci.id === item.id)?.unitPrice ?? 0).toFixed(2)}
+                            </span>
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="block text-[11px] font-medium text-[#3E5368] mb-1">
+                              {(item.taxInclusive ?? taxInclusiveDefault)
+                                ? 'Cost Rate (₹, Incl. GST)'
+                                : 'Cost Rate (₹, Excl. GST)'}
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={item.unitPrice}
+                              onChange={(e) =>
+                                handleUpdateLineItem(item.id, 'unitPrice', parseFloat(e.target.value) || 0)
+                              }
+                              className="w-full h-9 rounded-md border border-[#E8DFCF] bg-white px-2 text-[13px] tabular-nums"
+                            />
+                          </div>
+                        )}
                         <div>
                           <label className="block text-[12px] font-medium text-[#3E5368] mb-1">Discount (%)</label>
                           <input

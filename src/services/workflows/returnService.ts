@@ -2,6 +2,7 @@ import { ReturnItemRequest, ReturnProcessingResult } from '../../types/workspace
 import { BusinessProfile, Invoice, InvoiceItem, Party } from '../../types';
 import { idbGetAll, idbPut } from '../storage/idb';
 import { recordStockMovement } from '../inventory/stockMovementService';
+import { isPhysicalGoodsLine } from '../inventory/invoiceModeService';
 import { createSalesReturnJournalEntry, createPurchaseReturnJournalEntry } from '../accounting/journalEngine';
 import { generateDefaultAccounts } from '../accounting/chartOfAccounts';
 import { calculateGstDocument } from '../../utils/gstEngine';
@@ -226,6 +227,9 @@ export async function processSalesReturn(
     originalInvoiceDate: originalInvoice.date,
     returnReason: returnItems.map((r) => `${r.name}: ${r.reason}`).join(', '),
     type: 'Credit Note',
+    invoiceMode: originalInvoice.invoiceMode ?? 'non_inventory',
+    warehouseId: originalInvoice.invoiceMode === 'inventory_linked' ? originalInvoice.warehouseId || warehouseId : undefined,
+    warehouseName: originalInvoice.invoiceMode === 'inventory_linked' ? originalInvoice.warehouseName : undefined,
     date: docDate,
     dueDate: docDate,
     partyId: originalInvoice.partyId,
@@ -271,20 +275,24 @@ export async function processSalesReturn(
   };
 
   const stockMovementIds: string[] = [];
-  for (const item of calc.items) {
-    if (item.itemId) {
-      const sm = await recordStockMovement({
-        productId: item.itemId,
-        warehouseId,
-        movementType: 'in',
-        quantity: item.qty,
-        unitCost: item.unitPrice,
-        referenceType: 'credit_note',
-        referenceId: cnId,
-        date: creditNote.date,
-        notes: `Sales Return Restock for ${originalInvoice.invoiceNumber}`,
-      });
-      stockMovementIds.push(sm.id);
+  const shouldRestock = originalInvoice.invoiceMode !== 'non_inventory';
+  if (shouldRestock) {
+    const targetWarehouseId = originalInvoice.warehouseId || warehouseId;
+    for (const item of calc.items) {
+      if (item.itemId && isPhysicalGoodsLine(item)) {
+        const sm = await recordStockMovement({
+          productId: item.itemId,
+          warehouseId: targetWarehouseId,
+          movementType: 'in',
+          quantity: item.qty,
+          unitCost: item.unitPrice,
+          referenceType: 'credit_note',
+          referenceId: cnId,
+          date: creditNote.date,
+          notes: `Sales Return Restock for ${originalInvoice.invoiceNumber}`,
+        });
+        stockMovementIds.push(sm.id);
+      }
     }
   }
 
@@ -352,6 +360,9 @@ export async function processPurchaseReturn(
     originalInvoiceDate: originalInvoice.date,
     returnReason: returnItems.map((r) => `${r.name}: ${r.reason}`).join(', '),
     type: 'Debit Note',
+    invoiceMode: originalInvoice.invoiceMode ?? 'non_inventory',
+    warehouseId: originalInvoice.invoiceMode === 'inventory_linked' ? originalInvoice.warehouseId || warehouseId : undefined,
+    warehouseName: originalInvoice.invoiceMode === 'inventory_linked' ? originalInvoice.warehouseName : undefined,
     date: docDate,
     dueDate: docDate,
     partyId: originalInvoice.partyId,
@@ -395,20 +406,24 @@ export async function processPurchaseReturn(
   };
 
   const stockMovementIds: string[] = [];
-  for (const item of calc.items) {
-    if (item.itemId) {
-      const sm = await recordStockMovement({
-        productId: item.itemId,
-        warehouseId,
-        movementType: 'out',
-        quantity: item.qty,
-        unitCost: item.unitPrice,
-        referenceType: 'debit_note',
-        referenceId: dnId,
-        date: debitNote.date,
-        notes: `Purchase Return for ${originalInvoice.invoiceNumber}`,
-      });
-      stockMovementIds.push(sm.id);
+  const shouldDeduct = originalInvoice.invoiceMode !== 'non_inventory';
+  if (shouldDeduct) {
+    const targetWarehouseId = originalInvoice.warehouseId || warehouseId;
+    for (const item of calc.items) {
+      if (item.itemId && isPhysicalGoodsLine(item)) {
+        const sm = await recordStockMovement({
+          productId: item.itemId,
+          warehouseId: targetWarehouseId,
+          movementType: 'out',
+          quantity: item.qty,
+          unitCost: item.unitPrice,
+          referenceType: 'debit_note',
+          referenceId: dnId,
+          date: debitNote.date,
+          notes: `Purchase Return for ${originalInvoice.invoiceNumber}`,
+        });
+        stockMovementIds.push(sm.id);
+      }
     }
   }
 

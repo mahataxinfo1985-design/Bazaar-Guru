@@ -15,7 +15,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useAppStore } from '../../store/useAppStore';
 import { BG_COLORS } from '../../theme/tokens';
-import { BgCard, BgInput, PrimaryButton } from '../../components/ui';
+import { BgCard, BgInput, OutlineButton, PrimaryButton } from '../../components/ui';
 import { GoogleAuthButton } from '../../components/GoogleLogo';
 
 function getPasswordStrength(pw: string): { score: number; label: string; color: string } {
@@ -33,27 +33,39 @@ function getPasswordStrength(pw: string): { score: number; label: string; color:
 export default function RegisterScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ inviteToken?: string }>();
-  const { signUpWithEmail, signInWithGoogle } = useAuthBusiness();
+  const { signUpWithEmail, resendConfirmationEmail, signInWithGoogle } = useAuthBusiness();
 
   const [fullName, setFullName] = useState('');
+  const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [busy, setBusy] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pendingConfirmEmail, setPendingConfirmEmail] = useState<string | null>(null);
+  const [resendStatus, setResendStatus] = useState<string | null>(null);
 
   const strength = getPasswordStrength(password);
 
   const handleRegister = async () => {
+    setErrorMsg(null);
     if (!fullName.trim() || !email.trim()) {
-      Alert.alert('Required Fields', 'Enter your full name and email address.');
+      const msg = 'Enter your full name and email address.';
+      setErrorMsg(msg);
+      if (Platform.OS !== 'web') Alert.alert('Required Fields', msg);
       return;
     }
     if (password.length < 8) {
-      Alert.alert('Weak Password', 'Password must be at least 8 characters long.');
+      const msg = 'Password must be at least 8 characters long.';
+      setErrorMsg(msg);
+      if (Platform.OS !== 'web') Alert.alert('Weak Password', msg);
       return;
     }
     if (password !== confirm) {
-      Alert.alert('Mismatch', 'Password and confirmation do not match.');
+      const msg = 'Password and confirmation do not match.';
+      setErrorMsg(msg);
+      if (Platform.OS !== 'web') Alert.alert('Mismatch', msg);
       return;
     }
 
@@ -62,28 +74,53 @@ export default function RegisterScreen() {
       if (params.inviteToken) {
         useAppStore.getState().setPendingInviteToken(params.inviteToken);
       }
-      const msg = await signUpWithEmail(email, password, fullName, params.inviteToken || null);
-      if (msg) {
-        Alert.alert('Verify Your Email', msg, [
-          { text: 'OK', onPress: () => router.replace('/(auth)/login') },
-        ]);
+      const res = await signUpWithEmail(
+        email,
+        password,
+        fullName,
+        params.inviteToken || null,
+        username || null
+      );
+      if (res.confirmationRequired) {
+        setPendingConfirmEmail(res.email);
+        setPassword('');
+        setConfirm('');
       } else if (params.inviteToken) {
         useAppStore.getState().setPendingInviteToken(null);
         router.replace({ pathname: '/invite', params: { token: params.inviteToken } });
       }
     } catch (err: any) {
-      Alert.alert('Registration Failed', err?.message || 'Unable to create account.');
+      const msg = err?.message || 'Unable to create account.';
+      setErrorMsg(msg);
+      if (Platform.OS !== 'web') Alert.alert('Registration Failed', msg);
     } finally {
       setBusy(false);
     }
   };
 
+  const handleResend = async () => {
+    if (!pendingConfirmEmail || resending) return;
+    setResending(true);
+    setResendStatus(null);
+    try {
+      await resendConfirmationEmail(pendingConfirmEmail);
+      setResendStatus(`Confirmation email re-sent to ${pendingConfirmEmail}.`);
+    } catch (err: any) {
+      setResendStatus(err?.message || 'Unable to resend confirmation link.');
+    } finally {
+      setResending(false);
+    }
+  };
+
   const handleGoogleSignUp = async () => {
+    setErrorMsg(null);
     setBusy(true);
     try {
       await signInWithGoogle();
     } catch (err: any) {
-      Alert.alert('Google Sign-Up Error', err?.message || 'Unable to continue with Google.');
+      const msg = err?.message || 'Unable to continue with Google.';
+      setErrorMsg(msg);
+      if (Platform.OS !== 'web') Alert.alert('Google Sign-Up Error', msg);
     } finally {
       setBusy(false);
     }
@@ -112,8 +149,36 @@ export default function RegisterScreen() {
             />
           </View>
 
+          {pendingConfirmEmail ? (
+            <BgCard style={{ gap: 12 }}>
+              <Text style={styles.title}>Verify Your Email</Text>
+              <Text style={{ fontSize: 13, color: BG_COLORS.muted, lineHeight: 19 }}>
+                Account created for <Text style={{ fontWeight: '800', color: BG_COLORS.navy }}>{pendingConfirmEmail}</Text>.
+                Open the verification email sent to your inbox, click the link to confirm your account, and then sign in.
+              </Text>
+              {resendStatus ? (
+                <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>{resendStatus}</Text>
+              ) : null}
+              <PrimaryButton
+                title="Resend Confirmation Email"
+                loading={resending}
+                onPress={handleResend}
+              />
+              <OutlineButton
+                title="I've Confirmed — Go to Sign In"
+                onPress={() => router.replace('/(auth)/login')}
+              />
+            </BgCard>
+          ) : (
           <BgCard style={{ gap: 12 }}>
-            <Text style={styles.title}>Create Bazaar-Guru Account</Text>
+            <Text style={styles.title}>
+              {params.inviteToken ? 'Create Invited Team Account' : 'Create Bazaar-Guru Account'}
+            </Text>
+            {errorMsg ? (
+              <View style={{ backgroundColor: BG_COLORS.redSoft, borderColor: BG_COLORS.red, borderWidth: 1, borderRadius: 10, padding: 10 }}>
+                <Text style={{ fontSize: 12, color: BG_COLORS.red, fontWeight: '700' }}>{errorMsg}</Text>
+              </View>
+            ) : null}
             <BgInput
               label="Full Name"
               value={fullName}
@@ -123,10 +188,19 @@ export default function RegisterScreen() {
             <BgInput
               label="Email Address"
               autoCapitalize="none"
+              autoCorrect={false}
               keyboardType="email-address"
               value={email}
               onChangeText={setEmail}
               placeholder="you@company.in"
+            />
+            <BgInput
+              label="Username (Optional)"
+              autoCapitalize="none"
+              autoCorrect={false}
+              value={username}
+              onChangeText={setUsername}
+              placeholder="e.g. rajesh_sharma"
             />
             <BgInput
               label="Password (Min 8 characters)"
@@ -164,6 +238,7 @@ export default function RegisterScreen() {
             <PrimaryButton title="Create Account" loading={busy} onPress={handleRegister} />
             <GoogleAuthButton label="Sign Up with Google" disabled={busy} onPress={handleGoogleSignUp} />
           </BgCard>
+          )}
 
           <TouchableOpacity
             onPress={() => router.replace('/(auth)/login')}

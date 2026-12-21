@@ -15,6 +15,7 @@ import {
   BackupPersistenceAdapter,
   BackupRestoreServerService,
 } from '../services/backupRestoreServerService';
+import { BackupCryptoConfigError, BackupMasterKeyProvider } from '../services/backupKeyProvider';
 import { ParityError } from '../services/parityOperationsService';
 
 function extractUploadBuffer(req: any): Buffer {
@@ -33,12 +34,19 @@ export function createBackupRouter(options?: {
   membershipResolver?: MembershipResolver;
   backupAdapter?: BackupPersistenceAdapter;
   backupService?: BackupRestoreServerService;
+  backupKeyProvider?: BackupMasterKeyProvider;
 }) {
   const router = Router();
   const hsnRepo = options?.hsnRepo || getHsnRepository();
   const requireAuth = createAuthMiddleware(options?.tokenVerifier, options?.membershipResolver);
   const fullBackupService =
-    options?.backupService || new BackupRestoreServerService(options?.backupAdapter, hsnRepo);
+    options?.backupService ||
+    new BackupRestoreServerService(
+      options?.backupAdapter,
+      hsnRepo,
+      options?.backupKeyProvider,
+      options?.membershipResolver
+    );
 
   const rawParser = raw({
     limit: VYB_LIMITS.MAX_ARCHIVE_BYTES,
@@ -127,6 +135,20 @@ export function createBackupRouter(options?: {
   // SERVER-AUTHORITATIVE FULL BUSINESS BACKUP & RESTORE (MOBILE & WEB)
   // =========================================================================
 
+  // GET /api/backup/invbak/status — Reports sanitized KMS / server keyring status without exposing secrets
+  router.get(
+    '/invbak/status',
+    requireAuth,
+    requirePermission('view', 'settings'),
+    async (_req: AuthenticatedRequest, res) => {
+      try {
+        return res.status(200).json(fullBackupService.getKeyProviderStatus());
+      } catch (err: any) {
+        return res.status(500).json({ error: err?.message || 'Unable to read key status.' });
+      }
+    }
+  );
+
   // POST /api/backup/full/export — Collects complete business records from DB & exports .invbak / .json / .csv
   router.post(
     '/full/export',
@@ -139,8 +161,17 @@ export function createBackupRouter(options?: {
           return res.status(400).json({ error: 'Unsupported backup format. Allowed: .invbak, .json, .csv', code: 'UNSUPPORTED_FORMAT' });
         }
         const exported = await fullBackupService.exportBackup(req.businessId!, req.userId!, format);
+        if (req.body?.responseFormat === 'binary' && format === 'invbak') {
+          const buf = Buffer.from(exported.contentBase64, 'base64');
+          res.setHeader('Content-Type', 'application/octet-stream');
+          res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+          return res.status(200).send(buf);
+        }
         return res.status(200).json(exported);
       } catch (err: any) {
+        if (err instanceof BackupCryptoConfigError) {
+          return res.status(err.statusCode).json({ error: err.message, code: err.code });
+        }
         const status = err instanceof ParityError ? err.statusCode : 500;
         return res.status(status).json({ error: err?.message || 'Backup export failed.', code: err?.code || 'BACKUP_EXPORT_ERROR' });
       }
@@ -154,9 +185,12 @@ export function createBackupRouter(options?: {
     requirePermission('manage_settings', 'settings'),
     async (req: AuthenticatedRequest, res) => {
       try {
-        const preview = await fullBackupService.previewRestore(req.businessId!, req.body || {});
+        const preview = await fullBackupService.previewRestore(req.businessId!, req.body || {}, req.userId!);
         return res.status(200).json(preview);
       } catch (err: any) {
+        if (err instanceof BackupCryptoConfigError) {
+          return res.status(err.statusCode).json({ error: err.message, code: err.code });
+        }
         const status = err instanceof ParityError ? err.statusCode : 400;
         return res.status(status).json({ error: err?.message || 'Backup preview failed.', code: err?.code || 'BACKUP_PREVIEW_ERROR' });
       }
@@ -183,11 +217,11 @@ export function createBackupRouter(options?: {
     }
   );
 
-  // GET /api/backup/history — Lists export & restore audit log entries
+  // GET /api/backup/history — Lists export & restore audit log entries (owner, admin, accountant aligned with RLS)
   router.get(
     '/history',
     requireAuth,
-    requirePermission('view', 'settings'),
+    requirePermission('view', 'audit'),
     async (req: AuthenticatedRequest, res) => {
       try {
         const history = await fullBackupService.listHistory(req.businessId!);

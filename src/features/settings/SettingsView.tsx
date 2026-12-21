@@ -56,6 +56,7 @@ import {
 } from '../../services/storage/backupRestore';
 import { backupManager } from '../../services/backup/BackupManager';
 import { isLegacyPlainInvBakExportEnabled } from '../../services/backup/InvBakAdapter';
+import { exportServerInvBak } from '../../services/backup/invbakServerClient';
 import { generateRandomKeyfileBytes } from '../../../packages/backup-crypto/index';
 import {
   BackupFormat,
@@ -183,14 +184,9 @@ export default function SettingsView({
   const [newPassword, setNewPassword] = useState('');
   const [passwordChangeStatus, setPasswordChangeStatus] = useState<string | null>(null);
 
-  // Backup & Restore states (Export: .invbak (encrypted + sidecar .sha256 by default) / .json / .csv | Restore: .json / .vyb / .invbak / .csv)
+  // Backup & Restore states (Phase 6: Single-file server-wrapped AES-256-GCM .invbak + Legacy v1 fallback)
   const legacyPlainInvbak = isLegacyPlainInvBakExportEnabled();
   const [exportFormat, setExportFormat] = useState<'invbak' | 'json' | 'csv'>('invbak');
-  const [exportPassphrase, setExportPassphrase] = useState('');
-  const [exportConfirmPassphrase, setExportConfirmPassphrase] = useState('');
-  const [exportKeyfileBytes, setExportKeyfileBytes] = useState<Uint8Array | null>(null);
-  const [exportKeyfileName, setExportKeyfileName] = useState<string>('');
-  const [exportProgressPct, setExportProgressPct] = useState<number>(0);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
 
@@ -206,6 +202,7 @@ export default function SettingsView({
   const [isDecryptingRestore, setIsDecryptingRestore] = useState(false);
   const [restorePreviewData, setRestorePreviewData] = useState<UnifiedRestorePreview | null>(null);
   const [restoreMode, setRestoreMode] = useState<UnifiedRestoreMode>('empty_business');
+  const [restoreConfirmed, setRestoreConfirmed] = useState(false);
   const [restoreReport, setRestoreReport] = useState<UnifiedRestoreReport | null>(null);
   const [isRestoring, setIsRestoring] = useState(false);
 
@@ -421,68 +418,35 @@ export default function SettingsView({
     }));
   };
 
-  const handleGenerateKeyfile = () => {
-    const keyBytes = generateRandomKeyfileBytes();
-    const copyBuf = new Uint8Array(keyBytes.length);
-    copyBuf.set(keyBytes);
-    const blob = new Blob([copyBuf], { type: 'application/octet-stream' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'backup.key';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    setExportKeyfileBytes(keyBytes);
-    setExportKeyfileName('backup.key (newly generated)');
-  };
-
-  // Unified Export Handler (.invbak [encrypted + .sha256] | .json | .csv)
+  // Unified Export Handler (.invbak [single encrypted file, server-wrapped DEK] | .json | .csv)
   const handleExportSelectedFormat = async () => {
     try {
-      if (exportFormat === 'invbak' && !legacyPlainInvbak) {
-        if (!exportPassphrase) {
-          alert('Enter a passphrase to encrypt your .invbak backup.');
-          return;
-        }
-        if (exportPassphrase !== exportConfirmPassphrase) {
-          alert('Passphrase and confirm passphrase do not match.');
-          return;
-        }
-      }
       setIsExporting(true);
-      setExportProgressPct(0);
       setExportNotice(null);
-      const res = await backupManager.exportBackup(
-        exportFormat,
-        settings.identity.tradeName || settings.identity.legalName || businessProfile.name,
-        exportFormat === 'invbak' && !legacyPlainInvbak
-          ? {
-              passphrase: exportPassphrase,
-              keyfileBytes: exportKeyfileBytes,
-              onProgress: (p) => setExportProgressPct(Math.round(p * 100)),
-            }
-          : undefined
-      );
-      setExportPassphrase('');
-      setExportConfirmPassphrase('');
-      setExportKeyfileBytes(null);
-      setExportKeyfileName('');
-      setExportNotice(
-        res.sidecarFilename
-          ? `Successfully secured & downloaded ${res.filename} and integrity sidecar ${res.sidecarFilename}.`
-          : `Successfully generated & downloaded ${res.filename}.`
-      );
+      if (exportFormat === 'invbak' && !legacyPlainInvbak) {
+        const res = await exportServerInvBak();
+        setExportNotice(
+          `Successfully encrypted & downloaded single-file backup ${res.filename}${res.keyId ? ` (Key ${res.keyId})` : ''}.`
+        );
+      } else {
+        const res = await backupManager.exportBackup(
+          exportFormat,
+          settings.identity.tradeName || settings.identity.legalName || businessProfile.name
+        );
+        setExportNotice(
+          res.sidecarFilename
+            ? `Successfully secured & downloaded ${res.filename} and integrity sidecar ${res.sidecarFilename}.`
+            : `Successfully generated & downloaded ${res.filename}.`
+        );
+      }
     } catch (err: any) {
       alert(`Backup export failed: ${err?.message || 'Unknown error'}`);
     } finally {
       setIsExporting(false);
-      setExportProgressPct(0);
     }
   };
 
-  // Restore file selection with auto-detection (.json, .vyb, .invbak, .csv + optional .sha256 sidecar)
+  // Restore file selection with auto-detection (.json, .vyb, .invbak [v2 single file OR legacy v1], .csv)
   const handleRestoreFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []) as File[];
     if (files.length === 0) return;
@@ -494,6 +458,7 @@ export default function SettingsView({
     setRestoreErrorNotice(null);
     setRestoreReport(null);
     setRestorePreviewData(null);
+    setRestoreConfirmed(false);
     setRestorePassphrase('');
     setRestoreKeyfileUsed(false);
     setRestoreKeyfileBytes(null);
@@ -570,6 +535,10 @@ export default function SettingsView({
 
   const handleExecuteRestore = async () => {
     if (!restorePreviewData) return;
+    if (!restoreConfirmed) {
+      alert('Please confirm restoration before overwriting or merging business data.');
+      return;
+    }
     setIsRestoring(true);
     try {
       const res = await backupManager.restore(restorePreviewData, restoreMode);
@@ -2739,85 +2708,8 @@ export default function SettingsView({
               </p>
 
               {exportFormat === 'invbak' && !legacyPlainInvbak && (
-                <div className="mt-3 p-3.5 rounded-xl border border-[#E8DFCF] bg-[#FFFBF3] space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">
-                        Encryption Passphrase *
-                      </label>
-                      <input
-                        type="password"
-                        value={exportPassphrase}
-                        onChange={(e) => setExportPassphrase(e.target.value)}
-                        placeholder="Enter strong backup passphrase"
-                        className="w-full h-9 rounded-lg border border-[#E8DFCF] bg-white px-3 text-xs text-[#12263A]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-[#3E5368] mb-1">
-                        Confirm Passphrase *
-                      </label>
-                      <input
-                        type="password"
-                        value={exportConfirmPassphrase}
-                        onChange={(e) => setExportConfirmPassphrase(e.target.value)}
-                        placeholder="Re-enter passphrase"
-                        className="w-full h-9 rounded-lg border border-[#E8DFCF] bg-white px-3 text-xs text-[#12263A]"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#E8DFCF]/70">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="text-[11px] font-semibold text-[#3E5368]">
-                        Optional Keyfile:
-                      </label>
-                      <input
-                        type="file"
-                        onChange={async (ev) => {
-                          const kf = ev.target.files?.[0];
-                          if (!kf) return;
-                          setExportKeyfileBytes(new Uint8Array(await kf.arrayBuffer()));
-                          setExportKeyfileName(kf.name);
-                        }}
-                        className="text-[11px] text-[#3E5368] file:mr-2 file:py-1 file:px-2.5 file:rounded-md file:border file:border-[#E8DFCF] file:bg-white file:text-[11px] file:font-semibold file:text-[#12263A] cursor-pointer"
-                      />
-                      {exportKeyfileName && (
-                        <span className="text-[11px] font-semibold text-[#1E8E5A]">
-                          Using: {exportKeyfileName}
-                        </span>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={handleGenerateKeyfile}
-                      className="px-2.5 py-1.5 rounded-lg border border-[#3BA0E6]/40 bg-[#EAF5FD] text-[11px] font-semibold text-[#14689F] hover:bg-[#D4EBFA] cursor-pointer"
-                    >
-                      Generate keyfile (backup.key)
-                    </button>
-                  </div>
-
-                  {exportKeyfileBytes && (
-                    <p className="text-[11px] font-semibold text-[#B7791F] bg-[#FFF3DC] px-2.5 py-1.5 rounded-lg border border-[#B7791F]/30">
-                      Lose this and the backup cannot be opened. Store backup.key separately from your .invbak file.
-                    </p>
-                  )}
-
-                  {isExporting && (
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px] font-semibold text-[#14689F]">
-                        <span>Securing backup (AES-256-GCM + scrypt)...</span>
-                        <span>{exportProgressPct}%</span>
-                      </div>
-                      <div className="w-full h-1.5 rounded-full bg-[#E8DFCF] overflow-hidden">
-                        <div
-                          className="h-full bg-[#E0771A] transition-all duration-150"
-                          style={{ width: `${exportProgressPct}%` }}
-                        />
-                      </div>
-                    </div>
-                  )}
+                <div className="mt-3 p-3 rounded-xl border border-[#3BA0E6]/30 bg-[#EAF5FD]/50 text-xs text-[#12263A]">
+                  Downloads <strong>ONE</strong> encrypted <code>.invbak</code> file sealed with AES-256-GCM and a per-backup random key wrapped by your server master key — no passphrase or keyfile required.
                 </div>
               )}
 
@@ -2828,7 +2720,7 @@ export default function SettingsView({
                   className="h-9 rounded-lg border border-[#E8DFCF] bg-[#FFFBF3] px-3 text-xs font-semibold text-[#12263A]"
                 >
                   <option value="invbak">
-                    Bazaar-Guru Encrypted Backup (.invbak{legacyPlainInvbak ? ' Legacy Plain' : ' AES-256-GCM'})
+                    Bazaar-Guru Encrypted Backup (.invbak{legacyPlainInvbak ? ' Legacy Plain' : ' Single-File AES-256-GCM'})
                   </option>
                   <option value="json">Structured JSON Backup (.json)</option>
                   <option value="csv">Spreadsheet CSV Backup (.csv)</option>
@@ -2844,7 +2736,7 @@ export default function SettingsView({
                   <span>
                     {isExporting
                       ? exportFormat === 'invbak' && !legacyPlainInvbak
-                        ? `Securing backup... ${exportProgressPct}%`
+                        ? 'Encrypting Single-File .invbak...'
                         : 'Generating Archive...'
                       : `Download Backup (.${exportFormat})`}
                   </span>
@@ -3041,38 +2933,53 @@ export default function SettingsView({
                         </div>
                       )}
 
-                      {/* Safe Restore Mode Selector */}
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-                        <div className="flex items-center gap-2">
-                          <label className="text-xs font-semibold text-[#12263A]">Restore Mode:</label>
-                          <select
-                            value={restoreMode}
-                            onChange={(e) => setRestoreMode(e.target.value as UnifiedRestoreMode)}
-                            className="h-8 rounded-lg border border-[#E8DFCF] bg-white px-2.5 text-xs font-medium text-[#12263A]"
-                          >
-                            <option value="empty_business">Clean Workspace Replace (Empty Business)</option>
-                            <option value="safe_merge">Safe Non-Destructive Merge (Skip Existing)</option>
-                            <option value="new_business">Import as Isolated New Business</option>
-                            <option value="validate_only">Validate Only (Dry Run)</option>
-                          </select>
-                        </div>
+                      {/* Safe Restore Mode Selector & Explicit Confirmation */}
+                      <div className="pt-2 space-y-2.5">
+                        <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#12263A] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={restoreConfirmed}
+                            onChange={(e) => setRestoreConfirmed(e.target.checked)}
+                            className="rounded border-[#E8DFCF]"
+                          />
+                          <span>I confirm restoring these records after taking a pre-restore safety snapshot.</span>
+                        </label>
 
-                        <div className="flex justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setRestorePreviewData(null)}
-                            className="px-3 py-1.5 rounded-lg border border-[#E8DFCF] bg-white text-xs font-semibold text-[#3E5368] hover:bg-[#FFFBF3]"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isRestoring}
-                            onClick={handleExecuteRestore}
-                            className="px-4 py-1.5 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] text-xs font-semibold text-white shadow-2xs transition cursor-pointer"
-                          >
-                            {isRestoring ? 'Applying Restore...' : 'Confirm & Restore Records'}
-                          </button>
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-center gap-2">
+                            <label className="text-xs font-semibold text-[#12263A]">Restore Mode:</label>
+                            <select
+                              value={restoreMode}
+                              onChange={(e) => setRestoreMode(e.target.value as UnifiedRestoreMode)}
+                              className="h-8 rounded-lg border border-[#E8DFCF] bg-white px-2.5 text-xs font-medium text-[#12263A]"
+                            >
+                              <option value="empty_business">Clean Workspace Replace (Empty Business)</option>
+                              <option value="safe_merge">Safe Non-Destructive Merge (Skip Existing)</option>
+                              <option value="new_business">Import as Isolated New Business</option>
+                              <option value="validate_only">Validate Only (Dry Run)</option>
+                            </select>
+                          </div>
+
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRestorePreviewData(null);
+                                setRestoreConfirmed(false);
+                              }}
+                              className="px-3 py-1.5 rounded-lg border border-[#E8DFCF] bg-white text-xs font-semibold text-[#3E5368] hover:bg-[#FFFBF3]"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isRestoring || !restoreConfirmed}
+                              onClick={handleExecuteRestore}
+                              className="px-4 py-1.5 rounded-lg bg-[#E0771A] hover:bg-[#B85D0F] text-xs font-semibold text-white shadow-2xs transition cursor-pointer disabled:opacity-50"
+                            >
+                              {isRestoring ? 'Applying Restore...' : 'Confirm & Restore Records'}
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </>

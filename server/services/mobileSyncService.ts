@@ -11,11 +11,17 @@ import {
 } from './concurrencyService';
 import { validateGstinFormat } from './customerHierarchyService';
 import { round2, safeAdd, safeSub } from '../../src/utils/decimal';
-import { calculateGstDocument, numberToIndianWords } from '../../src/utils/gstEngine';
+import {
+  calculateGstDocument,
+  calculationResultFromStoredInvoice,
+  numberToIndianWords,
+  shouldRecalculateDocument,
+} from '../../src/utils/gstEngine';
 import { canPostToDate } from '../../src/services/accounting/periodService';
 import { generateDefaultAccounts } from '../../src/services/accounting/chartOfAccounts';
 import { resolveGstState } from '../../src/services/gst/gstConstants';
 import {
+  createCOGSJournalEntry,
   createExpenseJournalEntry,
   createPartyOpeningBalanceJournalEntry,
   createPaymentInJournalEntry,
@@ -24,14 +30,31 @@ import {
   createPurchaseReturnJournalEntry,
   createReversalJournalEntry,
   createSalesInvoiceJournalEntry,
+  createSalesReturnCOGSJournalEntry,
   createSalesReturnJournalEntry,
 } from '../../src/services/accounting/journalEngine';
+import {
+  addValuationLayer,
+  calculateCOGSWeightedAverage,
+  computeWeightedAverageCost,
+  consumeFIFOLayers,
+  restoreFIFOLayers,
+} from '../../src/services/inventory/valuationService';
+import {
+  computeGodownStockQty,
+  isPhysicalGoodsLine,
+  normalizeInvoiceMode,
+  resolveEffectiveWarehouse,
+  resolveNewInvoiceMode,
+  shouldAffectInventoryForDocument,
+} from '../../src/services/inventory/invoiceModeService';
 import type {
   BusinessProfile,
   Expense,
   ExpenseCategory,
   Invoice,
   InvoiceItem,
+  InvoiceMode,
   InvoiceType,
   Item,
   Party,
@@ -39,7 +62,7 @@ import type {
 } from '../../src/types';
 import type { Account, AccountingPeriod, JournalEntry, PaymentVoucher } from '../../src/types/accounting';
 import type { BankAccount } from '../../src/types/banking';
-import type { ProductBatch } from '../../src/types/inventory';
+import type { InventoryValuationLayer, ProductBatch, Warehouse } from '../../src/types/inventory';
 
 export class MobileSyncError extends Error {
   public readonly statusCode: number;
@@ -73,6 +96,7 @@ export interface WorkspaceBootstrapPayload {
   settingsPayload: Record<string, any> | null;
   parties: Party[];
   items: Item[];
+  warehouses?: Warehouse[];
   invoices: Invoice[];
   expenses: Expense[];
   paymentVouchers: PaymentVoucher[];
@@ -152,6 +176,9 @@ export interface MobileSyncStore {
     metadata?: Record<string, any>
   ): Promise<void>;
   listBankAccounts(businessId: string): Promise<BankAccount[]>;
+  listWarehouses?(businessId: string): Promise<Warehouse[]>;
+  listInventoryLayers?(businessId: string): Promise<InventoryValuationLayer[]>;
+  saveInventoryLayer?(businessId: string, layer: InventoryValuationLayer): Promise<InventoryValuationLayer>;
   listAccountingPeriods?(businessId: string): Promise<AccountingPeriod[]>;
   listBatches?(businessId: string): Promise<ProductBatch[]>;
 
@@ -248,6 +275,16 @@ export function sanitizeUploadFileName(rawName: string): string {
  * Production Supabase PostgreSQL store for Mobile & Desktop shared sync.
  */
 export class SupabaseMobileSyncStore implements MobileSyncStore {
+  private async assertRecordOwnerOrNew(table: string, id: string | undefined, businessId: string): Promise<void> {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) return;
+    const admin = getSupabaseAdmin();
+    const { data } = await admin.from(table).select('business_id').eq('id', cleanId).maybeSingle();
+    if (data && String(data.business_id) !== businessId) {
+      throw new MobileSyncError('Cross-business record modification denied.', 'TENANT_FORBIDDEN', 403);
+    }
+  }
+
   public async getBusinessProfile(businessId: string) {
     const admin = getSupabaseAdmin();
     const { data, error } = await admin
@@ -406,6 +443,7 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
   }
 
   public async upsertParty(businessId: string, party: Party): Promise<Party> {
+    await this.assertRecordOwnerOrNew('parties', party.id, businessId);
     const admin = getSupabaseAdmin();
     const ext = party as any;
     const row: Record<string, any> = {
@@ -498,6 +536,7 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
   }
 
   public async upsertItem(businessId: string, item: Item): Promise<Item> {
+    await this.assertRecordOwnerOrNew('items', item.id, businessId);
     const admin = getSupabaseAdmin();
     const baseRow = {
       id: item.id,
@@ -573,6 +612,11 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
         classificationDescription: r.classification_description || null,
         qty: Number(r.qty || 0),
         unit: String(r.unit || 'PCS'),
+        entryMode: r.entry_mode === 'line_total' ? 'line_total' : r.entry_mode === 'rate' ? 'rate' : undefined,
+        enteredLineTotal:
+          r.entered_line_total !== undefined && r.entered_line_total !== null
+            ? Number(r.entered_line_total)
+            : undefined,
         unitPrice: Number(r.rate ?? r.unit_price ?? 0),
         discount: Number(r.discount_amount ?? r.discount ?? 0),
         discountType: 'fixed',
@@ -582,6 +626,7 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
         sgst: Number(r.sgst_amount ?? r.sgst ?? 0),
         igst: Number(r.igst_amount ?? r.igst ?? 0),
         total: Number(r.total || 0),
+        warehouseId: r.warehouse_id || undefined,
       });
     }
 
@@ -591,6 +636,9 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
       referenceNumber: r.reference_number || undefined,
       poNumber: r.po_number || undefined,
       type: r.type as InvoiceType,
+      invoiceMode: normalizeInvoiceMode(r.invoice_mode),
+      warehouseId: r.warehouse_id || undefined,
+      warehouseName: r.warehouse_name || undefined,
       date: String(r.date),
       dueDate: String(r.due_date || r.date),
       partyId: String(r.party_id),
@@ -667,6 +715,9 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
     };
     const extFields = {
       ...invRowBase,
+      invoice_mode: normalizeInvoiceMode(invoice.invoiceMode) || null,
+      warehouse_id: invoice.warehouseId || null,
+      warehouse_name: invoice.warehouseName || null,
       utgst: invoice.utgst ?? 0,
       invoice_discount: invoice.invoiceDiscount ?? 0,
       place_of_supply: invoice.placeOfSupply || null,
@@ -724,6 +775,12 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
         supply_category: line.supplyCategory || 'taxable',
         tax_inclusive: Boolean(line.taxInclusive),
         itc_eligibility: line.itcEligibility || 'eligible',
+        warehouse_id: line.warehouseId || invoice.warehouseId || null,
+        entry_mode: line.entryMode === 'line_total' ? 'line_total' : 'rate',
+        entered_line_total:
+          line.entryMode === 'line_total' && line.enteredLineTotal !== undefined
+            ? Number(line.enteredLineTotal)
+            : null,
       }));
       let { error: lineErr } = await admin.from('invoice_items').insert(extLines);
       if (lineErr && (lineErr.code === '42703' || String(lineErr.message || '').includes('column'))) {
@@ -789,6 +846,7 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
   }
 
   public async upsertExpense(businessId: string, expense: Expense): Promise<Expense> {
+    await this.assertRecordOwnerOrNew('expenses', expense.id, businessId);
     const admin = getSupabaseAdmin();
     const fullRow: Record<string, any> = {
       id: expense.id,
@@ -884,6 +942,7 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
   }
 
   public async savePaymentVoucher(businessId: string, voucher: PaymentVoucher): Promise<PaymentVoucher> {
+    await this.assertRecordOwnerOrNew('payment_vouchers', voucher.id, businessId);
     const admin = getSupabaseAdmin();
     const { error } = await admin.from('payment_vouchers').upsert({
       id: voucher.id,
@@ -1119,6 +1178,74 @@ export class SupabaseMobileSyncStore implements MobileSyncStore {
     }
 
     return { id: defaultId, name: 'Main Godown' };
+  }
+
+  public async listWarehouses(businessId: string): Promise<Warehouse[]> {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin
+      .from('warehouses')
+      .select('*')
+      .eq('business_id', businessId)
+      .order('is_default', { ascending: false });
+    if (error) return [];
+    return (data || []).map((w: any) => ({
+      id: String(w.id),
+      name: String(w.name || 'Main Godown'),
+      code: String(w.code || 'MAIN'),
+      address: String(w.address || ''),
+      contactNumber: w.contact_number || undefined,
+      isDefault: Boolean(w.is_default),
+      isActive: w.is_active !== false,
+      createdAt: String(w.created_at || new Date().toISOString()),
+    }));
+  }
+
+  public async listInventoryLayers(businessId: string): Promise<InventoryValuationLayer[]> {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin
+      .from('inventory_valuation_layers')
+      .select('*')
+      .eq('business_id', businessId)
+      .order('purchase_date', { ascending: true });
+    if (error) return [];
+    return (data || []).map((l: any) => ({
+      id: String(l.id),
+      productId: String(l.product_id),
+      warehouseId: l.warehouse_id || undefined,
+      purchaseDate: String(l.purchase_date),
+      referenceType: (l.reference_type || 'purchase') as InventoryValuationLayer['referenceType'],
+      referenceId: l.reference_id || undefined,
+      originalQuantity: Number(l.original_quantity || 0),
+      remainingQuantity: Number(l.remaining_quantity || 0),
+      unitCost: Number(l.unit_cost || 0),
+      totalCost: Number(l.total_cost || 0),
+      createdAt: String(l.created_at || new Date().toISOString()),
+    }));
+  }
+
+  public async saveInventoryLayer(
+    businessId: string,
+    layer: InventoryValuationLayer
+  ): Promise<InventoryValuationLayer> {
+    const admin = getSupabaseAdmin();
+    const { error } = await admin.from('inventory_valuation_layers').upsert({
+      id: layer.id,
+      business_id: businessId,
+      product_id: layer.productId,
+      warehouse_id: layer.warehouseId || null,
+      purchase_date: layer.purchaseDate,
+      reference_type: layer.referenceType,
+      reference_id: layer.referenceId || null,
+      original_quantity: Number(layer.originalQuantity || 0),
+      remaining_quantity: Number(layer.remainingQuantity || 0),
+      unit_cost: Number(layer.unitCost || 0),
+      total_cost: Number(layer.totalCost || 0),
+      created_at: layer.createdAt || new Date().toISOString(),
+    });
+    if (error && !String(error.message || '').includes('does not exist')) {
+      throw new MobileSyncError(error.message, 'DB_ERROR', 500);
+    }
+    return layer;
   }
 
   public async saveStockMovement(businessId: string, movement: StockMovement): Promise<StockMovement> {
@@ -1488,7 +1615,7 @@ export class MobileSyncService {
   }
 
   public async getWorkspaceBootstrap(businessId: string): Promise<WorkspaceBootstrapPayload> {
-    const [bizData, parties, items, invoices, expenses, vouchers, accounts, journals, movements, banks] =
+    const [bizData, parties, items, invoices, expenses, vouchers, accounts, journals, movements, banks, warehouses] =
       await Promise.all([
         this.store.getBusinessProfile(businessId),
         this.store.listParties(businessId),
@@ -1500,6 +1627,7 @@ export class MobileSyncService {
         this.store.listJournalEntries(businessId),
         this.store.listStockMovements(businessId),
         this.store.listBankAccounts(businessId),
+        this.store.listWarehouses ? this.store.listWarehouses(businessId) : Promise.resolve([]),
       ]);
 
     const hasRelational =
@@ -1532,6 +1660,7 @@ export class MobileSyncService {
     const effJournals: JournalEntry[] = journals.length > 0 ? journals : legacy?.journalEntries || [];
     const effMovements: StockMovement[] = movements.length > 0 ? movements : legacy?.stockMovements || [];
     const effBanks: BankAccount[] = banks.length > 0 ? banks : legacy?.bankAccounts || [];
+    const effWarehouses: Warehouse[] = warehouses.length > 0 ? warehouses : legacy?.warehouses || [];
 
     return {
       businessId,
@@ -1539,6 +1668,7 @@ export class MobileSyncService {
       settingsPayload: bizData?.settingsPayload || legacy?.completeSettings || null,
       parties: effParties,
       items: effItems,
+      warehouses: effWarehouses,
       invoices: effInvoices,
       expenses: effExpenses,
       paymentVouchers: effVouchers,
@@ -1623,20 +1753,234 @@ export class MobileSyncService {
     }
   }
 
+  private async applyDocumentInventoryEffects(params: {
+    businessId: string;
+    invoice: Invoice;
+    stockDir: {
+      mode: 'outward' | 'inward' | 'none';
+      movementType: StockMovement['movementType'];
+      referenceType: StockMovement['referenceType'];
+    };
+    stockActive: boolean;
+    effectiveWarehouse: { id: string; name: string };
+    warehouses: Warehouse[];
+    valuationMethod: 'fifo' | 'weighted_average';
+    rollbackTracker?: {
+      modifiedItemsRollback: Item[];
+      createdMovementIds: string[];
+      modifiedLayersRollback: InventoryValuationLayer[];
+    };
+  }): Promise<{
+    modifiedItemsRollback: Item[];
+    createdMovementIds: string[];
+    modifiedLayersRollback: InventoryValuationLayer[];
+  }> {
+    const modifiedItemsRollback = params.rollbackTracker?.modifiedItemsRollback ?? [];
+    const createdMovementIds = params.rollbackTracker?.createdMovementIds ?? [];
+    const modifiedLayersRollback = params.rollbackTracker?.modifiedLayersRollback ?? [];
+
+    if (!params.stockActive || params.stockDir.mode === 'none') {
+      return { modifiedItemsRollback, createdMovementIds, modifiedLayersRollback };
+    }
+
+    const isInward = params.stockDir.mode === 'inward';
+    let layers: InventoryValuationLayer[] = this.store.listInventoryLayers
+      ? await this.store.listInventoryLayers(params.businessId)
+      : [];
+    let totalCogs = 0;
+
+    for (const line of params.invoice.items) {
+      if (!isPhysicalGoodsLine(line)) continue;
+      const catalogItem = await this.store.getItem(params.businessId, String(line.itemId));
+      if (!catalogItem) continue;
+
+      const delta = isInward ? line.qty : -line.qty;
+      modifiedItemsRollback.push({ ...catalogItem });
+
+      const targetWh = resolveEffectiveWarehouse(
+        params.warehouses,
+        line.warehouseId || params.invoice.warehouseId || params.effectiveWarehouse.id
+      );
+
+      let uCost = isInward
+        ? Number(line.unitPrice || 0)
+        : Number(catalogItem.costPrice || catalogItem.purchasePrice || 0);
+      let lineCogs = round2(line.qty * uCost);
+
+      if (isInward) {
+        const nextCost =
+          params.valuationMethod === 'weighted_average'
+            ? computeWeightedAverageCost(
+                Number(catalogItem.stockQty || 0),
+                Number(catalogItem.stockQty || 0) * Number(catalogItem.costPrice || catalogItem.purchasePrice || 0),
+                line.qty,
+                Number(line.unitPrice || 0)
+              )
+            : Number(line.unitPrice || catalogItem.costPrice || catalogItem.purchasePrice || 0);
+
+        await this.store.upsertItem(params.businessId, {
+          ...catalogItem,
+          stockQty: round2(Number(catalogItem.stockQty || 0) + delta),
+          ...(isPurchaseDocumentType(params.invoice.type)
+            ? { purchasePrice: nextCost, costPrice: nextCost }
+            : {}),
+        });
+
+        if (this.store.saveInventoryLayer) {
+          if (params.invoice.type === 'Credit Note') {
+            const nextLayers = restoreFIFOLayers(layers, catalogItem.id, line.qty, uCost, params.invoice.id);
+            const addedCount = nextLayers.length - layers.length;
+            for (const nl of nextLayers.slice(0, addedCount)) {
+              const stamped = { ...nl, warehouseId: targetWh.id };
+              await this.store.saveInventoryLayer(params.businessId, stamped);
+            }
+            layers = nextLayers;
+          } else {
+            const nextLayers = addValuationLayer(layers, {
+              productId: catalogItem.id,
+              warehouseId: targetWh.id,
+              purchaseDate: params.invoice.date,
+              referenceType: 'purchase',
+              referenceId: params.invoice.id,
+              quantity: line.qty,
+              unitCost: uCost,
+            });
+            const added = nextLayers.slice(layers.length);
+            for (const nl of added) {
+              await this.store.saveInventoryLayer(params.businessId, nl);
+            }
+            layers = nextLayers;
+          }
+        }
+        lineCogs = round2(line.qty * uCost);
+      } else {
+        if (params.valuationMethod === 'fifo' && layers.length > 0 && this.store.saveInventoryLayer) {
+          const fifo = consumeFIFOLayers(layers, catalogItem.id, line.qty, targetWh.id);
+          lineCogs = fifo.cogsAmount > 0 ? fifo.cogsAmount : round2(line.qty * uCost);
+          for (let i = 0; i < fifo.updatedLayers.length; i++) {
+            const prevL = layers[i];
+            const nextL = fifo.updatedLayers[i];
+            if (prevL && nextL && prevL.remainingQuantity !== nextL.remainingQuantity) {
+              modifiedLayersRollback.push({ ...prevL });
+              await this.store.saveInventoryLayer(params.businessId, nextL);
+            }
+          }
+          layers = fifo.updatedLayers;
+          uCost = line.qty > 0 ? round2(lineCogs / line.qty) : uCost;
+        } else {
+          const wac = calculateCOGSWeightedAverage(line.qty, Number(catalogItem.stockQty || 0), uCost);
+          lineCogs = wac.cogsAmount;
+        }
+
+        await this.store.upsertItem(params.businessId, {
+          ...catalogItem,
+          stockQty: round2(Number(catalogItem.stockQty || 0) + delta),
+        });
+      }
+
+      totalCogs = safeAdd(totalCogs, lineCogs);
+
+      const movementId = `sm_${crypto.randomUUID().slice(0, 12)}`;
+      await this.store.saveStockMovement(params.businessId, {
+        id: movementId,
+        productId: catalogItem.id,
+        productName: catalogItem.name,
+        warehouseId: targetWh.id,
+        warehouseName: targetWh.name,
+        movementType: params.stockDir.movementType,
+        quantityIn: isInward ? line.qty : 0,
+        quantityOut: isInward ? 0 : line.qty,
+        quantityChange: delta,
+        unitCost: uCost,
+        totalCost: round2(lineCogs),
+        date: params.invoice.date,
+        referenceType: params.stockDir.referenceType,
+        referenceId: params.invoice.id,
+        referenceNumber: params.invoice.invoiceNumber,
+        notes: `${params.invoice.type} #${params.invoice.invoiceNumber} (${targetWh.name})`,
+        createdAt: new Date().toISOString(),
+      });
+      createdMovementIds.push(movementId);
+    }
+
+    if (totalCogs > 0 && params.invoice.status === 'Active' && this.store.saveJournalEntry) {
+      let accounts = await this.store.listAccounts(params.businessId);
+      if (!accounts || accounts.length === 0) {
+        accounts = generateDefaultAccounts(params.businessId);
+      }
+      if (
+        params.stockDir.mode === 'outward' &&
+        params.invoice.type !== 'Purchase Return' &&
+        params.invoice.type !== 'Debit Note' &&
+        params.invoice.type !== 'Purchase Credit Note'
+      ) {
+        const cogsJe = createCOGSJournalEntry({
+          invoiceId: params.invoice.id,
+          invoiceNumber: params.invoice.invoiceNumber,
+          date: params.invoice.date,
+          cogsAmount: round2(totalCogs),
+          accounts,
+        });
+        if (cogsJe && cogsJe.lines.length >= 2) {
+          await this.store.saveJournalEntry(params.businessId, cogsJe);
+        }
+      } else if (params.invoice.type === 'Credit Note') {
+        const revCogsJe = createSalesReturnCOGSJournalEntry({
+          creditNoteId: params.invoice.id,
+          creditNoteNumber: params.invoice.invoiceNumber,
+          date: params.invoice.date,
+          returnedCostAmount: round2(totalCogs),
+          accounts,
+        });
+        if (revCogsJe && revCogsJe.lines.length >= 2) {
+          await this.store.saveJournalEntry(params.businessId, revCogsJe);
+        }
+      }
+    }
+
+    return { modifiedItemsRollback, createdMovementIds, modifiedLayersRollback };
+  }
+
   private async buildValidatedCalculatedDocument(params: {
     businessId: string;
     docType: InvoiceType;
     party: Party;
     rawLines: Partial<InvoiceItem>[];
     payload: Partial<Invoice> & { items: Partial<InvoiceItem>[] };
+    resolvedMode: InvoiceMode;
     checkStock: boolean;
   }) {
     const bizInfo = await this.store.getBusinessProfile(params.businessId);
     const businessProfile = bizInfo?.profile;
     const businessState = businessProfile?.state || 'Maharashtra';
-    const allowNegative = businessProfile?.inventoryConfig?.allowNegativeStock !== false;
+    const allowNegative = businessProfile?.inventoryConfig?.allowNegativeStock === true;
     const stockDir = getDocumentStockDirection(params.docType);
     const isOutwardStock = stockDir.mode === 'outward';
+    const docStatus: Invoice['status'] = params.payload.status === 'Draft' ? 'Draft' : 'Active';
+    const stockActive = shouldAffectInventoryForDocument({
+      id: params.payload.id,
+      invoiceMode: params.resolvedMode,
+      type: params.docType,
+      status: docStatus,
+    });
+
+    const warehouses = this.store.listWarehouses ? await this.store.listWarehouses(params.businessId) : [];
+    const reqWh = String(params.payload.warehouseId || '').trim();
+    if (
+      params.resolvedMode === 'inventory_linked' &&
+      reqWh &&
+      reqWh !== 'wh_default' &&
+      reqWh !== 'wh_default_01' &&
+      warehouses.length > 0 &&
+      !warehouses.some((w) => w.id === reqWh)
+    ) {
+      throw new MobileSyncError('Selected godown/warehouse does not belong to this business.', 'WAREHOUSE_NOT_FOUND', 404);
+    }
+    const effectiveWarehouse = resolveEffectiveWarehouse(warehouses, params.payload.warehouseId);
+    const stockMovements =
+      params.checkStock && stockActive && isOutwardStock && !allowNegative
+        ? await this.store.listStockMovements(params.businessId)
+        : [];
 
     const preppedLines: any[] = [];
     for (let idx = 0; idx < params.rawLines.length; idx++) {
@@ -1656,23 +2000,46 @@ export class MobileSyncService {
       }
 
       const qty = Number(line.qty || 0);
+      const entryMode = (line as any).entryMode === 'line_total' ? 'line_total' : 'rate';
       const rate = Number((line as any).rate ?? line.unitPrice ?? 0);
-      if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate < 0) {
-        throw new MobileSyncError(`Line ${idx + 1}: Quantity must be > 0 and rate >= 0.`, 'INVALID_LINE_VALUES', 400);
+      const enteredLineTotal =
+        entryMode === 'line_total' ? Number((line as any).enteredLineTotal ?? line.total ?? 0) : undefined;
+      if (
+        !Number.isFinite(qty) ||
+        qty <= 0 ||
+        (entryMode === 'line_total'
+          ? !Number.isFinite(enteredLineTotal) || (enteredLineTotal as number) < 0
+          : !Number.isFinite(rate) || rate < 0)
+      ) {
+        throw new MobileSyncError(
+          `Line ${idx + 1}: Quantity must be > 0 and rate / line total >= 0.`,
+          'INVALID_LINE_VALUES',
+          400
+        );
       }
 
-      if (params.checkStock && isOutwardStock && itemType === 'goods' && !allowNegative && line.itemId) {
-        const catalogItem = await this.store.getItem(params.businessId, line.itemId);
-        if (catalogItem && Number(catalogItem.stockQty || 0) < qty) {
-          throw new MobileSyncError(
-            `Insufficient stock for "${catalogItem.name}": available ${catalogItem.stockQty}, requested ${qty}.`,
-            'INSUFFICIENT_STOCK',
-            409
-          );
+      const lineWhId = (line as any).warehouseId || effectiveWarehouse.id;
+      if (params.checkStock && stockActive && isOutwardStock && !allowNegative && isPhysicalGoodsLine(line)) {
+        const catalogItem = await this.store.getItem(params.businessId, String(line.itemId));
+        if (catalogItem) {
+          const godownAvail = computeGodownStockQty({
+            item: catalogItem,
+            warehouseId: lineWhId,
+            stockMovements,
+            warehouses,
+          });
+          if (godownAvail < qty) {
+            const whLabel = resolveEffectiveWarehouse(warehouses, lineWhId).name;
+            throw new MobileSyncError(
+              `Insufficient stock for "${catalogItem.name}" in ${whLabel}: available ${godownAvail}, requested ${qty}.`,
+              'INSUFFICIENT_STOCK',
+              409
+            );
+          }
         }
       }
 
-      if (params.checkStock && isOutwardStock && itemType === 'goods' && (line as any).batchNumber && this.store.listBatches) {
+      if (params.checkStock && stockActive && isOutwardStock && itemType === 'goods' && (line as any).batchNumber && this.store.listBatches) {
         const batches = await this.store.listBatches(params.businessId);
         const matchedBatch = batches.find(
           (b) => b.productId === line.itemId && b.batchNumber === String((line as any).batchNumber)
@@ -1702,6 +2069,7 @@ export class MobileSyncService {
       preppedLines.push({
         id: line.id || `line_${crypto.randomUUID().slice(0, 10)}`,
         itemId: String(line.itemId || ''),
+        warehouseId: params.resolvedMode === 'inventory_linked' ? lineWhId : undefined,
         name: String(line.name || 'Item'),
         itemType,
         hsnCode: itemType === 'goods' ? hsnCheck.code : '',
@@ -1710,6 +2078,8 @@ export class MobileSyncService {
         qty,
         unit: String(line.unit || 'PCS'),
         uqc: (line as any).uqc || String(line.unit || 'NOS'),
+        entryMode,
+        ...(entryMode === 'line_total' ? { enteredLineTotal } : {}),
         unitPrice: rate,
         discount: fixedDisc !== undefined ? fixedDisc : pctDisc,
         discountType: fixedDisc !== undefined ? 'fixed' : 'percentage',
@@ -1728,12 +2098,27 @@ export class MobileSyncService {
 
     const isPurchaseSide =
       params.docType.includes('Purchase') || params.docType === 'Debit Note' || params.docType === 'Import Invoice';
-    const explicitPos = params.payload.placeOfSupply || (params.payload as any).placeOfSupplyState;
+    const explicitPos = String(params.payload.placeOfSupply || (params.payload as any).placeOfSupplyState || '').trim();
+    const supplierState = isPurchaseSide ? params.party.state || businessState : businessState;
+    const supplierGstin = isPurchaseSide ? params.party.gstin : businessProfile?.gstin;
+    const posState = isPurchaseSide
+      ? explicitPos || businessState
+      : explicitPos || params.party.state || businessState;
+    const posPartyGstin = explicitPos
+      ? undefined
+      : isPurchaseSide
+        ? businessProfile?.gstin
+        : params.party.gstin;
+
     const calc = calculateGstDocument(preppedLines, {
-      businessState: isPurchaseSide ? explicitPos || businessState : businessState,
-      businessGstin: isPurchaseSide && explicitPos ? undefined : businessProfile?.gstin,
-      partyState: isPurchaseSide ? params.party.state : explicitPos || params.party.state,
-      partyGstin: params.party.gstin,
+      businessState: supplierState,
+      businessGstin: supplierGstin,
+      supplierState,
+      supplierGstin,
+      partyState: posState,
+      partyGstin: posPartyGstin,
+      placeOfSupplyState: explicitPos || undefined,
+      placeOfSupplyCode: params.payload.placeOfSupplyCode,
       documentType: params.docType,
       supplyCategory: params.payload.supplyCategory,
       isReverseCharge: Boolean(params.payload.isReverseCharge || params.payload.reverseChargeApplicable),
@@ -1747,7 +2132,7 @@ export class MobileSyncService {
       roundOffTaxMode: businessProfile?.roundOffTaxMode || 'total',
     });
 
-    return { calc, bizInfo, stockDir };
+    return { calc, bizInfo, stockDir, stockActive, effectiveWarehouse, warehouses };
   }
 
   public async createTransactionDocument(params: {
@@ -1788,19 +2173,37 @@ export class MobileSyncService {
           }
         }
 
-        const { calc, bizInfo, stockDir } = await this.buildValidatedCalculatedDocument({
-          businessId: params.businessId,
-          docType,
-          party,
-          rawLines,
-          payload: params.payload,
-          checkStock: true,
-        });
+        let resolvedMode = normalizeInvoiceMode(params.payload.invoiceMode);
+        let inheritedWarehouseId = params.payload.warehouseId;
+        if (
+          !resolvedMode &&
+          (docType === 'Credit Note' || docType === 'Purchase Return' || docType === 'Debit Note') &&
+          params.payload.originalInvoiceId
+        ) {
+          const origInv = await this.store.getInvoice(params.businessId, params.payload.originalInvoiceId);
+          if (origInv?.invoiceMode) {
+            resolvedMode = origInv.invoiceMode;
+            inheritedWarehouseId = inheritedWarehouseId || origInv.warehouseId;
+          }
+        }
+        const invoiceMode = resolveNewInvoiceMode(resolvedMode);
+
+        const { calc, bizInfo, stockDir, stockActive, effectiveWarehouse, warehouses } =
+          await this.buildValidatedCalculatedDocument({
+            businessId: params.businessId,
+            docType,
+            party,
+            rawLines,
+            payload: { ...params.payload, warehouseId: inheritedWarehouseId },
+            resolvedMode: invoiceMode,
+            checkStock: true,
+          });
 
         const amountReceived = round2(Number(params.payload.amountReceived || 0));
         const balanceDue = Math.max(0, safeSub(calc.grandTotal, amountReceived));
         const paymentStatus =
           balanceDue <= 0.01 ? 'Paid' : amountReceived > 0 ? 'Partial' : 'Unpaid';
+        const docStatus: Invoice['status'] = params.payload.status === 'Draft' ? 'Draft' : 'Active';
 
         let invoiceNumber = String(params.payload.invoiceNumber || '').trim();
         const docDate = params.payload.date || new Date().toISOString().slice(0, 10);
@@ -1818,6 +2221,9 @@ export class MobileSyncService {
           referenceNumber: params.payload.referenceNumber || (params.payload as any).supplierInvoiceNumber,
           poNumber: params.payload.poNumber,
           type: docType,
+          invoiceMode,
+          warehouseId: invoiceMode === 'inventory_linked' ? effectiveWarehouse.id : undefined,
+          warehouseName: invoiceMode === 'inventory_linked' ? effectiveWarehouse.name : undefined,
           date: docDate,
           dueDate: params.payload.dueDate || docDate,
           partyId: party.id,
@@ -1857,7 +2263,7 @@ export class MobileSyncService {
           paymentStatus,
           notes: params.payload.notes,
           terms: params.payload.terms || bizInfo?.profile.termsTemplate,
-          status: 'Active',
+          status: docStatus,
           deleted: false,
           branchId: params.payload.branchId,
           gstRegistrationId: params.payload.gstRegistrationId,
@@ -1870,50 +2276,34 @@ export class MobileSyncService {
         const saved = await this.store.saveInvoiceWithItems(params.businessId, invoice);
         const modifiedItemsRollback: Item[] = [];
         const createdMovementIds: string[] = [];
+        const modifiedLayersRollback: InventoryValuationLayer[] = [];
 
         try {
-          if (stockDir.mode !== 'none') {
-            const isInward = stockDir.mode === 'inward';
-            for (const line of saved.items) {
-              if (line.itemType !== 'goods' || !line.itemId) continue;
-              const catalogItem = await this.store.getItem(params.businessId, line.itemId);
-              if (!catalogItem) continue;
-              const delta = isInward ? line.qty : -line.qty;
-              modifiedItemsRollback.push(catalogItem);
-              await this.store.upsertItem(params.businessId, {
-                ...catalogItem,
-                stockQty: round2(Number(catalogItem.stockQty || 0) + delta),
-              });
-              const uCost = isInward
-                ? line.unitPrice
-                : catalogItem.costPrice || catalogItem.purchasePrice || 0;
-              const movementId = `sm_${crypto.randomUUID().slice(0, 12)}`;
-              await this.store.saveStockMovement(params.businessId, {
-                id: movementId,
-                productId: catalogItem.id,
-                productName: catalogItem.name,
-                warehouseId: catalogItem.warehouseId || 'wh_default',
-                movementType: stockDir.movementType,
-                quantityIn: isInward ? line.qty : 0,
-                quantityOut: isInward ? 0 : line.qty,
-                quantityChange: delta,
-                unitCost: uCost,
-                totalCost: round2(line.qty * uCost),
-                date: saved.date,
-                referenceType: stockDir.referenceType,
-                referenceId: saved.id,
-                referenceNumber: saved.invoiceNumber,
-                notes: `${saved.type} #${saved.invoiceNumber}`,
-                createdAt: new Date().toISOString(),
-              });
-              createdMovementIds.push(movementId);
-            }
-          }
+          const valMethod = bizInfo?.profile?.inventoryConfig?.defaultValuationMethod || 'weighted_average';
+          await this.applyDocumentInventoryEffects({
+            businessId: params.businessId,
+            invoice: saved,
+            stockDir,
+            stockActive,
+            effectiveWarehouse,
+            warehouses,
+            valuationMethod: valMethod,
+            rollbackTracker: {
+              modifiedItemsRollback,
+              createdMovementIds,
+              modifiedLayersRollback,
+            },
+          });
 
           await this.postJournalForDocument(params.businessId, saved, party.name);
         } catch (sideEffectErr) {
           for (const prevItem of modifiedItemsRollback) {
             await this.store.upsertItem(params.businessId, prevItem).catch(() => {});
+          }
+          if (this.store.saveInventoryLayer) {
+            for (const prevLayer of modifiedLayersRollback) {
+              await this.store.saveInventoryLayer(params.businessId, prevLayer).catch(() => {});
+            }
           }
           if (this.store.deleteStockMovement) {
             for (const mId of createdMovementIds) {
@@ -1931,6 +2321,8 @@ export class MobileSyncService {
 
         await this.safeAudit(params.businessId, params.userId, 'create_document', 'invoice', saved.id, {
           type: saved.type,
+          invoiceMode: saved.invoiceMode,
+          warehouseId: saved.warehouseId,
           invoiceNumber: saved.invoiceNumber,
           grandTotal: saved.grandTotal,
           partyId: saved.partyId,
@@ -2021,23 +2413,36 @@ export class MobileSyncService {
   ): Promise<void> {
     const existingDir = getDocumentStockDirection(existing.type);
     if (existingDir.mode === 'none') return;
+    const priorMovements = await this.store.listStockMovements(businessId);
+    if (!shouldAffectInventoryForDocument(existing, priorMovements)) {
+      return;
+    }
     const wasOutward = existingDir.mode === 'outward';
+    const warehouses = this.store.listWarehouses ? await this.store.listWarehouses(businessId) : [];
 
     for (const line of existing.items) {
-      if (line.itemType !== 'goods' || !line.itemId) continue;
-      const catalogItem = await this.store.getItem(businessId, line.itemId);
+      if (!isPhysicalGoodsLine(line)) continue;
+      const catalogItem = await this.store.getItem(businessId, String(line.itemId));
       if (!catalogItem) continue;
       const delta = wasOutward ? line.qty : -line.qty;
       await this.store.upsertItem(businessId, {
         ...catalogItem,
         stockQty: round2(Number(catalogItem.stockQty || 0) + delta),
       });
-      const uCost = catalogItem.costPrice || catalogItem.purchasePrice || 0;
+      const priorLineMove = priorMovements.find(
+        (m) => m.referenceId === existing.id && m.productId === catalogItem.id
+      );
+      const revWh = resolveEffectiveWarehouse(
+        warehouses,
+        line.warehouseId || existing.warehouseId || priorLineMove?.warehouseId || catalogItem.warehouseId
+      );
+      const uCost = priorLineMove?.unitCost || catalogItem.costPrice || catalogItem.purchasePrice || 0;
       await this.store.saveStockMovement(businessId, {
         id: `sm_${crypto.randomUUID().slice(0, 12)}`,
         productId: catalogItem.id,
         productName: catalogItem.name,
-        warehouseId: catalogItem.warehouseId || 'wh_default',
+        warehouseId: revWh.id,
+        warehouseName: revWh.name,
         movementType: wasOutward ? 'sales_return' : 'purchase_return',
         quantityIn: wasOutward ? line.qty : 0,
         quantityOut: wasOutward ? 0 : line.qty,
@@ -2048,7 +2453,7 @@ export class MobileSyncService {
         referenceType: wasOutward ? 'credit_note' : 'debit_note',
         referenceId: existing.id,
         referenceNumber: existing.invoiceNumber,
-        notes: `${reasonLabel} ${existing.type} #${existing.invoiceNumber}`,
+        notes: `${reasonLabel} ${existing.type} #${existing.invoiceNumber} (${revWh.name})`,
         createdAt: new Date().toISOString(),
       });
     }
@@ -2095,35 +2500,83 @@ export class MobileSyncService {
       }
     }
 
+    const nextMode =
+      normalizeInvoiceMode(params.payload.invoiceMode) ??
+      normalizeInvoiceMode(existing.invoiceMode) ??
+      'non_inventory';
+    const nextWarehouseId =
+      params.payload.warehouseId !== undefined ? params.payload.warehouseId : existing.warehouseId;
+
+    const isPostedDoc = !shouldRecalculateDocument(existing);
+    const linesUnchangedOnPosted =
+      isPostedDoc &&
+      rawLines.length === existing.items.length &&
+      rawLines.every((raw, idx) => {
+        const old = existing.items[idx];
+        const rawMode = (raw as any).entryMode === 'line_total' ? 'line_total' : 'rate';
+        const oldMode = old.entryMode === 'line_total' ? 'line_total' : 'rate';
+        const rawRate = Number((raw as any).rate ?? raw.unitPrice ?? old.unitPrice);
+        return (
+          String(raw.name || old.name) === old.name &&
+          Number(raw.qty) === Number(old.qty) &&
+          rawMode === oldMode &&
+          (rawMode === 'line_total'
+            ? Number((raw as any).enteredLineTotal ?? old.enteredLineTotal ?? 0) ===
+              Number(old.enteredLineTotal ?? 0)
+            : rawRate === Number(old.unitPrice)) &&
+          Number(raw.gstRate ?? old.gstRate) === Number(old.gstRate)
+        );
+      }) &&
+      (params.payload.placeOfSupply === undefined || params.payload.placeOfSupply === existing.placeOfSupply) &&
+      (params.payload.taxInclusive === undefined || Boolean(params.payload.taxInclusive) === Boolean(existing.taxInclusive)) &&
+      (params.payload.isReverseCharge === undefined || Boolean(params.payload.isReverseCharge) === Boolean(existing.isReverseCharge));
+
     // Validate calculations and line HSN/SAC BEFORE mutating or reversing existing stock & journals
-    const { calc, bizInfo, stockDir } = await this.buildValidatedCalculatedDocument({
+    const validated = await this.buildValidatedCalculatedDocument({
       businessId: params.businessId,
       docType,
       party,
       rawLines,
-      payload: params.payload,
+      payload: { ...params.payload, warehouseId: nextWarehouseId },
+      resolvedMode: nextMode,
       checkStock: false,
     });
+    const { bizInfo, stockDir, stockActive, effectiveWarehouse, warehouses } = validated;
+    // Never recalculate posted invoices when line/tax inputs are unchanged or explicitly frozen
+    const calc =
+      isPostedDoc && ((params.payload as any).isHistoricalSnapshot || linesUnchangedOnPosted)
+        ? calculationResultFromStoredInvoice(existing)
+        : validated.calc;
 
-    // Validate net stock availability considering existing active document reversal
-    const allowNegative = bizInfo?.profile?.inventoryConfig?.allowNegativeStock !== false;
-    if (stockDir.mode === 'outward' && !allowNegative) {
-      const prevWasOut =
-        existing.status === 'Active' &&
+    // Validate net stock availability in target godown considering existing active document reversal
+    const allowNegative = bizInfo?.profile?.inventoryConfig?.allowNegativeStock === true;
+    const priorMovements = await this.store.listStockMovements(params.businessId);
+    if (stockActive && stockDir.mode === 'outward' && !allowNegative) {
+      const prevWasInvOut =
+        shouldAffectInventoryForDocument(existing, priorMovements) &&
         getDocumentStockDirection(existing.type).mode === 'outward';
       for (const line of calc.items) {
-        if (line.itemType !== 'goods' || !line.itemId) continue;
-        const catalogItem = await this.store.getItem(params.businessId, line.itemId);
+        if (!isPhysicalGoodsLine(line)) continue;
+        const catalogItem = await this.store.getItem(params.businessId, String(line.itemId));
         if (!catalogItem) continue;
-        const prevQty = prevWasOut
-          ? existing.items
-              .filter((oldLine) => oldLine.itemId === line.itemId)
-              .reduce((s, oldLine) => s + Number(oldLine.qty || 0), 0)
-          : 0;
-        const effectiveAvail = round2(Number(catalogItem.stockQty || 0) + prevQty);
+        const targetWhId = line.warehouseId || effectiveWarehouse.id;
+        const currentGodownAvail = computeGodownStockQty({
+          item: catalogItem,
+          warehouseId: targetWhId,
+          stockMovements: priorMovements,
+          warehouses,
+        });
+        const prevWhId = resolveEffectiveWarehouse(warehouses, existing.warehouseId || catalogItem.warehouseId).id;
+        const prevQty =
+          prevWasInvOut && prevWhId === targetWhId
+            ? existing.items
+                .filter((oldLine) => oldLine.itemId === line.itemId)
+                .reduce((s, oldLine) => s + Number(oldLine.qty || 0), 0)
+            : 0;
+        const effectiveAvail = round2(currentGodownAvail + prevQty);
         if (effectiveAvail < line.qty) {
           throw new MobileSyncError(
-            `Insufficient stock for "${catalogItem.name}": available ${effectiveAvail}, requested ${line.qty}.`,
+            `Insufficient stock for "${catalogItem.name}" in ${effectiveWarehouse.name}: available ${effectiveAvail}, requested ${line.qty}.`,
             'INSUFFICIENT_STOCK',
             409
           );
@@ -2141,10 +2594,14 @@ export class MobileSyncService {
     const amountReceived = round2(Number(params.payload.amountReceived ?? existing.amountReceived ?? 0));
     const balanceDue = Math.max(0, safeSub(calc.grandTotal, amountReceived));
     const paymentStatus = balanceDue <= 0.01 ? 'Paid' : amountReceived > 0 ? 'Partial' : 'Unpaid';
+    const nextStatus: Invoice['status'] = params.payload.status === 'Draft' ? 'Draft' : 'Active';
 
     const saved = await this.store.saveInvoiceWithItems(params.businessId, {
       ...existing,
       type: docType,
+      invoiceMode: nextMode,
+      warehouseId: nextMode === 'inventory_linked' ? effectiveWarehouse.id : undefined,
+      warehouseName: nextMode === 'inventory_linked' ? effectiveWarehouse.name : undefined,
       date: nextDate,
       dueDate: params.payload.dueDate || params.payload.date || existing.dueDate,
       partyId: party.id,
@@ -2181,47 +2638,27 @@ export class MobileSyncService {
       paymentStatus,
       notes: params.payload.notes ?? existing.notes,
       terms: params.payload.terms ?? existing.terms,
-      status: 'Active',
+      status: nextStatus,
       updatedAt: new Date().toISOString(),
       version: Number(existing.version || 1) + 1,
     });
 
-    if (stockDir.mode !== 'none') {
-      const isInward = stockDir.mode === 'inward';
-      for (const line of saved.items) {
-        if (line.itemType !== 'goods' || !line.itemId) continue;
-        const catalogItem = await this.store.getItem(params.businessId, line.itemId);
-        if (!catalogItem) continue;
-        const delta = isInward ? line.qty : -line.qty;
-        await this.store.upsertItem(params.businessId, {
-          ...catalogItem,
-          stockQty: round2(Number(catalogItem.stockQty || 0) + delta),
-        });
-        const uCost = isInward ? line.unitPrice : catalogItem.costPrice || catalogItem.purchasePrice || 0;
-        await this.store.saveStockMovement(params.businessId, {
-          id: `sm_${crypto.randomUUID().slice(0, 12)}`,
-          productId: catalogItem.id,
-          productName: catalogItem.name,
-          warehouseId: catalogItem.warehouseId || 'wh_default',
-          movementType: stockDir.movementType,
-          quantityIn: isInward ? line.qty : 0,
-          quantityOut: isInward ? 0 : line.qty,
-          quantityChange: delta,
-          unitCost: uCost,
-          totalCost: round2(line.qty * uCost),
-          date: saved.date,
-          referenceType: stockDir.referenceType,
-          referenceId: saved.id,
-          referenceNumber: saved.invoiceNumber,
-          notes: `Updated ${saved.type} #${saved.invoiceNumber}`,
-          createdAt: new Date().toISOString(),
-        });
-      }
-    }
+    const valMethod = bizInfo?.profile?.inventoryConfig?.defaultValuationMethod || 'weighted_average';
+    await this.applyDocumentInventoryEffects({
+      businessId: params.businessId,
+      invoice: saved,
+      stockDir,
+      stockActive: shouldAffectInventoryForDocument(saved),
+      effectiveWarehouse,
+      warehouses,
+      valuationMethod: valMethod,
+    });
 
     await this.postJournalForDocument(params.businessId, saved, party.name);
     await this.safeAudit(params.businessId, params.userId, 'update_document', 'invoice', saved.id, {
       type: saved.type,
+      invoiceMode: saved.invoiceMode,
+      warehouseId: saved.warehouseId,
       invoiceNumber: saved.invoiceNumber,
       grandTotal: saved.grandTotal,
     });
@@ -2293,7 +2730,10 @@ export class MobileSyncService {
     }
     const existingList = await this.store.listExpenses(businessId).catch(() => [] as Expense[]);
     const existing = existingList.find((e) => e.id === expenseId);
-    if (existing && this.store.listAccountingPeriods) {
+    if (!existing) {
+      throw new MobileSyncError('Expense not found in this business.', 'EXPENSE_NOT_FOUND', 404);
+    }
+    if (this.store.listAccountingPeriods) {
       const periods = await this.store.listAccountingPeriods(businessId);
       if (periods.length > 0) {
         const lockCheck = canPostToDate(periods, existing.date);
@@ -2522,7 +2962,11 @@ export class MobileSyncService {
     return { voucher: result.body.voucher, replayed: result.replayed };
   }
 
-  public async upsertParty(businessId: string, body: Partial<Party> & { name: string }): Promise<Party> {
+  public async upsertParty(
+    businessId: string,
+    body: Partial<Party> & { name: string },
+    options?: { requireExisting?: boolean }
+  ): Promise<Party> {
     const cleanName = String(body.name || '').trim();
     if (!cleanName) {
       throw new MobileSyncError('Party name is required.', 'VALIDATION_ERROR', 400);
@@ -2534,6 +2978,9 @@ export class MobileSyncService {
       }
     }
     const existing = body.id ? await this.store.getParty(businessId, body.id) : null;
+    if (options?.requireExisting && !existing) {
+      throw new MobileSyncError('Party not found in this business.', 'PARTY_NOT_FOUND', 404);
+    }
     if (existing) {
       this.concurrency.assertExpectedVersion(body.version, existing.version);
     }
@@ -2607,7 +3054,11 @@ export class MobileSyncService {
     return savedParty;
   }
 
-  public async upsertItem(businessId: string, body: Partial<Item> & { name: string }): Promise<Item> {
+  public async upsertItem(
+    businessId: string,
+    body: Partial<Item> & { name: string },
+    options?: { requireExisting?: boolean }
+  ): Promise<Item> {
     const cleanName = String(body.name || '').trim();
     if (!cleanName) {
       throw new MobileSyncError('Product/service name is required.', 'VALIDATION_ERROR', 400);
@@ -2623,6 +3074,9 @@ export class MobileSyncService {
     }
 
     const existing = body.id ? await this.store.getItem(businessId, body.id) : null;
+    if (options?.requireExisting && !existing) {
+      throw new MobileSyncError('Item not found in this business.', 'ITEM_NOT_FOUND', 404);
+    }
     if (existing) {
       this.concurrency.assertExpectedVersion(body.version, existing.version);
     }
@@ -2705,7 +3159,12 @@ export class MobileSyncService {
     return out;
   }
 
-  public async upsertExpense(businessId: string, body: Partial<Expense>, userId?: string): Promise<Expense> {
+  public async upsertExpense(
+    businessId: string,
+    body: Partial<Expense>,
+    userId?: string,
+    options?: { requireExisting?: boolean }
+  ): Promise<Expense> {
     const rawAmount = round2(Number(body.amount || 0));
     const cess = Math.max(0, round2(Number(body.cess || 0)));
     const gstRate = Math.max(0, Number(body.gstRate || 0));
@@ -2740,6 +3199,9 @@ export class MobileSyncService {
     const date = body.date || new Date().toISOString().slice(0, 10);
     const existingList = body.id ? await this.store.listExpenses(businessId).catch(() => [] as Expense[]) : [];
     const existing = body.id ? existingList.find((e) => e.id === body.id) || null : null;
+    if (options?.requireExisting && !existing) {
+      throw new MobileSyncError('Expense not found in this business.', 'EXPENSE_NOT_FOUND', 404);
+    }
 
     if (this.store.listAccountingPeriods) {
       const periods = await this.store.listAccountingPeriods(businessId);
@@ -2952,8 +3414,24 @@ export class MobileSyncService {
   }
 
   public async requestSignedDocumentDownload(businessId: string, storagePath: string) {
-    const clean = String(storagePath || '').trim();
-    if (!clean.startsWith(`${businessId}/`)) {
+    const raw = String(storagePath || '').trim();
+    let decoded = raw;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch {
+      throw new MobileSyncError('Invalid storage path encoding.', 'STORAGE_FORBIDDEN', 403);
+    }
+    const clean = path.posix.normalize(decoded.replace(/\\/g, '/'));
+    if (
+      !raw ||
+      raw.includes('..') ||
+      raw.includes('\\') ||
+      decoded.includes('..') ||
+      decoded.includes('\\') ||
+      /[\x00-\x1f]/.test(clean) ||
+      !clean.startsWith(`${businessId}/`) ||
+      clean.length <= `${businessId}/`.length
+    ) {
       throw new MobileSyncError('Cross-business storage access denied.', 'STORAGE_FORBIDDEN', 403);
     }
     if (!this.store.createSignedDocumentDownload) {

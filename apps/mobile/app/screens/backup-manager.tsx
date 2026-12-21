@@ -10,7 +10,6 @@ import {
   View,
 } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
-import * as ExpoCrypto from 'expo-crypto';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -24,9 +23,7 @@ import {
 } from 'lucide-react-native';
 import {
   decryptInvBakAuto,
-  encryptInvBak,
-  formatSha256Sidecar,
-  generateRandomKeyfileBytes,
+  isInvBakV2Bytes,
   tryParseLegacyPlainJsonBackup,
   verifySha256Sidecar,
 } from '@backup-crypto';
@@ -68,13 +65,6 @@ export default function BackupManagerScreen() {
   const [busy, setBusy] = useState(false);
   const [progressPct, setProgressPct] = useState<number>(0);
 
-  // Encrypted .invbak Export Modal state (kept strictly in local component state, never logged or uploaded)
-  const [encryptModalOpen, setEncryptModalOpen] = useState(false);
-  const [exportPassphrase, setExportPassphrase] = useState('');
-  const [exportConfirm, setExportConfirm] = useState('');
-  const [exportKeyfileBytes, setExportKeyfileBytes] = useState<Uint8Array | null>(null);
-  const [exportKeyfileName, setExportKeyfileName] = useState('');
-
   // Selected Backup File for Preview / Restore (.json, .vyb, .invbak, .csv ONLY)
   const [selectedFileName, setSelectedFileName] = useState('');
   const [pendingRawBytes, setPendingRawBytes] = useState<Uint8Array | null>(null);
@@ -111,25 +101,6 @@ export default function BackupManagerScreen() {
     void loadHistory();
   }, [loadHistory, activeBusinessId]);
 
-  const handleGenerateMobileKeyfile = async () => {
-    try {
-      const bytes = generateRandomKeyfileBytes((n) => ExpoCrypto.getRandomBytes(n));
-      const keyUri = await writeExportFile({ filename: 'backup.key', bytes });
-      setExportKeyfileBytes(bytes);
-      setExportKeyfileName('backup.key (newly generated)');
-      await shareSavedFile(keyUri, {
-        mimeType: 'application/octet-stream',
-        dialogTitle: 'Save Keyfile (backup.key)',
-      });
-      Alert.alert(
-        'Keyfile Generated',
-        'Lose this and the backup cannot be opened. Save backup.key in a safe location separate from your .invbak file.'
-      );
-    } catch (err: any) {
-      Alert.alert('Keyfile Error', err?.message || 'Unable to generate backup.key.');
-    }
-  };
-
   const handlePickKeyfile = async (target: 'export' | 'restore') => {
     try {
       const picked = await DocumentPicker.getDocumentAsync({
@@ -139,10 +110,7 @@ export default function BackupManagerScreen() {
       if (picked.canceled || !picked.assets?.[0]) return;
       const asset = picked.assets[0];
       const bytes = await readPickerFileBytes(asset.uri);
-      if (target === 'export') {
-        setExportKeyfileBytes(bytes);
-        setExportKeyfileName(asset.name || 'keyfile');
-      } else {
+      if (target === 'restore') {
         setRestoreKeyfileBytes(bytes);
         setRestoreKeyfileName(asset.name || 'keyfile');
       }
@@ -152,100 +120,26 @@ export default function BackupManagerScreen() {
   };
 
   const handleExport = async (format: ExportBackupFormat) => {
-    if (format === 'invbak' && !IS_LEGACY_PLAIN_EXPORT) {
-      setExportPassphrase('');
-      setExportConfirm('');
-      setExportKeyfileBytes(null);
-      setExportKeyfileName('');
-      setEncryptModalOpen(true);
-      return;
-    }
-
     setBusy(true);
     try {
-      const res = await mobileApi.exportFullBackup(format === 'invbak' ? 'invbak' : format);
+      const res = await mobileApi.exportFullBackup(format);
+      const bytes = base64ToUint8Array(res.contentBase64);
       const fileUri = await writeExportFile({
         filename: res.filename,
-        base64: res.contentBase64,
+        bytes,
       });
       await loadHistory();
       const shared = await shareSavedFile(fileUri, {
-        mimeType: res.mimeType,
+        mimeType: res.mimeType || 'application/octet-stream',
         dialogTitle: `Share .${format.toUpperCase()} Business Backup`,
       });
       if (!shared) {
-        Alert.alert('Backup Created', `Saved to device cache: ${res.filename}`);
+        Alert.alert('Backup Created', `Saved ${res.filename}`);
       }
     } catch (err: any) {
       Alert.alert('Backup Export Failed', err?.message || 'Unable to generate backup.');
     } finally {
       setBusy(false);
-    }
-  };
-
-  const handleEncryptedInvbakExport = async () => {
-    if (!exportPassphrase) {
-      Alert.alert('Passphrase Required', 'Enter an encryption passphrase.');
-      return;
-    }
-    if (exportPassphrase !== exportConfirm) {
-      Alert.alert('Mismatch', 'Passphrase and confirm passphrase do not match.');
-      return;
-    }
-
-    setBusy(true);
-    setProgressPct(0);
-    try {
-      const jsonExport = await mobileApi.exportFullBackup('json');
-      const decoder = new TextDecoder('utf-8');
-      const rawBytes = base64ToUint8Array(jsonExport.contentBase64);
-      const backupObj = JSON.parse(decoder.decode(rawBytes));
-
-      const invFilename = jsonExport.filename.replace(/\.json$/i, '.invbak').replace('_Backup_', '_Backup_v3_');
-      const sidecarFilename = `${invFilename}.sha256`;
-
-      const { encryptedBytes, sha256Hex } = await encryptInvBak(backupObj, exportPassphrase, {
-        keyfileBytes: exportKeyfileBytes,
-        getRandomBytes: (n) => ExpoCrypto.getRandomBytes(n),
-        onProgress: (p) => setProgressPct(Math.round(p * 100)),
-      });
-
-      const sidecarText = formatSha256Sidecar(sha256Hex, invFilename);
-      const invUri = await writeExportFile({ filename: invFilename, bytes: encryptedBytes });
-      const sidecarUri = await writeExportFile({ filename: sidecarFilename, text: sidecarText });
-
-      // Scrub passphrase & keyfile from state immediately
-      setExportPassphrase('');
-      setExportConfirm('');
-      setExportKeyfileBytes(null);
-      setExportKeyfileName('');
-      setEncryptModalOpen(false);
-      await loadHistory();
-
-      await shareSavedFile(invUri, {
-        mimeType: 'application/octet-stream',
-        dialogTitle: `Share Encrypted Backup (${invFilename})`,
-      });
-      Alert.alert(
-        'Encrypted Backup Ready',
-        `Saved ${invFilename} and integrity sidecar ${sidecarFilename}.`,
-        [
-          {
-            text: 'Share .sha256 Sidecar',
-            onPress: () =>
-              void shareSavedFile(sidecarUri, {
-                mimeType: 'text/plain',
-                dialogTitle: `Share ${sidecarFilename}`,
-              }).catch(() => {}),
-          },
-          { text: 'Done', style: 'cancel' },
-        ]
-      );
-    } catch (err: any) {
-      Alert.alert('Encrypted Export Failed', err?.message || 'Unable to secure backup.');
-    } finally {
-      setBusy(false);
-      setProgressPct(0);
     }
   };
 
@@ -330,6 +224,25 @@ export default function BackupManagerScreen() {
       setConfirmed(false);
 
       if (guessedFmt === 'invbak') {
+        // Phase 6: Single-file v2 encrypted .invbak decrypts & validates cleanly server-side without passphrase/keyfile
+        if (isInvBakV2Bytes(rawBytes)) {
+          const b64 = uint8ArrayToBase64(rawBytes);
+          const pv = await mobileApi.previewFullRestore({
+            format: 'invbak',
+            contentBase64: b64,
+          });
+          setPendingRawBytes(null);
+          setSelectedJsonPayload(null);
+          setSelectedBase64(b64);
+          setSelectedFormat('invbak');
+          setPreview({
+            ...pv,
+            detectedFormat: 'invbak',
+            schemaVersionLabel: `Encrypted .invbak v${(pv as any).formatVersion || 2}`,
+          });
+          return;
+        }
+        // Legacy v1 encrypted or legacy plain .invbak fallback path
         setPendingRawBytes(rawBytes);
         setSidecarChecked(false);
         setSidecarModalOpen(true);
@@ -471,10 +384,10 @@ export default function BackupManagerScreen() {
             </Text>
           </View>
           <Text style={{ fontSize: 12, color: BG_COLORS.muted }}>
-            Includes all parties, items, godowns, transfers, batches, invoices, bank/cash accounts, cheques, periods, and ledgers — encrypted on-device with AES-256-GCM + scrypt.
+            Includes all parties, items, godowns, transfers, batches, invoices, bank/cash accounts, cheques, periods, and ledgers — downloads as ONE AES-256-GCM encrypted file (no passphrase needed).
           </Text>
           <PrimaryButton
-            title={IS_LEGACY_PLAIN_EXPORT ? 'Export .invbak (Legacy Plain)' : 'Export .invbak (Encrypted + .sha256)'}
+            title={IS_LEGACY_PLAIN_EXPORT ? 'Export .invbak (Legacy Plain)' : 'Export Encrypted .invbak (1 File)'}
             loading={busy}
             onPress={() => void handleExport('invbak')}
             icon={<ShieldCheck size={16} color="#FFF" />}
@@ -635,72 +548,7 @@ export default function BackupManagerScreen() {
         </BgCard>
       </ScrollView>
 
-      {/* Encrypt Export Passphrase & Keyfile Modal */}
-      <ModalSheet
-        visible={encryptModalOpen}
-        title="Encrypt Backup (.invbak)"
-        headerIcon={<Lock size={18} color={BG_COLORS.orange} />}
-        onClose={() => setEncryptModalOpen(false)}
-        footer={
-          <PrimaryButton
-            title={busy ? `Securing backup... ${progressPct}%` : 'Encrypt & Export .invbak'}
-            loading={busy}
-            onPress={() => void handleEncryptedInvbakExport()}
-          />
-        }
-      >
-        <BgInput
-          label="Encryption Passphrase *"
-          secureTextEntry
-          value={exportPassphrase}
-          onChangeText={setExportPassphrase}
-          placeholder="Passphrase never leaves this device"
-        />
-        <BgInput
-          label="Confirm Passphrase *"
-          secureTextEntry
-          value={exportConfirm}
-          onChangeText={setExportConfirm}
-          placeholder="Re-enter passphrase"
-        />
-
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          <View style={{ flex: 1 }}>
-            <OutlineButton
-              title={exportKeyfileName ? `Key: ${exportKeyfileName}` : 'Attach Keyfile (Optional)'}
-              onPress={() => void handlePickKeyfile('export')}
-              icon={<KeyRound size={14} color={BG_COLORS.navy} />}
-            />
-          </View>
-          <View style={{ flex: 1 }}>
-            <OutlineButton
-              title="Generate keyfile"
-              color={BG_COLORS.blue}
-              onPress={() => void handleGenerateMobileKeyfile()}
-            />
-          </View>
-        </View>
-
-        {exportKeyfileBytes ? (
-          <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#B45309', backgroundColor: BG_COLORS.orangeSoft, padding: 8, borderRadius: 8 }}>
-            Lose this and the backup cannot be opened. Store backup.key separately.
-          </Text>
-        ) : null}
-
-        {busy ? (
-          <View style={{ gap: 6 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-              <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.blue }}>Securing backup...</Text>
-              <Text style={{ fontSize: 12, fontWeight: '800', color: BG_COLORS.navy }}>{progressPct}%</Text>
-            </View>
-            <View style={{ height: 6, backgroundColor: BG_COLORS.border, borderRadius: 99, overflow: 'hidden' }}>
-              <View style={{ height: '100%', width: `${progressPct}%`, backgroundColor: BG_COLORS.orange }} />
-            </View>
-          </View>
-        ) : null}
-      </ModalSheet>
-
-      {/* Optional Sidecar Verification Modal BEFORE Passphrase Prompt */}
+      {/* Optional Sidecar Verification Modal BEFORE Legacy Passphrase Prompt */}
       <ModalSheet
         visible={sidecarModalOpen}
         title="Optional Integrity Check (.sha256)"

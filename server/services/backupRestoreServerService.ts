@@ -1,9 +1,23 @@
 import crypto from 'crypto';
 import { getSupabaseAdmin } from '../lib/supabaseAdmin';
 import { HsnRepository, getHsnRepository } from '../hsn/hsnRepository';
+import { MembershipResolver, defaultMembershipResolver } from '../auth/authMiddleware';
 import { parseAndImportVybArchive } from '../vyb/adapters/adapterRegistry';
 import { exportBusinessDataToVyb } from '../vyb/vybExporter';
 import { VybSecurityError } from '../vyb/vybArchiveParser';
+import {
+  BackupDamagedError,
+  BackupNewerVersionError,
+  isInvBakV2Bytes,
+  unpackInvBakV2Container,
+} from '../../packages/backup-crypto/index';
+import {
+  BackupCryptoConfigError,
+  BackupMasterKeyProvider,
+  ServerEnvBackupKeyProvider,
+  openInvBakV2,
+  sealInvBakV2,
+} from './backupKeyProvider';
 import { ParityError, ParityOperationsService, ParityStore, SupabaseParityStore } from './parityOperationsService';
 import {
   parseCsvToBackupData,
@@ -442,10 +456,23 @@ export class SupabaseBackupAdapter implements BackupPersistenceAdapter {
 export class BackupRestoreServerService {
   private readonly adapter: BackupPersistenceAdapter;
   private readonly hsnRepo: HsnRepository;
+  private readonly keyProvider: BackupMasterKeyProvider;
+  private readonly membershipResolver: MembershipResolver;
 
-  constructor(adapter?: BackupPersistenceAdapter, hsnRepo?: HsnRepository) {
+  constructor(
+    adapter?: BackupPersistenceAdapter,
+    hsnRepo?: HsnRepository,
+    keyProvider?: BackupMasterKeyProvider,
+    membershipResolver?: MembershipResolver
+  ) {
     this.adapter = adapter || new SupabaseBackupAdapter();
     this.hsnRepo = hsnRepo || getHsnRepository();
+    this.keyProvider = keyProvider || new ServerEnvBackupKeyProvider();
+    this.membershipResolver = membershipResolver || defaultMembershipResolver;
+  }
+
+  public getKeyProviderStatus() {
+    return this.keyProvider.getStatus();
   }
 
   private computeCounts(data: BusinessBackupV3['data']): BackupMetadata['counts'] {
@@ -473,13 +500,6 @@ export class BackupRestoreServerService {
   }
 
   public async exportBackup(businessId: string, userId: string, format: BackupFormat) {
-    if (format === 'invbak' && String(process.env.LEGACY_PLAIN_INVBAK_EXPORT || 'false').toLowerCase() !== 'true') {
-      throw new ParityError(
-        'Plain-JSON .invbak export is disabled (LEGACY_PLAIN_INVBAK_EXPORT=false). Fetch format="json" and encrypt on-device.',
-        'PLAIN_INVBAK_DISABLED',
-        400
-      );
-    }
     const data = await this.adapter.collectData(businessId);
     const counts = this.computeCounts(data);
     const checksum = this.sha256(JSON.stringify(data));
@@ -502,6 +522,9 @@ export class BackupRestoreServerService {
     let contentBase64 = '';
     let filename = '';
     let mimeType = 'application/json';
+    let encrypted = false;
+    let formatVersion: number | undefined;
+    let keyId: string | undefined;
 
     if (format === 'vyb') {
       const vybOut = await exportBusinessDataToVyb(data, { businessName: data.profile.name });
@@ -513,11 +536,36 @@ export class BackupRestoreServerService {
       contentBase64 = Buffer.from(csvStr, 'utf8').toString('base64');
       filename = `${safeName}_Backup_${dateStr}.csv`;
       mimeType = 'text/csv';
+    } else if (format === 'invbak') {
+      const legacyPlainEnabled =
+        String(process.env.LEGACY_PLAIN_INVBAK_EXPORT || 'false').toLowerCase() === 'true';
+      const payload: BusinessBackupV3 = { metadata, data };
+      if (legacyPlainEnabled) {
+        const jsonStr = JSON.stringify(payload, null, 2);
+        contentBase64 = Buffer.from(jsonStr, 'utf8').toString('base64');
+        filename = `${safeName}_Backup_v3_${dateStr}.invbak`;
+        mimeType = 'application/json';
+      } else {
+        const sealed = await sealInvBakV2({
+          payload,
+          sourceBusinessId: businessId,
+          createdByUserId: userId,
+          schemaVersion: Number(metadata.schemaVersion || 5),
+          exportedAt: metadata.exportedAt,
+          keyProvider: this.keyProvider,
+        });
+        contentBase64 = sealed.fileBytes.toString('base64');
+        filename = `${safeName}_Backup_v2_${dateStr}.invbak`;
+        mimeType = 'application/octet-stream';
+        encrypted = true;
+        formatVersion = 2;
+        keyId = sealed.keyId;
+      }
     } else {
       const payload: BusinessBackupV3 = { metadata, data };
       const jsonStr = JSON.stringify(payload, null, 2);
       contentBase64 = Buffer.from(jsonStr, 'utf8').toString('base64');
-      filename = format === 'json' ? `${safeName}_Backup_${dateStr}.json` : `${safeName}_Backup_v3_${dateStr}.invbak`;
+      filename = `${safeName}_Backup_${dateStr}.json`;
       mimeType = 'application/json';
     }
 
@@ -528,7 +576,7 @@ export class BackupRestoreServerService {
       userId,
       format,
       direction: 'export',
-      schemaVersion: '3.0',
+      schemaVersion: formatVersion ? `3.0-enc-v${formatVersion}` : '3.0',
       checksum,
       fileName: filename,
       fileSizeBytes: Buffer.byteLength(contentBase64, 'base64'),
@@ -536,16 +584,39 @@ export class BackupRestoreServerService {
       status: 'completed',
       createdAt: new Date().toISOString(),
     });
-    await this.adapter.logAudit(businessId, userId, `export_${format}_backup`, bakId, { filename, counts });
+    // Audit metadata only: NEVER log master keys, DEKs, or plaintext backup contents
+    await this.adapter.logAudit(businessId, userId, `export_${format}_backup`, bakId, {
+      filename,
+      encrypted,
+      ...(formatVersion ? { formatVersion } : {}),
+      ...(keyId ? { keyId } : {}),
+      checksum,
+      counts,
+    });
 
-    return { id: bakId, filename, mimeType, format, metadata, contentBase64 };
+    return {
+      id: bakId,
+      filename,
+      mimeType,
+      format,
+      encrypted,
+      ...(formatVersion ? { formatVersion } : {}),
+      ...(keyId ? { keyId } : {}),
+      metadata,
+      contentBase64,
+    };
   }
 
   private async decodeIncomingBackup(
     businessId: string,
-    input: { format?: BackupFormat; contentBase64?: string; backupJson?: any }
+    input: { format?: BackupFormat; contentBase64?: string; backupJson?: any },
+    callerUserId?: string
   ): Promise<{
     detectedFormat: BackupFormat;
+    formatVersion?: number;
+    keyId?: string;
+    sourceBusinessId?: string;
+    crossBusiness?: boolean;
     valid: boolean;
     checksumMatch: boolean;
     schemaCompatible: boolean;
@@ -554,9 +625,123 @@ export class BackupRestoreServerService {
     metadata: BackupMetadata;
     data: BusinessBackupV3['data'] | null;
   }> {
+    const rawBuffer = input.contentBase64 ? Buffer.from(input.contentBase64, 'base64') : null;
+
+    // 0. Handle v2 single-file encrypted .invbak container (AES-256-GCM + server-wrapped DEK)
+    if (rawBuffer && isInvBakV2Bytes(new Uint8Array(rawBuffer))) {
+      let headerPreview;
+      try {
+        headerPreview = unpackInvBakV2Container(new Uint8Array(rawBuffer)).header;
+      } catch (err: any) {
+        if (err instanceof BackupNewerVersionError) {
+          throw new ParityError(err.message, 'BACKUP_NEWER_VERSION', 422);
+        }
+        throw new ParityError(
+          err?.message || 'Backup integrity verification failed: file is damaged or invalid.',
+          'CHECKSUM_MISMATCH',
+          422
+        );
+      }
+
+      const sourceBizId = headerPreview.sourceBusinessId;
+      const isCrossBusiness = Boolean(sourceBizId && sourceBizId !== businessId);
+      if (isCrossBusiness) {
+        if (!callerUserId) {
+          throw new ParityError(
+            'Cross-business restore requires authenticated owner or admin verification on the source business.',
+            'CROSS_BUSINESS_BACKUP_FORBIDDEN',
+            403
+          );
+        }
+        const sourceMem = await this.membershipResolver(callerUserId, sourceBizId);
+        const isSourcePrivileged =
+          sourceMem.found && (sourceMem.role === 'owner' || sourceMem.role === 'admin');
+        if (!isSourcePrivileged) {
+          throw new ParityError(
+            'Cross-business restore denied: only an authorized owner or admin of the source business can decrypt this .invbak backup.',
+            'CROSS_BUSINESS_BACKUP_FORBIDDEN',
+            403
+          );
+        }
+      }
+
+      let opened;
+      try {
+        opened = await openInvBakV2({
+          fileBytes: new Uint8Array(rawBuffer),
+          keyProvider: this.keyProvider,
+        });
+      } catch (err: any) {
+        if (err instanceof BackupCryptoConfigError) {
+          throw new ParityError(err.message, err.code, err.statusCode);
+        }
+        throw new ParityError(
+          err?.message || 'Failed to decrypt or authenticate .invbak v2 archive.',
+          'CHECKSUM_MISMATCH',
+          422
+        );
+      }
+
+      const validationErrors: string[] = [];
+      const warnings: string[] = [];
+      if (isCrossBusiness) {
+        warnings.push(
+          `Cross-business backup detected (originated from business ${sourceBizId}). Confirm restoring records under your current business (${businessId}).`
+        );
+      }
+
+      const payload = opened.payload;
+      const data = payload?.data;
+      const metadata: BackupMetadata = payload?.metadata || {
+        version: '3.0',
+        generator: 'BazaarGuru_Backup_Engine',
+        businessId,
+        businessName: data?.profile?.name || 'Encrypted Backup',
+        gstin: data?.profile?.gstin || '',
+        exportedAt: opened.header.exportedAt,
+        schemaVersion: opened.header.schemaVersion,
+        environment: 'production',
+        checksum: '',
+        counts: this.computeCounts(data),
+      };
+
+      const numericSchema = Number(metadata.schemaVersion ?? opened.header.schemaVersion ?? 5);
+      let schemaCompatible = true;
+      if (!Number.isFinite(numericSchema) || numericSchema > 5) {
+        schemaCompatible = false;
+        validationErrors.push(
+          `Unsupported future backup schemaVersion (${metadata.schemaVersion}). Please upgrade the app.`
+        );
+      }
+
+      let checksumMatch = true;
+      const actualDataChecksum = data ? this.sha256(JSON.stringify(data)) : '';
+      if (!metadata.checksum || metadata.checksum !== actualDataChecksum) {
+        checksumMatch = false;
+        validationErrors.push('Backup payload checksum mismatch.');
+      }
+
+      return {
+        detectedFormat: 'invbak',
+        formatVersion: opened.formatVersion,
+        keyId: opened.header.keyId,
+        sourceBusinessId: sourceBizId,
+        crossBusiness: isCrossBusiness,
+        valid: validationErrors.length === 0 && checksumMatch && schemaCompatible,
+        checksumMatch,
+        schemaCompatible,
+        validationErrors,
+        warnings,
+        metadata: {
+          ...metadata,
+          businessId,
+        },
+        data: data || null,
+      };
+    }
+
     // 1. Check for binary .vyb ZIP signature ONLY when format is NOT explicitly .invbak
     //    (random encrypted .invbak files can start with 0x50 0x4B "PK" bytes 1 in 65536 times).
-    const rawBuffer = input.contentBase64 ? Buffer.from(input.contentBase64, 'base64') : null;
     const looksLikeZip = Boolean(rawBuffer && rawBuffer.length >= 4 && rawBuffer[0] === 0x50 && rawBuffer[1] === 0x4b);
 
     if (input.format === 'vyb' || (input.format !== 'invbak' && input.format !== 'csv' && input.format !== 'json' && looksLikeZip)) {
@@ -789,9 +974,10 @@ export class BackupRestoreServerService {
 
   public async previewRestore(
     businessId: string,
-    input: { format?: BackupFormat; contentBase64?: string; backupJson?: any }
+    input: { format?: BackupFormat; contentBase64?: string; backupJson?: any },
+    callerUserId?: string
   ) {
-    const decoded = await this.decodeIncomingBackup(businessId, input);
+    const decoded = await this.decodeIncomingBackup(businessId, input, callerUserId);
     const existing = await this.adapter.collectData(businessId);
     const existingCounts = this.computeCounts(existing);
 
@@ -815,6 +1001,10 @@ export class BackupRestoreServerService {
     return {
       valid: decoded.valid,
       detectedFormat: decoded.detectedFormat,
+      ...(decoded.formatVersion ? { formatVersion: decoded.formatVersion } : {}),
+      ...(decoded.keyId ? { keyId: decoded.keyId } : {}),
+      ...(decoded.sourceBusinessId ? { sourceBusinessId: decoded.sourceBusinessId } : {}),
+      ...(decoded.crossBusiness !== undefined ? { crossBusiness: decoded.crossBusiness } : {}),
       checksumMatch: decoded.checksumMatch,
       schemaCompatible: decoded.schemaCompatible,
       validationErrors: decoded.validationErrors,
@@ -846,7 +1036,7 @@ export class BackupRestoreServerService {
       ? input.mode
       : 'skip_duplicates';
 
-    const decoded = await this.decodeIncomingBackup(businessId, input);
+    const decoded = await this.decodeIncomingBackup(businessId, input, userId);
     if (!decoded.valid || !decoded.checksumMatch || !decoded.data) {
       throw new ParityError(
         decoded.validationErrors[0] || 'Backup failed integrity/checksum verification.',
@@ -897,6 +1087,9 @@ export class BackupRestoreServerService {
     });
     await this.adapter.logAudit(businessId, userId, 'execute_backup_restore', restoreId, {
       format: decoded.detectedFormat,
+      ...(decoded.formatVersion ? { formatVersion: decoded.formatVersion } : {}),
+      ...(decoded.keyId ? { keyId: decoded.keyId } : {}),
+      ...(decoded.crossBusiness ? { crossBusiness: true, sourceBusinessId: decoded.sourceBusinessId } : {}),
       mode,
       preRestoreSnapshotId: snapId,
       appliedCounts,
@@ -908,6 +1101,8 @@ export class BackupRestoreServerService {
       restoreId,
       preRestoreSnapshotId: snapId,
       format: decoded.detectedFormat,
+      ...(decoded.formatVersion ? { formatVersion: decoded.formatVersion } : {}),
+      ...(decoded.keyId ? { keyId: decoded.keyId } : {}),
       mode,
       appliedCounts,
       skippedCounts,

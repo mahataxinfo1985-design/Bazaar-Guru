@@ -119,7 +119,7 @@ export interface ClientPortalStore {
 
   listNotifications(recipientUserId: string, businessId?: string): Promise<PortalNotificationRecord[]>;
   createNotificationIfNew(record: PortalNotificationRecord): Promise<{ created: boolean; notification: PortalNotificationRecord }>;
-  markNotificationRead(recipientUserId: string, notificationId: string): Promise<PortalNotificationRecord | null>;
+  markNotificationRead(recipientUserId: string, notificationId: string, businessId?: string): Promise<PortalNotificationRecord | null>;
 }
 
 export class SupabaseClientPortalStore implements ClientPortalStore {
@@ -656,16 +656,19 @@ export class SupabaseClientPortalStore implements ClientPortalStore {
 
   public async markNotificationRead(
     recipientUserId: string,
-    notificationId: string
+    notificationId: string,
+    businessId?: string
   ): Promise<PortalNotificationRecord | null> {
     const admin = getSupabaseAdmin();
-    const { data, error } = await admin
+    let q = admin
       .from('portal_notifications')
       .update({ is_read: true })
       .eq('recipient_user_id', recipientUserId)
-      .eq('id', notificationId)
-      .select('*')
-      .maybeSingle();
+      .eq('id', notificationId);
+    if (businessId) {
+      q = q.eq('business_id', businessId);
+    }
+    const { data, error } = await q.select('*').maybeSingle();
     if (error) throw new Error(error.message);
     if (!data) return null;
     return {
@@ -1185,8 +1188,8 @@ export class ClientPortalService {
     });
   }
 
-  public async markNotificationRead(userId: string, notificationId: string) {
-    return this.store.markNotificationRead(userId, notificationId);
+  public async markNotificationRead(userId: string, notificationId: string, businessId?: string) {
+    return this.store.markNotificationRead(userId, notificationId, businessId);
   }
 
   private async dispatchPortalNotification(params: {

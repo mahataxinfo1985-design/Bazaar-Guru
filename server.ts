@@ -7,6 +7,8 @@ import { createHsnRouter } from './server/routes/hsnRoutes';
 import { createSacRouter } from './server/routes/sacRoutes';
 import { createEntityRouter } from './server/routes/entityRoutes';
 import { createAuthRouter } from './server/routes/authRoutes';
+import { AuthAccountService, AuthAccountStore } from './server/services/authAccountService';
+import { PasswordResetService } from './server/services/passwordResetService';
 import { createBackupRouter } from './server/routes/backupRoutes';
 import { createWorkspaceRouter } from './server/routes/workspaceRoutes';
 import { createAuditRouter } from './server/routes/auditRoutes';
@@ -29,6 +31,7 @@ import { createParityRouter } from './server/routes/parityRoutes';
 import { MobileSyncService, MobileSyncStore } from './server/services/mobileSyncService';
 import { ParityOperationsService, ParityStore } from './server/services/parityOperationsService';
 import { BackupPersistenceAdapter, BackupRestoreServerService } from './server/services/backupRestoreServerService';
+import { BackupMasterKeyProvider } from './server/services/backupKeyProvider';
 import { ConcurrencyStore } from './server/services/concurrencyService';
 import { TeamStore } from './server/services/teamService';
 import { EmailProvider } from './server/services/emailProvider';
@@ -45,6 +48,9 @@ export function createApp(options?: {
   hsnRepo?: HsnRepository;
   tokenVerifier?: TokenVerifier;
   membershipResolver?: MembershipResolver;
+  passwordResetService?: PasswordResetService;
+  authAccountService?: AuthAccountService;
+  authAccountStore?: AuthAccountStore;
   businessStore?: BusinessDirectoryStore;
   teamStore?: TeamStore;
   customerStore?: CustomerHierarchyStore;
@@ -58,6 +64,7 @@ export function createApp(options?: {
   parityService?: ParityOperationsService;
   backupAdapter?: BackupPersistenceAdapter;
   backupService?: BackupRestoreServerService;
+  backupKeyProvider?: BackupMasterKeyProvider;
   gstStore?: GstComplianceStore;
   gstService?: GstComplianceService;
   emailProvider?: EmailProvider;
@@ -125,8 +132,8 @@ export function createApp(options?: {
     });
   });
 
-  // Public Authentication & In-App Email-OTP Password Reset
-  app.use('/api/auth', createAuthRouter());
+  // Public Authentication, Username Login, Race-Safe Provisioning & Email-OTP Password Reset
+  app.use('/api/auth', createAuthRouter(options));
 
   // Authenticated Cloud Workspace Snapshot persistence (Supabase Storage backed)
   app.use('/api/workspace', express.json({ limit: '50mb' }), createWorkspaceRouter(options));

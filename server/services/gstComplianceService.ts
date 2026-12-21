@@ -1744,6 +1744,10 @@ export class GstComplianceService {
   }
 
   public async deleteRegistration(businessId: string, regId: string, actorId?: string) {
+    const existing = (await this.store.listRegistrations(businessId)).find((r) => r.id === regId);
+    if (!existing) {
+      throw new GstComplianceError('GST registration not found in this business.', 'REGISTRATION_NOT_FOUND', 404);
+    }
     if (this.store.deleteRegistration) {
       await this.store.deleteRegistration(businessId, regId);
     }
@@ -1852,13 +1856,14 @@ export class GstComplianceService {
   }
 
   public async deleteLut(businessId: string, lutId: string, actorId?: string) {
+    const existing = (await this.store.listLuts(businessId)).find((l) => l.id === lutId);
+    if (!existing) {
+      throw new GstComplianceError('LUT record not found in this business.', 'LUT_NOT_FOUND', 404);
+    }
     if (this.store.deleteLut) {
       await this.store.deleteLut(businessId, lutId);
     } else {
-      const existing = (await this.store.listLuts(businessId)).find((l) => l.id === lutId);
-      if (existing) {
-        await this.store.saveLut(businessId, { ...existing, status: 'revoked' }, actorId);
-      }
+      await this.store.saveLut(businessId, { ...existing, status: 'revoked' }, actorId);
     }
     await this.recordAudit({
       businessId,
@@ -1994,7 +1999,10 @@ export class GstComplianceService {
 
   public async deleteChallan(businessId: string, challanId: string, actorId?: string) {
     const existing = (await this.store.listChallans(businessId)).find((c) => c.id === challanId);
-    if (existing?.journalEntryId && this.syncStore.saveJournalEntry) {
+    if (!existing) {
+      throw new GstComplianceError('GST challan not found in this business.', 'CHALLAN_NOT_FOUND', 404);
+    }
+    if (existing.journalEntryId && this.syncStore.saveJournalEntry) {
       const journals = await this.syncStore.listJournalEntries(businessId);
       const original = journals.find((j) => j.id === existing.journalEntryId && j.status === 'posted');
       if (original) {
@@ -2823,6 +2831,10 @@ export class GstComplianceService {
   }
 
   public async deleteEwayBill(businessId: string, ewbId: string, actorId?: string) {
+    const existing = (await this.store.listEwayBills(businessId)).find((e) => e.id === ewbId);
+    if (!existing) {
+      throw new GstComplianceError('E-Way Bill preparation not found in this business.', 'EWAY_BILL_NOT_FOUND', 404);
+    }
     if (this.store.deleteEwayBill) {
       await this.store.deleteEwayBill(businessId, ewbId);
     }

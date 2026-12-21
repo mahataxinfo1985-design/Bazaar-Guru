@@ -331,3 +331,121 @@ export async function decryptInvBakAuto(
 
   throw new BackupDecryptError('Could not decrypt. Wrong passphrase, wrong keyfile, or damaged file.');
 }
+
+// ============================================================================
+// INVBAK V2: Single-File Envelope Encryption Container (Server-Wrapped DEK)
+// ============================================================================
+
+export const INVBAK_V2_MAGIC = new Uint8Array([0x42, 0x47, 0x42, 0x41, 0x4b]); // "BGBAK"
+export const INVBAK_V2_VERSION = 2;
+
+export interface InvBakV2Header {
+  v: 2;
+  alg: 'AES-256-GCM';
+  keyId: string;
+  sourceBusinessId: string;
+  createdByUserId: string;
+  schemaVersion: number;
+  exportedAt: string;
+  payloadSha256: string;
+  wrappedDekIvB64: string;
+  wrappedDekTagB64: string;
+  wrappedDekCipherB64: string;
+  payloadIvB64: string;
+  payloadTagB64: string;
+}
+
+export function isInvBakV2Bytes(fileBytes: Uint8Array): boolean {
+  if (!fileBytes || fileBytes.length < 11) return false;
+  for (let i = 0; i < INVBAK_V2_MAGIC.length; i++) {
+    if (fileBytes[i] !== INVBAK_V2_MAGIC[i]) return false;
+  }
+  const version = (fileBytes[5] << 8) | fileBytes[6];
+  return version >= 2;
+}
+
+/**
+ * Deterministic Additional Authenticated Data (AAD) binding header metadata
+ * to BOTH the wrapped DEK and encrypted payload ciphertext.
+ */
+export function buildInvBakV2Aad(meta: {
+  keyId: string;
+  sourceBusinessId: string;
+  createdByUserId: string;
+  schemaVersion: number;
+  exportedAt: string;
+  payloadSha256: string;
+}): Uint8Array {
+  return utf8Encoder.encode(
+    JSON.stringify({
+      magic: 'BGBAK',
+      v: INVBAK_V2_VERSION,
+      keyId: meta.keyId,
+      sourceBusinessId: meta.sourceBusinessId,
+      createdByUserId: meta.createdByUserId,
+      schemaVersion: meta.schemaVersion,
+      exportedAt: meta.exportedAt,
+      payloadSha256: meta.payloadSha256,
+    })
+  );
+}
+
+export function packInvBakV2Container(header: InvBakV2Header, payloadCiphertext: Uint8Array): Uint8Array {
+  const headerBytes = utf8Encoder.encode(JSON.stringify(header));
+  const prefix = new Uint8Array(INVBAK_V2_MAGIC.length + 2 + 4);
+  prefix.set(INVBAK_V2_MAGIC, 0);
+  prefix[5] = (INVBAK_V2_VERSION >> 8) & 0xff;
+  prefix[6] = INVBAK_V2_VERSION & 0xff;
+  const len = headerBytes.length;
+  prefix[7] = (len >>> 24) & 0xff;
+  prefix[8] = (len >>> 16) & 0xff;
+  prefix[9] = (len >>> 8) & 0xff;
+  prefix[10] = len & 0xff;
+  return concatBytes(prefix, headerBytes, payloadCiphertext);
+}
+
+export function unpackInvBakV2Container(fileBytes: Uint8Array): {
+  formatVersion: number;
+  header: InvBakV2Header;
+  payloadCiphertext: Uint8Array;
+} {
+  if (!isInvBakV2Bytes(fileBytes)) {
+    throw new BackupDamagedError('Not a v2 .invbak binary envelope.');
+  }
+  const formatVersion = (fileBytes[5] << 8) | fileBytes[6];
+  if (formatVersion > INVBAK_V2_VERSION) {
+    throw new BackupNewerVersionError('Backup is from a newer app version');
+  }
+  if (formatVersion !== INVBAK_V2_VERSION) {
+    throw new BackupDamagedError('Unsupported .invbak binary version.');
+  }
+  const headerLen =
+    ((fileBytes[7] << 24) | (fileBytes[8] << 16) | (fileBytes[9] << 8) | fileBytes[10]) >>> 0;
+  const headerEnd = 11 + headerLen;
+  if (headerLen === 0 || headerLen > 65536 || headerEnd >= fileBytes.length) {
+    throw new BackupDamagedError('File is damaged or incomplete');
+  }
+  let header: InvBakV2Header;
+  try {
+    header = JSON.parse(utf8Decoder.decode(fileBytes.subarray(11, headerEnd)));
+  } catch {
+    throw new BackupDamagedError('File is damaged or incomplete');
+  }
+  if (
+    !header ||
+    header.v !== INVBAK_V2_VERSION ||
+    header.alg !== 'AES-256-GCM' ||
+    !header.keyId ||
+    !header.sourceBusinessId ||
+    !header.wrappedDekCipherB64 ||
+    !header.payloadIvB64 ||
+    !header.payloadTagB64
+  ) {
+    throw new BackupDamagedError('File is damaged or incomplete');
+  }
+  return {
+    formatVersion,
+    header,
+    payloadCiphertext: fileBytes.subarray(headerEnd),
+  };
+}

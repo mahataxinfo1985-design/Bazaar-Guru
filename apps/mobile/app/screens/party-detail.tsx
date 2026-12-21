@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Plus, Trash2 } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
 import { mobileApi } from '../../lib/api';
@@ -13,12 +13,14 @@ import { ModalSheet } from '../../components/ModalSheet';
 import { SearchableSelectField } from '../../components/SearchableSelectModal';
 
 export default function PartyDetailScreen() {
+  const router = useRouter();
   const { partyId } = useLocalSearchParams<{ partyId: string }>();
   const { isOnline, can } = useAuthBusiness();
   const { data } = useWorkspaceData();
 
   const [mode, setMode] = useState<'entity' | 'parent_consolidated' | 'branch'>('entity');
   const [branchId, setBranchId] = useState<string | undefined>(undefined);
+  const [workspaceSection, setWorkspaceSection] = useState<'ledger' | 'invoices' | 'payments'>('ledger');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<any>(null);
@@ -47,21 +49,21 @@ export default function PartyDetailScreen() {
     if (!partyId) return;
     setLoading(true);
     setError(null);
+    const activeBranchFilter = mode === 'branch' ? branchId : undefined;
     Promise.all([
-      mobileApi.getCustomerDetail(partyId),
-      mobileApi.getPartyHierarchicalLedger(partyId, mode, mode === 'branch' ? branchId : undefined),
+      mobileApi.getCustomerWorkspace(partyId, { scope: mode, branchId: activeBranchFilter }),
       mobileApi.listCustomerGroups().catch(() => ({ groups: [] })),
     ])
-      .then(([d, l, g]) => {
-        setDetail(d);
-        setLedger(l);
+      .then(([workspace, g]) => {
+        setDetail(workspace);
+        setLedger(workspace?.ledger ? { ledger: workspace.ledger, ...workspace.ledger } : null);
         setAllGroups(g?.groups || []);
-        if (!branchId && d?.branches?.length > 0) {
-          setBranchId(d.branches[0].id);
+        if (!branchId && workspace?.branches?.length > 0) {
+          setBranchId(workspace.branches[0].id);
         }
       })
       .catch((err: any) => {
-        setError(err?.message || 'Unable to load party hierarchy & ledger.');
+        setError(err?.message || 'Unable to load customer workspace.');
       })
       .finally(() => setLoading(false));
   };
@@ -160,7 +162,7 @@ export default function PartyDetailScreen() {
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
               <View style={{ flex: 1 }}>
                 <Text style={{ fontSize: 18, fontWeight: '800', color: BG_COLORS.navy }}>
-                  {detail?.party?.name || ledger?.ledger?.party?.name || 'Party Account'}
+                  {detail?.party?.displayName || detail?.party?.name || ledger?.ledger?.party?.name || 'Party Account'}
                 </Text>
                 <Text style={{ fontSize: 12, color: BG_COLORS.muted }}>
                   {detail?.party?.gstin ? `GSTIN: ${detail.party.gstin}` : 'Unregistered'} • {detail?.party?.state || 'Maharashtra'}
@@ -168,6 +170,15 @@ export default function PartyDetailScreen() {
                 {(detail?.party as any)?.pan ? (
                   <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>PAN: {(detail.party as any).pan}</Text>
                 ) : null}
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                  <Badge
+                    label={detail?.party?.dualRole ? 'Dual Role (Customer & Supplier)' : detail?.party?.type === 'supplier' ? 'Supplier' : 'Customer'}
+                    tone={detail?.party?.dualRole ? 'orange' : 'blue'}
+                  />
+                  {(detail?.party as any)?.creditLimit ? (
+                    <Badge label={`Limit ${formatINRCurrency(Number((detail.party as any).creditLimit))}`} tone="green" />
+                  ) : null}
+                </View>
               </View>
               {canEditCustomer ? (
                 <TouchableOpacity onPress={() => setModalType('parent')} style={styles.smallBtn}>
@@ -176,6 +187,41 @@ export default function PartyDetailScreen() {
                   </Text>
                 </TouchableOpacity>
               ) : null}
+            </View>
+
+            {/* Quick Workspace Actions */}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+              {(detail?.party?.type === 'customer' || detail?.party?.dualRole) ? (
+                <TouchableOpacity
+                  onPress={() =>
+                    router.push({
+                      pathname: '/screens/create-invoice',
+                      params: { partyId: partyId!, ...(mode === 'branch' && branchId ? { branchId } : {}) },
+                    })
+                  }
+                  style={[styles.smallBtn, { backgroundColor: BG_COLORS.orange, borderColor: BG_COLORS.orange }]}
+                >
+                  <Plus size={12} color="#FFFFFF" />
+                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#FFFFFF' }}>New Invoice</Text>
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity
+                onPress={() =>
+                  router.push({
+                    pathname: '/screens/payments-expenses',
+                    params: {
+                      section: 'payment',
+                      partyId: partyId!,
+                      payType: detail?.party?.type === 'supplier' ? 'payment_out' : 'payment_in',
+                    },
+                  })
+                }
+                style={[styles.smallBtn, { backgroundColor: BG_COLORS.blue, borderColor: BG_COLORS.blue }]}
+              >
+                <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#FFFFFF' }}>
+                  {detail?.party?.type === 'supplier' ? 'Pay Supplier' : 'Receive Payment'}
+                </Text>
+              </TouchableOpacity>
             </View>
 
             {/* Branches */}
@@ -333,47 +379,149 @@ export default function PartyDetailScreen() {
             ))}
           </View>
 
-          <BgCard style={{ gap: 8 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+          {/* Workspace Section Selector */}
+          <View style={{ flexDirection: 'row', gap: 6 }}>
+            {(
+              [
+                { id: 'ledger', label: 'Ledger' },
+                { id: 'invoices', label: `Invoices (${(detail?.invoices || []).length})` },
+                { id: 'payments', label: `Payments (${(detail?.paymentVouchers || []).length})` },
+              ] as const
+            ).map((sec) => (
+              <TouchableOpacity
+                key={sec.id}
+                onPress={() => setWorkspaceSection(sec.id)}
+                style={{
+                  flex: 1,
+                  minHeight: 44,
+                  justifyContent: 'center',
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: workspaceSection === sec.id ? BG_COLORS.orange : BG_COLORS.border,
+                  backgroundColor: workspaceSection === sec.id ? BG_COLORS.orange : BG_COLORS.card,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: workspaceSection === sec.id ? '#FFFFFF' : BG_COLORS.navy }}>
+                  {sec.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {workspaceSection === 'invoices' ? (
+            <BgCard style={{ gap: 8 }}>
               <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
-                Ledger Summary
+                ID-Linked Invoices & Bills
               </Text>
-              <Badge label={mode.replace('_', ' ')} tone="blue" />
-            </View>
-            <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.orange }}>
-              Closing Balance: {formatINRCurrency(ledger?.closingBalance ?? 0)} ({ledger?.closingBalanceType || 'Dr'})
-            </Text>
-            {(ledger?.entries || []).length === 0 ? (
-              <Text style={{ fontSize: 12, color: BG_COLORS.muted }}>
-                No ledger entries posted yet for this view.
-              </Text>
-            ) : (
-              (ledger?.entries || []).slice(0, 30).map((e: any, idx: number) => (
-                <View
-                  key={e.id || idx}
-                  style={{
-                    borderTopWidth: 1,
-                    borderTopColor: BG_COLORS.border,
-                    paddingTop: 6,
-                    flexDirection: 'row',
-                    justifyContent: 'space-between',
-                  }}
-                >
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>
-                      {e.narration || e.referenceNumber || e.particulars || e.type || 'Ledger Entry'}
+              {(detail?.invoices || []).length === 0 ? (
+                <Text style={{ fontSize: 12, color: BG_COLORS.muted }}>No invoices found for this customer scope.</Text>
+              ) : (
+                (detail?.invoices || []).slice(0, 30).map((inv: any) => (
+                  <TouchableOpacity
+                    key={inv.id}
+                    onPress={() => router.push({ pathname: '/screens/invoice-detail', params: { invoiceId: inv.id } })}
+                    style={{
+                      borderTopWidth: 1,
+                      borderTopColor: BG_COLORS.border,
+                      paddingTop: 8,
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 12.5, fontWeight: '700', color: BG_COLORS.navy }}>
+                        {inv.invoiceNumber} • {inv.type}
+                      </Text>
+                      <Text style={{ fontSize: 10.5, color: BG_COLORS.muted }}>
+                        {inv.date} • {inv.status} • {inv.paymentStatus}
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: BG_COLORS.orange }}>
+                      {formatINRCurrency(Number(inv.grandTotal || 0))}
                     </Text>
-                    <Text style={{ fontSize: 10, color: BG_COLORS.muted }}>
-                      {e.date}{e.referenceNumber ? ` • ${e.referenceNumber}` : ''}
+                  </TouchableOpacity>
+                ))
+              )}
+            </BgCard>
+          ) : workspaceSection === 'payments' ? (
+            <BgCard style={{ gap: 8 }}>
+              <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
+                Receipts & Payment Vouchers
+              </Text>
+              {(detail?.paymentVouchers || []).length === 0 ? (
+                <Text style={{ fontSize: 12, color: BG_COLORS.muted }}>No payment vouchers found for this scope.</Text>
+              ) : (
+                (detail?.paymentVouchers || []).slice(0, 30).map((v: any) => (
+                  <View
+                    key={v.id}
+                    style={{
+                      borderTopWidth: 1,
+                      borderTopColor: BG_COLORS.border,
+                      paddingTop: 8,
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 12.5, fontWeight: '700', color: BG_COLORS.navy }}>
+                        {v.voucherNumber} ({v.type === 'payment_in' ? 'Receipt' : 'Paid Out'})
+                      </Text>
+                      <Text style={{ fontSize: 10.5, color: BG_COLORS.muted }}>
+                        {v.date} • {v.paymentMode}
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: BG_COLORS.green }}>
+                      {formatINRCurrency(Number(v.amount || 0))}
                     </Text>
                   </View>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: e.debit > 0 ? BG_COLORS.navy : BG_COLORS.green }}>
-                    {e.debit > 0 ? `Dr ${formatINRCurrency(e.debit)}` : `Cr ${formatINRCurrency(e.credit)}`}
-                  </Text>
-                </View>
-              ))
-            )}
-          </BgCard>
+                ))
+              )}
+            </BgCard>
+          ) : (
+            <BgCard style={{ gap: 8 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ fontSize: 14, fontWeight: '800', color: BG_COLORS.navy }}>
+                  Ledger Summary
+                </Text>
+                <Badge label={mode.replace('_', ' ')} tone="blue" />
+              </View>
+              <Text style={{ fontSize: 16, fontWeight: '800', color: BG_COLORS.orange }}>
+                Closing Balance: {formatINRCurrency(ledger?.closingBalance ?? 0)} ({ledger?.closingBalanceType || 'Dr'})
+              </Text>
+              {(ledger?.entries || []).length === 0 ? (
+                <Text style={{ fontSize: 12, color: BG_COLORS.muted }}>
+                  No ledger entries posted yet for this view.
+                </Text>
+              ) : (
+                (ledger?.entries || []).slice(0, 30).map((e: any, idx: number) => (
+                  <View
+                    key={e.id || idx}
+                    style={{
+                      borderTopWidth: 1,
+                      borderTopColor: BG_COLORS.border,
+                      paddingTop: 6,
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>
+                        {e.narration || e.referenceNumber || e.particulars || e.type || 'Ledger Entry'}
+                      </Text>
+                      <Text style={{ fontSize: 10, color: BG_COLORS.muted }}>
+                        {e.date}{e.referenceNumber ? ` • ${e.referenceNumber}` : ''}
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: e.debit > 0 ? BG_COLORS.navy : BG_COLORS.green }}>
+                      {e.debit > 0 ? `Dr ${formatINRCurrency(e.debit)}` : `Cr ${formatINRCurrency(e.credit)}`}
+                    </Text>
+                  </View>
+                ))
+              )}
+            </BgCard>
+          )}
 
           {/* Hierarchy CRUD Modal */}
           <ModalSheet
