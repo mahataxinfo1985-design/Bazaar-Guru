@@ -2,6 +2,7 @@ import { supabase } from './supabase';
 import { BusinessProfile, Party, Item, Invoice, InvoiceItem, Expense } from '../types';
 import { BusinessRole } from '../types/workspace';
 import { normalizeBusinessRole } from '../services/auth/rbacService';
+import { prepareBackupForRestore } from '../services/backup/backupRestoreIdMapper';
 export type { Expense };
 
 export interface ActiveBusinessContext {
@@ -606,14 +607,14 @@ function mapInvoiceToDb(invoice: Invoice, bizId: string) {
     po_number: invoice.poNumber || null,
     type: invoice.type || 'Tax Invoice',
     invoice_mode: invoice.invoiceMode || null,
-    warehouse_id: invoice.warehouseId || null,
+    warehouse_id: invoice.warehouseId ? toCloudScopedId(invoice.warehouseId, bizId) : null,
     warehouse_name: invoice.warehouseName || null,
     date: safeDate,
     due_date: invoice.dueDate || safeDate,
     party_id: invoice.partyId ? toCloudScopedId(invoice.partyId, bizId) : 'cash_party',
     party_type: invoice.partyType || 'customer',
-    branch_id: invoice.branchId || null,
-    gst_registration_id: invoice.gstRegistrationId || null,
+    branch_id: invoice.branchId ? toCloudScopedId(invoice.branchId, bizId) : null,
+    gst_registration_id: invoice.gstRegistrationId ? toCloudScopedId(invoice.gstRegistrationId, bizId) : null,
     subtotal: Number(invoice.subtotal || 0),
     discount: Number(invoice.discount || 0),
     invoice_discount: Number(invoice.invoiceDiscount || 0),
@@ -752,7 +753,7 @@ function mapInvoiceItemToDb(item: InvoiceItem, invoiceId: string, bizId: string)
     id: toCloudScopedId(item.id, bizId),
     invoice_id: toCloudScopedId(invoiceId, bizId),
     item_id: item.itemId ? toCloudScopedId(item.itemId, bizId) : null,
-    warehouse_id: item.warehouseId || null,
+    warehouse_id: item.warehouseId ? toCloudScopedId(item.warehouseId, bizId) : null,
     name: item.name || 'Item',
     item_type: item.itemType === 'service' ? 'service' : 'goods',
     hsn_code: item.hsnCode || '',
@@ -1582,6 +1583,15 @@ export async function bulkRestoreToCloud(
   }
 
   const bizId = await resolveActiveBusinessId(userId);
+  const prepared = prepareBackupForRestore({
+    incoming: data || {},
+    targetBusinessId: bizId,
+    remapIds: false,
+  });
+  const norm = prepared.data;
+  if (prepared.skippedRecords.length > 0) {
+    syncedCounts.skippedOrphans = prepared.skippedRecords.length;
+  }
 
   async function chunkedUpsert(
     table: string,
@@ -1594,30 +1604,27 @@ export async function bulkRestoreToCloud(
     for (let i = 0; i < rows.length; i += chunkSize) {
       chunks.push(rows.slice(i, i + chunkSize));
     }
-    const results = await Promise.all(
-      chunks.map((chunk) =>
-        onConflict
-          ? supabase.from(table).upsert(chunk, { onConflict })
-          : supabase.from(table).upsert(chunk)
-      )
-    );
     let inserted = 0;
-    results.forEach((res, idx) => {
+    for (let idx = 0; idx < chunks.length; idx++) {
+      const chunk = chunks[idx];
+      const res = onConflict
+        ? await supabase.from(table).upsert(chunk, { onConflict })
+        : await supabase.from(table).upsert(chunk);
       if (res.error) {
         if (!isMissingTableError(res.error)) {
           errors.push(`${table}[${idx}]: ${res.error.message}`);
         }
       } else {
-        inserted += chunks[idx].length;
+        inserted += chunk.length;
       }
-    });
+    }
     return inserted;
   }
 
   // Update business profile
-  if (data?.profile) {
+  if (norm.profile) {
     try {
-      await upsertProfile(data.profile, userId);
+      await upsertProfile(norm.profile, userId);
       syncedCounts.profile = 1;
     } catch (err: any) {
       if (!isMissingTableError(err)) {
@@ -1626,40 +1633,49 @@ export async function bulkRestoreToCloud(
     }
   }
 
-  // If Clean Workspace Replace, clear existing cloud tables for this business in dependency order
+  // If Clean Workspace Replace, clear existing cloud tables strictly child -> parent order
   if (mode === 'empty_business') {
-    const childDeletes = ['invoices', 'expenses', 'payment_vouchers', 'journal_entries'];
-    await Promise.all(
-      childDeletes.map((tbl) =>
-        supabase
-          .from(tbl)
-          .delete()
-          .eq('business_id', bizId)
-          .then((r) => {
-            if (r.error && !isMissingTableError(r.error)) {
-              errors.push(`clear ${tbl}: ${r.error.message}`);
-            }
-          })
-      )
-    );
-    const parentDeletes = ['parties', 'items', 'bank_accounts', 'accounts', 'warehouses'];
-    await Promise.all(
-      parentDeletes.map((tbl) =>
-        supabase
-          .from(tbl)
-          .delete()
-          .eq('business_id', bizId)
-          .then((r) => {
-            if (r.error && !isMissingTableError(r.error)) {
-              errors.push(`clear ${tbl}: ${r.error.message}`);
-            }
-          })
-      )
-    );
+    const orderedDeletes = [
+      'payment_allocations',
+      'invoice_items',
+      'journal_lines',
+      'bank_statement_lines',
+      'stock_movements',
+      'inventory_valuation_layers',
+      'product_batches',
+      'stock_transfers',
+      'stock_adjustments',
+      'cheque_records',
+      'fund_transfers',
+      'bank_reconciliations',
+      'bank_statements',
+      'invoices',
+      'expenses',
+      'payment_vouchers',
+      'journal_entries',
+      'customer_group_members',
+      'customer_branches',
+      'party_gst_registrations',
+      'party_contacts',
+      'customer_groups',
+      'parties',
+      'items',
+      'bank_accounts',
+      'cash_accounts',
+      'accounts',
+      'accounting_periods',
+      'warehouses',
+    ];
+    for (const tbl of orderedDeletes) {
+      const r = await supabase.from(tbl).delete().eq('business_id', bizId);
+      if (r.error && !isMissingTableError(r.error)) {
+        errors.push(`clear ${tbl}: ${r.error.message}`);
+      }
+    }
   }
 
-  // 3. Prepare normalized & tenant-scoped payloads
-  const whRows = (data?.warehouses || []).map((w: any, idx: number) => ({
+  // Wave 1: Independent root configuration tables (warehouses, periods, accounts, bank/cash, groups)
+  const whRows = (norm.warehouses || []).map((w: any, idx: number) => ({
     id: toCloudScopedId(w.id || `wh_${idx + 1}`, bizId),
     business_id: bizId,
     name: w.name || 'Main Warehouse',
@@ -1671,9 +1687,19 @@ export async function bulkRestoreToCloud(
     updated_at: w.updatedAt || new Date().toISOString(),
   }));
 
-  // Deduplicate accounts by code to honor unique_biz_account_code
+  const periodRows = (norm.accountingPeriods || []).map((ap: any, idx: number) => ({
+    id: toCloudScopedId(ap.id || `per_${idx + 1}`, bizId),
+    business_id: bizId,
+    name: ap.name || `FY ${ap.startDate || ''}`,
+    start_date: ap.startDate,
+    end_date: ap.endDate,
+    is_locked: Boolean(ap.isLocked),
+    status: ap.status || (ap.isLocked ? 'closed' : 'open'),
+    created_at: ap.createdAt || new Date().toISOString(),
+  }));
+
   const accByCode = new Map<string, any>();
-  for (const acc of data?.accounts || []) {
+  for (const acc of norm.accounts || []) {
     if (!acc?.code || accByCode.has(acc.code)) continue;
     accByCode.set(acc.code, {
       id: toCloudScopedId(acc.id || `acc_${acc.code}`, bizId),
@@ -1695,9 +1721,7 @@ export async function bulkRestoreToCloud(
   }
   const accRows = Array.from(accByCode.values());
 
-  const partyRows = (data?.parties || []).map((p: any) => mapPartyToDb(p, bizId));
-  const itemRows = (data?.items || []).map((it: any) => mapItemToDb(it, bizId));
-  const bankRows = (data?.bankAccounts || []).map((b: any) => ({
+  const bankRows = (norm.bankAccounts || []).map((b: any) => ({
     id: toCloudScopedId(b.id, bizId),
     business_id: bizId,
     account_name: b.accountName || b.bankName || 'Bank Account',
@@ -1717,12 +1741,116 @@ export async function bulkRestoreToCloud(
     created_at: b.createdAt || new Date().toISOString(),
   }));
 
-  // Deduplicate invoice numbers safely so unique_business_inv_num never rejects batch
+  const cashRows = (norm.cashAccounts || []).map((c: any, idx: number) => ({
+    id: toCloudScopedId(c.id || `cash_${idx + 1}`, bizId),
+    business_id: bizId,
+    name: c.name || 'Cash in Hand',
+    opening_balance: Number(c.openingBalance || 0),
+    current_balance: Number(c.currentBalance || 0),
+    is_default: Boolean(c.isDefault),
+    is_active: c.isActive !== false,
+    created_at: c.createdAt || new Date().toISOString(),
+  }));
+
+  const groupRows = (norm.customerGroups || []).map((g: any, idx: number) => ({
+    id: toCloudScopedId(g.id || `grp_${idx + 1}`, bizId),
+    business_id: bizId,
+    name: g.name || `Group ${idx + 1}`,
+    description: g.description || null,
+    discount_percent: g.discountPercent != null ? Number(g.discountPercent) : null,
+    is_active: g.isActive !== false,
+    created_at: g.createdAt || new Date().toISOString(),
+  }));
+
+  syncedCounts.warehouses = await chunkedUpsert('warehouses', whRows, 'business_id,code');
+  syncedCounts.accountingPeriods = await chunkedUpsert('accounting_periods', periodRows);
+  syncedCounts.accounts = await chunkedUpsert('accounts', accRows, 'business_id,code');
+  syncedCounts.bankAccounts = await chunkedUpsert('bank_accounts', bankRows);
+  syncedCounts.cashAccounts = await chunkedUpsert('cash_accounts', cashRows);
+  syncedCounts.customerGroups = await chunkedUpsert('customer_groups', groupRows);
+
+  // Wave 2: Root parties FIRST -> child parties -> party sub-collections -> items -> product batches
+  const partyRows = (norm.parties || []).map((p: any) => mapPartyToDb(p, bizId));
+  const rootPartyRows = partyRows.filter((p) => !p.parent_party_id);
+  const childPartyRows = partyRows.filter((p) => Boolean(p.parent_party_id));
+  const rootPartyCnt = await chunkedUpsert('parties', rootPartyRows);
+  const childPartyCnt = await chunkedUpsert('parties', childPartyRows);
+  syncedCounts.parties = rootPartyCnt + childPartyCnt;
+
+  const groupMemberRows = (norm.customerGroupMembers || []).map((m: any) => ({
+    business_id: bizId,
+    group_id: toCloudScopedId(m.groupId, bizId),
+    party_id: toCloudScopedId(m.partyId, bizId),
+    created_at: m.createdAt || new Date().toISOString(),
+  }));
+  const branchRows = (norm.customerBranches || []).map((b: any) => ({
+    id: toCloudScopedId(b.id, bizId),
+    business_id: bizId,
+    party_id: toCloudScopedId(b.partyId, bizId),
+    branch_name: b.branchName || 'Branch',
+    branch_code: b.branchCode || null,
+    gstin: b.gstin || null,
+    address: b.address || null,
+    city: b.city || null,
+    state: b.state || null,
+    pincode: b.pincode || null,
+    phone: b.phone || null,
+    email: b.email || null,
+    is_default: Boolean(b.isDefault),
+    is_active: b.isActive !== false,
+    created_at: b.createdAt || new Date().toISOString(),
+  }));
+  const partyGstRows = (norm.partyGstRegistrations || []).map((g: any) => ({
+    id: toCloudScopedId(g.id, bizId),
+    business_id: bizId,
+    party_id: toCloudScopedId(g.partyId, bizId),
+    gstin: g.gstin,
+    state: g.state || null,
+    registration_type: g.registrationType || 'regular',
+    is_default: Boolean(g.isDefault),
+    created_at: g.createdAt || new Date().toISOString(),
+  }));
+  const partyContactRows = (norm.partyContacts || []).map((c: any) => ({
+    id: toCloudScopedId(c.id, bizId),
+    business_id: bizId,
+    party_id: toCloudScopedId(c.partyId, bizId),
+    name: c.name || 'Contact',
+    role: c.role || null,
+    phone: c.phone || null,
+    email: c.email || null,
+    is_primary: Boolean(c.isPrimary),
+    created_at: c.createdAt || new Date().toISOString(),
+  }));
+
+  syncedCounts.customerGroupMembers = await chunkedUpsert('customer_group_members', groupMemberRows, 'group_id,party_id');
+  syncedCounts.customerBranches = await chunkedUpsert('customer_branches', branchRows);
+  syncedCounts.partyGstRegistrations = await chunkedUpsert('party_gst_registrations', partyGstRows);
+  syncedCounts.partyContacts = await chunkedUpsert('party_contacts', partyContactRows);
+
+  const itemRows = (norm.items || []).map((it: any) => mapItemToDb(it, bizId));
+  syncedCounts.items = await chunkedUpsert('items', itemRows);
+
+  const batchRows = (norm.productBatches || []).map((b: any) => ({
+    id: toCloudScopedId(b.id, bizId),
+    business_id: bizId,
+    item_id: toCloudScopedId(b.itemId, bizId),
+    batch_number: b.batchNumber || 'DEFAULT',
+    manufacturing_date: b.manufacturingDate || null,
+    expiry_date: b.expiryDate || null,
+    purchase_rate: Number(b.purchaseRate || 0),
+    sale_rate: Number(b.saleRate || 0),
+    mrp: Number(b.mrp || 0),
+    opening_stock: Number(b.openingStock || b.quantity || 0),
+    current_stock: Number(b.currentStock ?? b.remainingQuantity ?? b.quantity ?? 0),
+    created_at: b.createdAt || new Date().toISOString(),
+  }));
+  syncedCounts.productBatches = await chunkedUpsert('product_batches', batchRows);
+
+  // Wave 3: Financial documents -> line items, expenses, vouchers -> payment allocations, journals -> lines
   const seenInvNumbers = new Set<string>();
   const invoiceRows: any[] = [];
   const invoiceItemRows: any[] = [];
-
-  (data?.invoices || []).forEach((inv: any, idx: number) => {
+  (norm.invoices || []).forEach((inv: any, idx: number) => {
     let invNum = String(inv.invoiceNumber || '').trim() || `DOC-${idx + 1}`;
     if (seenInvNumbers.has(invNum)) {
       invNum = `${invNum}-${idx + 1}`;
@@ -1739,29 +1867,8 @@ export async function bulkRestoreToCloud(
       });
     }
   });
+  syncedCounts.invoices = await chunkedUpsert('invoices', invoiceRows, 'business_id,invoice_number');
 
-  const expenseRows = (data?.expenses || []).map((e: any) => mapExpenseToDb(e, bizId));
-
-  // 4. Execute independent parent batch upserts in parallel!
-  const [whCnt, accCnt, partyCnt, itemCnt, bankCnt, expCnt, invCnt] = await Promise.all([
-    chunkedUpsert('warehouses', whRows, 'business_id,code'),
-    chunkedUpsert('accounts', accRows, 'business_id,code'),
-    chunkedUpsert('parties', partyRows),
-    chunkedUpsert('items', itemRows),
-    chunkedUpsert('bank_accounts', bankRows),
-    chunkedUpsert('expenses', expenseRows),
-    chunkedUpsert('invoices', invoiceRows, 'business_id,invoice_number'),
-  ]);
-
-  syncedCounts.warehouses = whCnt;
-  syncedCounts.accounts = accCnt;
-  syncedCounts.parties = partyCnt;
-  syncedCounts.items = itemCnt;
-  syncedCounts.bankAccounts = bankCnt;
-  syncedCounts.expenses = expCnt;
-  syncedCounts.invoices = invCnt;
-
-  // 5. Batch insert invoice line items (after invoices exist)
   if (invoiceItemRows.length > 0) {
     if (mode === 'safe_merge') {
       const invIds = invoiceRows.map((i) => i.id);
@@ -1772,15 +1879,17 @@ export async function bulkRestoreToCloud(
     syncedCounts.invoiceItems = await chunkedUpsert('invoice_items', invoiceItemRows, undefined, 150);
   }
 
-  // 6. Vouchers & Journals
-  const pvList = data?.paymentVouchers || [];
+  const expenseRows = (norm.expenses || []).map((e: any) => mapExpenseToDb(e, bizId));
+  syncedCounts.expenses = await chunkedUpsert('expenses', expenseRows);
+
+  const pvList = norm.paymentVouchers || [];
   if (pvList.length > 0) {
     const pvRows = pvList.map((pv: any) => ({
       id: toCloudScopedId(pv.id, bizId),
       business_id: bizId,
       voucher_number: pv.voucherNumber,
       type: pv.type === 'payment_out' ? 'payment_out' : 'payment_in',
-      party_id: pv.partyId ? toCloudScopedId(pv.partyId, bizId) : 'cash_party',
+      party_id: pv.partyId ? toCloudScopedId(pv.partyId, bizId) : toCloudScopedId('walk-in', bizId),
       date: pv.date || new Date().toISOString().split('T')[0],
       payment_mode: pv.paymentMode || 'cash',
       account_id: toCloudScopedId(pv.accountId || 'acc_1010', bizId),
@@ -1791,9 +1900,27 @@ export async function bulkRestoreToCloud(
       created_at: pv.createdAt || new Date().toISOString(),
     }));
     syncedCounts.paymentVouchers = await chunkedUpsert('payment_vouchers', pvRows);
+
+    const allocRows: any[] = [];
+    for (const pv of pvList) {
+      for (const al of pv.allocations || []) {
+        if (!al?.invoiceId) continue;
+        allocRows.push({
+          id: toCloudScopedId(al.id || `${pv.id}_${al.invoiceId}`, bizId),
+          voucher_id: toCloudScopedId(pv.id, bizId),
+          invoice_id: toCloudScopedId(al.invoiceId, bizId),
+          business_id: bizId,
+          allocated_amount: Number(al.allocatedAmount || al.amount || 0),
+          created_at: pv.createdAt || new Date().toISOString(),
+        });
+      }
+    }
+    if (allocRows.length > 0) {
+      syncedCounts.paymentAllocations = await chunkedUpsert('payment_allocations', allocRows, undefined, 150);
+    }
   }
 
-  const jeList = data?.journalEntries || [];
+  const jeList = norm.journalEntries || [];
   if (jeList.length > 0) {
     const jeRows = jeList.map((e: any) => ({
       id: toCloudScopedId(e.id, bizId),
@@ -1834,6 +1961,155 @@ export async function bulkRestoreToCloud(
       syncedCounts.journalLines = await chunkedUpsert('journal_lines', lineRows, undefined, 150);
     }
   }
+
+  // Wave 4: Treasury (transfers, cheques, statements, reconciliations) & Inventory movements/layers/transfers/adjustments
+  const ftRows = (norm.fundTransfers || []).map((ft: any) => ({
+    id: toCloudScopedId(ft.id, bizId),
+    business_id: bizId,
+    date: ft.date || new Date().toISOString().split('T')[0],
+    from_account_id: toCloudScopedId(ft.fromAccountId, bizId),
+    from_account_type: ft.fromAccountType || 'cash',
+    to_account_id: toCloudScopedId(ft.toAccountId, bizId),
+    to_account_type: ft.toAccountType || 'bank',
+    amount: Number(ft.amount || 0),
+    mode: ft.mode || 'cash_deposit',
+    reference_number: ft.referenceNumber || null,
+    notes: ft.notes || null,
+    created_at: ft.createdAt || new Date().toISOString(),
+  }));
+  syncedCounts.fundTransfers = await chunkedUpsert('fund_transfers', ftRows);
+
+  const chequeRows = (norm.chequeRecords || []).map((ch: any) => ({
+    id: toCloudScopedId(ch.id, bizId),
+    business_id: bizId,
+    cheque_number: ch.chequeNumber || '',
+    type: ch.type || 'received',
+    party_id: ch.partyId ? toCloudScopedId(ch.partyId, bizId) : null,
+    bank_account_id: toCloudScopedId(ch.bankAccountId, bizId),
+    amount: Number(ch.amount || 0),
+    issue_date: ch.issueDate || new Date().toISOString().split('T')[0],
+    cheque_date: ch.chequeDate || ch.issueDate || new Date().toISOString().split('T')[0],
+    status: ch.status || 'received',
+    deposit_date: ch.depositDate || null,
+    clearing_date: ch.clearingDate || null,
+    bounce_reason: ch.bounceReason || null,
+    bounce_charges: Number(ch.bounceCharges || 0),
+    voucher_id: ch.voucherId ? toCloudScopedId(ch.voucherId, bizId) : null,
+    created_at: ch.createdAt || new Date().toISOString(),
+  }));
+  syncedCounts.chequeRecords = await chunkedUpsert('cheque_records', chequeRows);
+
+  const stmtRows = (norm.bankStatements || []).map((st: any) => ({
+    id: toCloudScopedId(st.id, bizId),
+    business_id: bizId,
+    bank_account_id: toCloudScopedId(st.bankAccountId, bizId),
+    file_name: st.fileName || 'statement.csv',
+    imported_at: st.importedAt || new Date().toISOString(),
+    period_from: st.periodFrom || null,
+    period_to: st.periodTo || null,
+    opening_balance: Number(st.openingBalance || 0),
+    closing_balance: Number(st.closingBalance || 0),
+    total_lines: Number(st.totalLines || 0),
+    matched_lines: Number(st.matchedLines || 0),
+  }));
+  syncedCounts.bankStatements = await chunkedUpsert('bank_statements', stmtRows);
+
+  const stmtLineRows = (norm.bankStatementLines || []).map((ln: any) => ({
+    id: toCloudScopedId(ln.id, bizId),
+    statement_id: toCloudScopedId(ln.statementId, bizId),
+    business_id: bizId,
+    bank_account_id: toCloudScopedId(ln.bankAccountId, bizId),
+    date: ln.date,
+    value_date: ln.valueDate || ln.date,
+    description: ln.description || '',
+    reference_number: ln.referenceNumber || null,
+    debit: Number(ln.debit || 0),
+    credit: Number(ln.credit || 0),
+    running_balance: ln.runningBalance != null ? Number(ln.runningBalance) : null,
+    match_status: ln.matchStatus || 'unmatched',
+    matched_voucher_id: ln.matchedVoucherId ? toCloudScopedId(ln.matchedVoucherId, bizId) : null,
+    matched_at: ln.matchedAt || null,
+  }));
+  syncedCounts.bankStatementLines = await chunkedUpsert('bank_statement_lines', stmtLineRows, undefined, 150);
+
+  const recRows = (norm.bankReconciliations || []).map((r: any) => ({
+    id: toCloudScopedId(r.id, bizId),
+    business_id: bizId,
+    bank_account_id: toCloudScopedId(r.bankAccountId, bizId),
+    statement_id: r.statementId ? toCloudScopedId(r.statementId, bizId) : null,
+    as_of_date: r.asOfDate,
+    statement_balance: Number(r.statementBalance || 0),
+    book_balance: Number(r.bookBalance || 0),
+    unreconciled_deposits: Number(r.unreconciledDeposits || 0),
+    unreconciled_withdrawals: Number(r.unreconciledWithdrawals || 0),
+    difference: Number(r.difference || 0),
+    status: r.status || 'completed',
+    reconciled_at: r.reconciledAt || new Date().toISOString(),
+  }));
+  syncedCounts.bankReconciliations = await chunkedUpsert('bank_reconciliations', recRows);
+
+  const movRows = (norm.stockMovements || []).map((sm: any) => ({
+    id: toCloudScopedId(sm.id, bizId),
+    business_id: bizId,
+    item_id: toCloudScopedId(sm.itemId, bizId),
+    warehouse_id: sm.warehouseId ? toCloudScopedId(sm.warehouseId, bizId) : null,
+    date: sm.date,
+    movement_type: sm.movementType || 'adjustment',
+    source_type: sm.sourceType || null,
+    source_id: sm.sourceId ? toCloudScopedId(sm.sourceId, bizId) : null,
+    quantity_change: Number(sm.quantityChange || 0),
+    balance_after: Number(sm.balanceAfter || 0),
+    unit_cost: Number(sm.unitCost || 0),
+    total_cost: Number(sm.totalCost || 0),
+    batch_number: sm.batchNumber || null,
+    notes: sm.notes || null,
+    created_at: sm.createdAt || new Date().toISOString(),
+  }));
+  syncedCounts.stockMovements = await chunkedUpsert('stock_movements', movRows, undefined, 150);
+
+  const layerRows = (norm.inventoryLayers || []).map((ly: any) => ({
+    id: toCloudScopedId(ly.id, bizId),
+    business_id: bizId,
+    item_id: toCloudScopedId(ly.itemId, bizId),
+    warehouse_id: ly.warehouseId ? toCloudScopedId(ly.warehouseId, bizId) : null,
+    date: ly.date,
+    source_type: ly.sourceType || 'opening',
+    source_id: ly.sourceId ? toCloudScopedId(ly.sourceId, bizId) : null,
+    quantity_received: Number(ly.quantityReceived || 0),
+    remaining_quantity: Number(ly.remainingQuantity || 0),
+    unit_cost: Number(ly.unitCost || 0),
+    created_at: ly.createdAt || new Date().toISOString(),
+  }));
+  syncedCounts.inventoryLayers = await chunkedUpsert('inventory_valuation_layers', layerRows, undefined, 150);
+
+  const transferRows = (norm.stockTransfers || []).map((st: any) => ({
+    id: toCloudScopedId(st.id, bizId),
+    business_id: bizId,
+    transfer_number: st.transferNumber || st.id,
+    date: st.date,
+    from_warehouse_id: toCloudScopedId(st.fromWarehouseId, bizId),
+    to_warehouse_id: toCloudScopedId(st.toWarehouseId, bizId),
+    items: st.items || [],
+    notes: st.notes || null,
+    status: st.status || 'completed',
+    created_at: st.createdAt || new Date().toISOString(),
+  }));
+  syncedCounts.stockTransfers = await chunkedUpsert('stock_transfers', transferRows);
+
+  const adjRows = (norm.stockAdjustments || []).map((sa: any) => ({
+    id: toCloudScopedId(sa.id, bizId),
+    business_id: bizId,
+    adjustment_number: sa.adjustmentNumber || sa.id,
+    date: sa.date,
+    warehouse_id: toCloudScopedId(sa.warehouseId, bizId),
+    item_id: toCloudScopedId(sa.itemId, bizId),
+    adjustment_type: sa.adjustmentType || 'increase',
+    quantity: Number(sa.quantity || 0),
+    reason: sa.reason || 'Opening/Restore Adjustment',
+    notes: sa.notes || null,
+    created_at: sa.createdAt || new Date().toISOString(),
+  }));
+  syncedCounts.stockAdjustments = await chunkedUpsert('stock_adjustments', adjRows);
 
   return {
     success: errors.length === 0,

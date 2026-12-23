@@ -118,6 +118,7 @@ export default function PaymentVoucherModal({
       referenceNumber: referenceNumber.trim() || undefined,
       notes: notes.trim() || undefined,
       allocations,
+      unallocatedAmount: Math.max(0, round2(remainingToAllocate)),
       status: 'completed',
       createdAt: new Date().toISOString(),
     };

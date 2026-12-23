@@ -1268,7 +1268,8 @@ export class SupabaseGstComplianceStore implements GstComplianceStore {
         book_invoice_id: m.bookDocType === 'purchase' ? m.bookDocId || null : null,
         book_expense_id: m.bookDocType === 'expense' ? m.bookDocId || null : null,
         match_status: m.status,
-        itc_decision: m.itcClaimDecision || (m.status === 'matched' ? 'eligible' : 'review_required'),
+        // Never auto-grant ITC on GSTR-2B match; require explicit accountant/CA review.
+        itc_decision: m.itcClaimDecision || 'review_required',
         variance_taxable: Number(m.taxableDifference || 0),
         variance_tax: Number(m.taxDifference || 0),
         mismatch_reasons: Array.isArray(m.reasons) ? m.reasons : [],

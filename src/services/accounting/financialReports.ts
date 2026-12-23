@@ -11,7 +11,8 @@ import {
   CashFlowActivity,
   DaybookRow, 
   GeneralLedgerReport,
-  ItemProfitabilityRow
+  ItemProfitabilityRow,
+  UnbalancedReportSource
 } from '../../types/inventory';
 import { Invoice } from '../../types';
 import { round2, safeAdd, safeSub, safeMul, safeDiv } from '../../utils/decimal';
@@ -167,8 +168,8 @@ export function generateProfitAndLoss(
 
   const updatedAccounts = computeAccountBalances(accounts, relevantEntries);
 
-  const revenueLines: { accountName: string; amount: number }[] = [];
-  const expenseLines: { accountName: string; amount: number }[] = [];
+  const revenueLines: { accountId?: string; accountCode?: string; accountName: string; amount: number }[] = [];
+  const expenseLines: { accountId?: string; accountCode?: string; accountName: string; amount: number }[] = [];
 
   let totalRevenue = 0;
   let cogs = 0;
@@ -178,13 +179,13 @@ export function generateProfitAndLoss(
     if (acc.type === 'income') {
       const amt = round2(acc.currentBalance);
       if (Math.abs(amt) > 0.001) {
-        revenueLines.push({ accountName: acc.name, amount: amt });
+        revenueLines.push({ accountId: acc.id, accountCode: acc.code, accountName: acc.name, amount: amt });
         totalRevenue = safeAdd(totalRevenue, amt);
       }
     } else if (acc.type === 'expense') {
       const amt = round2(acc.currentBalance);
       if (Math.abs(amt) > 0.001) {
-        expenseLines.push({ accountName: acc.name, amount: amt });
+        expenseLines.push({ accountId: acc.id, accountCode: acc.code, accountName: acc.name, amount: amt });
         if (
           acc.subtype === 'cogs' ||
           acc.subtype === 'purchases' ||
@@ -231,19 +232,21 @@ export function generateBalanceSheet(
   const pnl = generateProfitAndLoss(accounts, entries, undefined, targetDate);
   const currentPeriodProfit = pnl.netProfit;
 
+  const usedAccountIds = new Set<string>();
   const helper = (type: string, subtypes: string[], codes: string[] = []): BalanceSheetSection => {
-    const lines: { accountCode: string; accountName: string; amount: number }[] = [];
+    const lines: { accountId?: string; accountCode: string; accountName: string; amount: number }[] = [];
     let total = 0;
 
     for (const acc of updatedAccounts) {
-      if (acc.type !== type) continue;
+      if (acc.type !== type || usedAccountIds.has(acc.id)) continue;
       const matchSubtype = subtypes.includes(acc.subtype);
       const matchCode = codes.some(c => acc.code.startsWith(c));
 
       if (matchSubtype || matchCode) {
+        usedAccountIds.add(acc.id);
         const val = acc.currentBalance;
         if (val !== 0) {
-          lines.push({ accountCode: acc.code, accountName: acc.name, amount: val });
+          lines.push({ accountId: acc.id, accountCode: acc.code, accountName: acc.name, amount: val });
           total = safeAdd(total, val);
         }
       }
@@ -260,11 +263,14 @@ export function generateBalanceSheet(
   const cashAndBank = helper('asset', ['cash', 'bank'], ['1010', '1020']);
   cashAndBank.title = 'Cash & Bank Balances';
 
-  const accountsReceivable = helper('asset', ['accounts_receivable'], ['1200']);
+  const accountsReceivable = helper('asset', ['accounts_receivable', 'receivable'], ['1200']);
   accountsReceivable.title = 'Accounts Receivable (Debtors)';
 
   const inventory = helper('asset', ['inventory'], ['1400']);
   inventory.title = 'Inventory / Stock-in-Hand';
+
+  const fixedAssets = helper('asset', ['fixed_asset'], ['1800']);
+  fixedAssets.title = 'Fixed Assets';
 
   const otherCurrentAssets = helper(
     'asset',
@@ -273,8 +279,15 @@ export function generateBalanceSheet(
   );
   otherCurrentAssets.title = 'Other Current Assets & GST Input Credits';
 
-  const fixedAssets = helper('asset', ['fixed_asset'], ['1800']);
-  fixedAssets.title = 'Fixed Assets';
+  // Ensure NO asset account is ever silently dropped from the Balance Sheet
+  for (const acc of updatedAccounts) {
+    if (acc.type !== 'asset' || usedAccountIds.has(acc.id)) continue;
+    usedAccountIds.add(acc.id);
+    if (acc.currentBalance !== 0) {
+      otherCurrentAssets.lines.push({ accountId: acc.id, accountCode: acc.code, accountName: acc.name, amount: acc.currentBalance });
+      otherCurrentAssets.total = round2(safeAdd(otherCurrentAssets.total, acc.currentBalance));
+    }
+  }
 
   const totalAssets = round2(
     safeAdd(
@@ -287,7 +300,7 @@ export function generateBalanceSheet(
   );
 
   // 2. Liabilities
-  const accountsPayable = helper('liability', ['accounts_payable'], ['2010']);
+  const accountsPayable = helper('liability', ['accounts_payable', 'payable'], ['2010']);
   accountsPayable.title = 'Accounts Payable (Creditors)';
 
   const gstLiabilities = helper('liability', ['gst_output', 'tax_payable'], ['2210', '2220', '2225', '2230', '2240', '2250']);
@@ -296,8 +309,18 @@ export function generateBalanceSheet(
   const loans = helper('liability', ['loans'], ['2100']);
   loans.title = 'Loans & Borrowings';
 
-  const otherCurrentLiabilities = helper('liability', ['other_current_liability'], ['2300', '2400']);
+  const otherCurrentLiabilities = helper('liability', ['other_current_liability', 'other_current_liabilities'], ['2300', '2400']);
   otherCurrentLiabilities.title = 'Other Current Liabilities';
+
+  // Ensure NO liability account is ever silently dropped
+  for (const acc of updatedAccounts) {
+    if (acc.type !== 'liability' || usedAccountIds.has(acc.id)) continue;
+    usedAccountIds.add(acc.id);
+    if (acc.currentBalance !== 0) {
+      otherCurrentLiabilities.lines.push({ accountId: acc.id, accountCode: acc.code, accountName: acc.name, amount: acc.currentBalance });
+      otherCurrentLiabilities.total = round2(safeAdd(otherCurrentLiabilities.total, acc.currentBalance));
+    }
+  }
 
   const totalLiabilities = round2(
     safeAdd(
@@ -313,12 +336,23 @@ export function generateBalanceSheet(
   const drawings = helper('equity', ['drawings'], ['3020']);
   drawings.title = 'Drawings';
 
-  const retainedEarnings = helper('equity', ['retained_earnings'], ['3030']);
+  const retainedEarnings = helper('equity', ['retained_earnings', 'equity'], ['3030']);
   retainedEarnings.title = 'Retained Earnings';
 
+  // Ensure NO equity account is ever silently dropped
+  for (const acc of updatedAccounts) {
+    if (acc.type !== 'equity' || usedAccountIds.has(acc.id)) continue;
+    usedAccountIds.add(acc.id);
+    if (acc.currentBalance !== 0) {
+      retainedEarnings.lines.push({ accountId: acc.id, accountCode: acc.code, accountName: acc.name, amount: acc.currentBalance });
+      retainedEarnings.total = round2(safeAdd(retainedEarnings.total, acc.currentBalance));
+    }
+  }
+
+  // Drawings are already stored with normal credit-equity sign (debit drawings = negative balance)
   const totalEquity = round2(
     safeAdd(
-      safeSub(ownerCapital.total, drawings.total),
+      safeAdd(ownerCapital.total, drawings.total),
       safeAdd(retainedEarnings.total, currentPeriodProfit)
     )
   );
@@ -328,13 +362,87 @@ export function generateBalanceSheet(
   const isBalanced = difference <= 0.05;
 
   const diagnosticNotes: string[] = [];
+  const unbalancedSources: UnbalancedReportSource[] = [];
+
   if (!isBalanced) {
+    // 1. Check opening balances
+    let openDr = 0;
+    let openCr = 0;
+    for (const acc of accounts) {
+      const ob = Number(acc.openingBalance || 0);
+      if (ob === 0) continue;
+      if (acc.type === 'asset' || acc.type === 'expense') {
+        if (ob > 0) openDr = safeAdd(openDr, ob);
+        else openCr = safeAdd(openCr, Math.abs(ob));
+      } else {
+        if (ob > 0) openCr = safeAdd(openCr, ob);
+        else openDr = safeAdd(openDr, Math.abs(ob));
+      }
+    }
+    const openDiff = round2(Math.abs(safeSub(openDr, openCr)));
+    if (openDiff > 0.01) {
+      unbalancedSources.push({
+        reason: 'unbalanced_opening_balances',
+        totalDebit: round2(openDr),
+        totalCredit: round2(openCr),
+        difference: openDiff,
+        description: `Opening balances are out of balance (Dr ₹${round2(openDr).toFixed(2)} vs Cr ₹${round2(openCr).toFixed(2)}, diff ₹${openDiff.toFixed(2)}).`,
+      });
+    }
+
+    // 2. Inspect posted journal entries up to targetDate for unbalanced Dr/Cr or orphan accounts
+    const accIds = new Set(accounts.map((a) => a.id));
+    const accCodes = new Set(accounts.map((a) => a.code));
+    for (const je of entries) {
+      if (je.status !== 'posted' || (targetDate && je.date > targetDate)) continue;
+      let jeDr = 0;
+      let jeCr = 0;
+      for (const line of je.lines || []) {
+        jeDr = safeAdd(jeDr, line.debit || 0);
+        jeCr = safeAdd(jeCr, line.credit || 0);
+        if (!accIds.has(line.accountId) && !(line.accountCode && accCodes.has(line.accountCode))) {
+          const orphanDiff = round2(Math.abs(safeSub(line.debit || 0, line.credit || 0)));
+          unbalancedSources.push({
+            reason: 'orphan_account',
+            entryId: je.id,
+            entryNumber: je.entryNumber,
+            date: je.date,
+            sourceType: je.sourceType,
+            sourceId: je.sourceId,
+            accountRef: line.accountId || line.accountCode,
+            difference: orphanDiff,
+            description: `Journal ${je.entryNumber} (${je.date}) posts ₹${orphanDiff.toFixed(2)} to missing account "${line.accountId || line.accountCode}".`,
+          });
+        }
+      }
+      const jeDiff = round2(Math.abs(safeSub(jeDr, jeCr)));
+      if (jeDiff > 0.01) {
+        unbalancedSources.push({
+          reason: 'unbalanced_journal',
+          entryId: je.id,
+          entryNumber: je.entryNumber,
+          date: je.date,
+          sourceType: je.sourceType,
+          sourceId: je.sourceId,
+          totalDebit: round2(jeDr),
+          totalCredit: round2(jeCr),
+          difference: jeDiff,
+          description: `Journal ${je.entryNumber} (${je.date}) is unbalanced: Dr ₹${round2(jeDr).toFixed(2)} vs Cr ₹${round2(jeCr).toFixed(2)} (diff ₹${jeDiff.toFixed(2)}).`,
+        });
+      }
+    }
+
     diagnosticNotes.push(
-      `Discrepancy of ₹${difference.toFixed(2)} between Total Assets (₹${totalAssets.toFixed(2)}) and Total Liabilities & Equity (₹${totalLiabilitiesAndEquity.toFixed(2)}).`
+      `Discrepancy of ₹${difference.toFixed(2)} between Total Assets (₹${totalAssets.toFixed(2)}) and Total Liabilities & Equity (₹${totalLiabilitiesAndEquity.toFixed(2)}). No balancing figure has been forced.`
     );
-    diagnosticNotes.push(
-      'Ensure all historical migrations or manual journals have corresponding balanced debit and credit entries.'
-    );
+    for (const src of unbalancedSources.slice(0, 10)) {
+      diagnosticNotes.push(src.description);
+    }
+    if (unbalancedSources.length === 0) {
+      diagnosticNotes.push(
+        'Ensure all historical migrations or manual journals have corresponding balanced debit and credit entries.'
+      );
+    }
   }
 
   return {
@@ -364,7 +472,8 @@ export function generateBalanceSheet(
     totalLiabilitiesAndEquity,
     isBalanced,
     difference,
-    diagnosticNotes
+    diagnosticNotes,
+    unbalancedSources
   };
 }
 

@@ -87,20 +87,26 @@ export async function exportServerInvBak(): Promise<{
   };
 }
 
-export async function previewServerInvBak(
+export async function previewServerBackup(
   fileBytes: Uint8Array,
-  fileName: string
+  fileName: string,
+  format: 'invbak' | 'json' | 'csv' | 'vyb' = 'invbak',
+  options?: { createNewBusiness?: boolean }
 ): Promise<UnifiedRestorePreview> {
   const headers = await getAuthHeaders();
   const contentBase64 = bytesToBase64(fileBytes);
   const res = await fetch('/api/backup/full/preview', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ format: 'invbak', contentBase64 }),
+    body: JSON.stringify({
+      format,
+      contentBase64,
+      createNewBusiness: Boolean(options?.createNewBusiness),
+    }),
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(json?.error || `Unable to inspect encrypted .invbak backup (HTTP ${res.status}).`);
+    throw new Error(json?.error || `Unable to inspect .${format} backup (HTTP ${res.status}).`);
   }
 
   const counts = json.incomingCounts || json.metadata?.counts || {};
@@ -108,8 +114,11 @@ export async function previewServerInvBak(
 
   return {
     valid: Boolean(json.valid),
-    format: 'invbak',
-    schemaVersionLabel: `Encrypted .invbak v${json.formatVersion || 2}${json.keyId ? ` (Key ${json.keyId})` : ''}`,
+    format: (json.detectedFormat || format) as any,
+    schemaVersionLabel:
+      format === 'invbak'
+        ? `Encrypted .invbak v${json.formatVersion || 2}${json.keyId ? ` (Key ${json.keyId})` : ''}`
+        : `Server-verified .${format}`,
     checksumMatch: Boolean(json.checksumMatch),
     schemaCompatible: json.schemaCompatible !== false,
     metadata: json.metadata,
@@ -122,62 +131,80 @@ export async function previewServerInvBak(
     },
     warnings: Array.isArray(json.warnings) ? json.warnings : [],
     validationErrors: Array.isArray(json.validationErrors) ? json.validationErrors : [],
+    skippedRecords: Array.isArray(json.skippedRecords) ? json.skippedRecords : [],
+    unmappedTables: Array.isArray(json.unmappedTables) ? json.unmappedTables : [],
+    unmappedFields: Array.isArray(json.unmappedFields) ? json.unmappedFields : [],
+    attachmentsReport: json.attachmentsReport,
+    idMappingsCount: Number(json.idMappingsCount || 0),
     conflicts: {
       duplicateInvoiceNumbers: [],
       duplicatePartyIds: [],
       duplicateItemIds: [],
       totalConflicts: Number(json.totalConflicts || 0),
     },
-    serverEncryptedContentBase64: contentBase64,
+    serverEncryptedContentBase64: format === 'invbak' ? contentBase64 : undefined,
+    serverContentBase64: contentBase64,
     serverFileName: fileName,
   };
 }
 
-export async function executeServerInvBakRestore(
+export async function executeServerBackupRestore(
   preview: UnifiedRestorePreview,
-  mode: UnifiedRestoreMode
+  mode: UnifiedRestoreMode,
+  options?: { newBusinessName?: string }
 ): Promise<UnifiedRestoreReport> {
-  if (!preview.serverEncryptedContentBase64) {
-    throw new Error('Missing server-verified .invbak payload.');
-  }
+  const payloadBase64 = preview.serverContentBase64 || preview.serverEncryptedContentBase64;
+  const format = preview.format || 'invbak';
   if (mode === 'validate_only') {
     return {
       success: true,
       mode: 'validate_only',
-      format: 'invbak',
+      format,
       restoredAt: new Date().toISOString(),
       recordsRestored: 0,
       countsByModule: preview.summary?.details || {},
       skippedDuplicates: 0,
-      idMappingsCount: 0,
-      unmappedTablesCount: 0,
+      skippedRecords: preview.skippedRecords || [],
+      idMappingsCount: preview.idMappingsCount || 0,
+      unmappedTablesCount: preview.unmappedTables?.length || 0,
+      attachmentsReport: preview.attachmentsReport,
       cloudSynced: true,
-      message: 'Validation passed. Encrypted .invbak v2 archive is verified.',
+      message: `Validation passed. Backup (.${format}) is verified.`,
     };
   }
 
   const serverMode =
-    mode === 'safe_merge'
+    mode === 'new_business'
+      ? 'new_business'
+      : mode === 'safe_merge'
       ? 'skip_duplicates'
-      : mode === 'empty_business' || mode === 'new_business'
-      ? 'replace_all'
-      : 'skip_duplicates';
+      : 'replace_all';
+
+  const body: Record<string, any> = {
+    format,
+    mode: serverMode,
+    confirmed: true,
+    fileName: preview.serverFileName,
+    createNewBusiness: mode === 'new_business',
+    ...(options?.newBusinessName?.trim() ? { newBusinessName: options.newBusinessName.trim() } : {}),
+  };
+  if (payloadBase64) {
+    body.contentBase64 = payloadBase64;
+  } else if (preview.parsedBackup) {
+    body.backupJson = preview.parsedBackup;
+  } else {
+    throw new Error('Missing verified backup payload for server restore.');
+  }
 
   const headers = await getAuthHeaders();
   const res = await fetch('/api/backup/full/restore', {
     method: 'POST',
     headers,
-    body: JSON.stringify({
-      format: 'invbak',
-      contentBase64: preview.serverEncryptedContentBase64,
-      mode: serverMode,
-      confirmed: true,
-      fileName: preview.serverFileName,
-    }),
+    body: JSON.stringify(body),
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(json?.error || `Encrypted .invbak restore failed (HTTP ${res.status}).`);
+    throw new Error(json?.error || `Server restore failed (HTTP ${res.status}).`);
   }
 
   const applied = (json.appliedCounts || {}) as Record<string, number>;
@@ -188,14 +215,35 @@ export async function executeServerInvBakRestore(
   return {
     success: Boolean(json.success),
     mode: mode === 'new_business' ? 'empty_business' : mode,
-    format: 'invbak',
+    format,
+    restoredBusinessId: json.restoredBusinessId,
     restoredAt: new Date().toISOString(),
     recordsRestored,
     countsByModule: applied,
     skippedDuplicates,
-    idMappingsCount: 0,
-    unmappedTablesCount: 0,
+    skippedRecords: Array.isArray(json.skippedRecords) ? json.skippedRecords : [],
+    idMappingsCount: Number(json.idMappingsCount || 0),
+    unmappedTablesCount: Array.isArray(json.unmappedTables) ? json.unmappedTables.length : 0,
+    unmappedTables: Array.isArray(json.unmappedTables) ? json.unmappedTables : undefined,
+    attachmentsReport: json.attachmentsReport,
     cloudSynced: true,
-    message: `Encrypted .invbak restored cleanly (${recordsRestored} records). Pre-restore snapshot: ${json.preRestoreSnapshotId}`,
+    message: `Restored cleanly (${recordsRestored} records${
+      json.restoredBusinessId ? ` into business ${json.restoredBusinessId}` : ''
+    }). Snapshot: ${json.preRestoreSnapshotId}`,
   };
+}
+
+export async function previewServerInvBak(
+  fileBytes: Uint8Array,
+  fileName: string
+): Promise<UnifiedRestorePreview> {
+  return previewServerBackup(fileBytes, fileName, 'invbak');
+}
+
+export async function executeServerInvBakRestore(
+  preview: UnifiedRestorePreview,
+  mode: UnifiedRestoreMode,
+  options?: { newBusinessName?: string }
+): Promise<UnifiedRestoreReport> {
+  return executeServerBackupRestore(preview, mode, options);
 }

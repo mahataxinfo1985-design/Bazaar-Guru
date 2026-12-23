@@ -23,11 +23,22 @@ import {
   parseCsvToBackupData,
   serializeBackupToCsv,
 } from '../../src/services/backup/csvBackupCodec';
+import {
+  prepareBackupForRestore,
+  SkippedRestoreRecord,
+  AttachmentsRestoreReport,
+} from '../../src/services/backup/backupRestoreIdMapper';
+import { SupabaseBusinessStore } from '../routes/businessRoutes';
 import type { BusinessBackupV3, BackupMetadata } from '../../src/types/sync';
 import type { BusinessProfile } from '../../src/types';
 
 export type BackupFormat = 'invbak' | 'json' | 'csv' | 'vyb';
-export type RestoreMode = 'skip_duplicates' | 'overwrite_existing' | 'replace_all';
+export type RestoreMode = 'skip_duplicates' | 'overwrite_existing' | 'replace_all' | 'new_business';
+export type BusinessCreatorFn = (
+  userId: string,
+  userEmail: string | undefined,
+  name: string
+) => Promise<{ businessId: string; name: string }>;
 
 export interface BackupHistoryEntry {
   id: string;
@@ -64,6 +75,7 @@ export interface BackupPersistenceAdapter {
 export class InMemoryBackupAdapter implements BackupPersistenceAdapter {
   public history = new Map<string, BackupHistoryEntry[]>();
   public extraProfiles = new Map<string, BusinessProfile>();
+  public extraCollections = new Map<string, Record<string, any[]>>();
   public injectFailureAtCollection: string | null = null;
 
   constructor(private readonly parityStore: ParityStore) {}
@@ -130,6 +142,7 @@ export class InMemoryBackupAdapter implements BackupPersistenceAdapter {
       inventoryConfig: profMeta?.inventoryConfig,
     };
 
+    const extras = this.extraCollections.get(businessId) || {};
     return {
       profile,
       parties,
@@ -149,42 +162,60 @@ export class InMemoryBackupAdapter implements BackupPersistenceAdapter {
       bankStatementLines,
       bankReconciliations,
       stockMovements,
-      inventoryLayers: [],
+      inventoryLayers: extras.inventoryLayers || [],
       productBatches,
       stockTransfers,
       stockAdjustments,
-      attachmentsManifest: [],
+      customerGroups: extras.customerGroups || [],
+      customerGroupMembers: extras.customerGroupMembers || [],
+      customerBranches: extras.customerBranches || [],
+      partyGstRegistrations: extras.partyGstRegistrations || [],
+      partyContacts: extras.partyContacts || [],
+      attachmentsManifest: extras.attachmentsManifest || [],
     };
   }
 
   async restoreData(businessId: string, incoming: BusinessBackupV3['data'], mode: RestoreMode) {
+    const effectiveMode = mode === 'new_business' ? 'replace_all' : mode;
     const store = this.parityStore as any;
     const keys: Array<[string, any[]]> = [
       ['warehouses', incoming.warehouses || []],
+      ['periods', incoming.accountingPeriods || []],
+      ['accounts', incoming.accounts || []],
       ['parties', incoming.parties || []],
       ['items', incoming.items || []],
-      ['invoices', incoming.invoices || []],
-      ['expenses', incoming.expenses || []],
-      ['accounts', incoming.accounts || []],
-      ['journals', incoming.journalEntries || []],
-      ['vouchers', incoming.paymentVouchers || []],
-      ['periods', incoming.accountingPeriods || []],
       ['bankAccounts', incoming.bankAccounts || []],
       ['cashAccounts', incoming.cashAccounts || []],
+      ['batches', incoming.productBatches || []],
+      ['invoices', incoming.invoices || []],
+      ['expenses', incoming.expenses || []],
+      ['vouchers', incoming.paymentVouchers || []],
+      ['journals', incoming.journalEntries || []],
       ['fundTransfers', incoming.fundTransfers || []],
       ['cheques', incoming.chequeRecords || []],
       ['statements', incoming.bankStatements || []],
       ['statementLines', incoming.bankStatementLines || []],
       ['reconciliations', incoming.bankReconciliations || []],
       ['movements', incoming.stockMovements || []],
-      ['batches', incoming.productBatches || []],
       ['transfers', incoming.stockTransfers || []],
       ['adjustments', incoming.stockAdjustments || []],
+    ];
+    const extraKeys: Array<[string, any[]]> = [
+      ['customerGroups', incoming.customerGroups || []],
+      ['customerGroupMembers', incoming.customerGroupMembers || []],
+      ['customerBranches', incoming.customerBranches || []],
+      ['partyGstRegistrations', incoming.partyGstRegistrations || []],
+      ['partyContacts', incoming.partyContacts || []],
+      ['inventoryLayers', incoming.inventoryLayers || []],
+      ['attachmentsManifest', incoming.attachmentsManifest || []],
     ];
 
     // Capture full pre-restore snapshot for atomic rollback on any mid-restore failure
     const prevExtraProfile = this.extraProfiles.get(businessId);
     const prevStoreProfile = store.profiles?.get(businessId);
+    const prevExtras = this.extraCollections.get(businessId)
+      ? JSON.parse(JSON.stringify(this.extraCollections.get(businessId)))
+      : undefined;
     const prevCollections = new Map<string, any[]>();
     for (const [mapProp] of keys) {
       const targetMap: Map<string, any[]> | undefined = store[mapProp];
@@ -219,7 +250,7 @@ export class InMemoryBackupAdapter implements BackupPersistenceAdapter {
         }
         const targetMap: Map<string, any[]> | undefined = store[mapProp];
         if (!targetMap) continue;
-        if (mode === 'replace_all') {
+        if (effectiveMode === 'replace_all') {
           targetMap.set(businessId, []);
         }
         const cur = [...(targetMap.get(businessId) || [])];
@@ -229,7 +260,7 @@ export class InMemoryBackupAdapter implements BackupPersistenceAdapter {
         for (const rec of list) {
           if (!rec?.id) continue;
           const scoped = { ...rec, businessId };
-          if (byId.has(rec.id) && mode === 'skip_duplicates') {
+          if (byId.has(rec.id) && effectiveMode === 'skip_duplicates') {
             skipped++;
             continue;
           }
@@ -241,11 +272,48 @@ export class InMemoryBackupAdapter implements BackupPersistenceAdapter {
         skippedCounts[mapProp] = skipped;
       }
 
+      const nextExtras: Record<string, any[]> = prevExtras ? { ...prevExtras } : {};
+      for (const [exKey, exList] of extraKeys) {
+        if (this.injectFailureAtCollection === exKey) {
+          throw new ParityError(
+            `Simulated failure mid-restore at ${exKey}`,
+            'ATOMIC_RESTORE_FAILED',
+            500
+          );
+        }
+        const existingArr: any[] = effectiveMode === 'replace_all' ? [] : [...(nextExtras[exKey] || [])];
+        const rowId = (r: any) =>
+          String(
+            r?.id ||
+              (r?.groupId && r?.partyId ? `${r.groupId}_${r.partyId}` : '') ||
+              `${r?.entityType || ''}_${r?.entityId || ''}_${r?.fileName || ''}`
+          );
+        const byId = new Map(existingArr.map((r: any) => [rowId(r), r]));
+        let applied = 0;
+        let skipped = 0;
+        for (const rec of exList) {
+          const rid = rowId(rec);
+          if (!rid) continue;
+          if (byId.has(rid) && effectiveMode === 'skip_duplicates') {
+            skipped++;
+            continue;
+          }
+          byId.set(rid, { ...rec, businessId });
+          applied++;
+        }
+        nextExtras[exKey] = Array.from(byId.values());
+        appliedCounts[exKey] = applied;
+        skippedCounts[exKey] = skipped;
+      }
+      this.extraCollections.set(businessId, nextExtras);
+
       return { appliedCounts, skippedCounts };
     } catch (err) {
       // Atomic rollback of all collections + profiles
       if (prevExtraProfile !== undefined) this.extraProfiles.set(businessId, prevExtraProfile);
       else this.extraProfiles.delete(businessId);
+      if (prevExtras !== undefined) this.extraCollections.set(businessId, prevExtras);
+      else this.extraCollections.delete(businessId);
       if (store.profiles) {
         if (prevStoreProfile !== undefined) store.profiles.set(businessId, prevStoreProfile);
         else store.profiles.delete(businessId);
@@ -308,6 +376,32 @@ export class SupabaseBackupAdapter implements BackupPersistenceAdapter {
         this.parityStore.listStockAdjustments(businessId),
       ]);
 
+    const safeSelect = async (table: string) => {
+      try {
+        const { data } = await admin.from(table).select('*').eq('business_id', businessId);
+        return data || [];
+      } catch {
+        return [];
+      }
+    };
+    const [
+      customerGroupsRaw,
+      customerGroupMembersRaw,
+      customerBranchesRaw,
+      partyGstRegsRaw,
+      partyContactsRaw,
+      inventoryLayersRaw,
+      businessDocsRaw,
+    ] = await Promise.all([
+      safeSelect('customer_groups'),
+      safeSelect('customer_group_members'),
+      safeSelect('customer_branches'),
+      safeSelect('party_gst_registrations'),
+      safeSelect('party_contacts'),
+      safeSelect('inventory_valuation_layers'),
+      safeSelect('business_documents'),
+    ]);
+
     // Strictly sanitized business profile — NEVER exports keys, secrets, or tokens
     const profile: BusinessProfile = {
       id: businessId,
@@ -347,11 +441,86 @@ export class SupabaseBackupAdapter implements BackupPersistenceAdapter {
       bankStatementLines,
       bankReconciliations,
       stockMovements,
-      inventoryLayers: [],
+      inventoryLayers: inventoryLayersRaw.map((r: any) => ({
+        id: String(r.id),
+        businessId,
+        productId: String(r.item_id || r.product_id || ''),
+        warehouseId: r.warehouse_id || undefined,
+        purchaseDate: String(r.date || r.purchase_date || new Date().toISOString().slice(0, 10)),
+        referenceType: (r.source_type || r.reference_type || 'opening') as 'purchase' | 'opening' | 'adjustment',
+        referenceId: r.source_id || r.reference_id || undefined,
+        originalQuantity: Number(r.quantity_received ?? r.original_quantity ?? 0),
+        remainingQuantity: Number(r.remaining_quantity || 0),
+        unitCost: Number(r.unit_cost || 0),
+        totalCost: Number(r.total_cost ?? Number(r.quantity_received || 0) * Number(r.unit_cost || 0)),
+        createdAt: String(r.created_at || new Date().toISOString()),
+      })),
       productBatches,
       stockTransfers,
       stockAdjustments,
-      attachmentsManifest: [],
+      customerGroups: customerGroupsRaw.map((g: any) => ({
+        id: String(g.id),
+        businessId,
+        name: String(g.name || ''),
+        description: g.description || undefined,
+        status: g.is_active === false ? ('inactive' as const) : ('active' as const),
+        createdAt: g.created_at,
+      })),
+      customerGroupMembers: customerGroupMembersRaw.map((m: any) => ({
+        id: String(m.id || `${m.group_id}_${m.party_id}`),
+        businessId,
+        groupId: String(m.group_id),
+        partyId: String(m.party_id),
+        createdAt: m.created_at,
+      })),
+      customerBranches: customerBranchesRaw.map((b: any) => ({
+        id: String(b.id),
+        businessId,
+        partyId: String(b.party_id),
+        branchName: String(b.branch_name || 'Branch'),
+        branchCode: b.branch_code || undefined,
+        address: String(b.address || ''),
+        city: b.city || undefined,
+        state: String(b.state || profile.state || 'Maharashtra'),
+        pincode: b.pincode || undefined,
+        phone: b.phone || undefined,
+        email: b.email || undefined,
+        isDefault: Boolean(b.is_default),
+        isActive: b.is_active !== false,
+        createdAt: b.created_at,
+      })),
+      partyGstRegistrations: partyGstRegsRaw.map((g: any) => ({
+        id: String(g.id),
+        businessId,
+        partyId: String(g.party_id),
+        gstin: String(g.gstin || ''),
+        stateCode: String(g.state_code || String(g.gstin || '').slice(0, 2) || '27'),
+        registrationType: (g.registration_type || 'regular') as any,
+        status: (g.status || 'active') as any,
+        isPrimary: Boolean(g.is_default ?? g.is_primary),
+        createdAt: g.created_at,
+      })),
+      partyContacts: partyContactsRaw.map((c: any) => ({
+        id: String(c.id),
+        businessId,
+        partyId: String(c.party_id),
+        contactName: String(c.contact_name || c.name || 'Contact'),
+        designation: c.designation || c.role || undefined,
+        phone: c.phone || undefined,
+        email: c.email || undefined,
+        isPrimary: Boolean(c.is_primary),
+        isActive: c.is_active !== false,
+        createdAt: c.created_at,
+      })),
+      attachmentsManifest: businessDocsRaw.map((d: any) => ({
+        id: String(d.id || `${d.entity_type || 'doc'}_${d.entity_id || '0'}`),
+        fileName: String(d.file_name || d.title || 'document'),
+        fileSize: Number(d.file_size ?? d.size_bytes ?? 0),
+        mimeType: String(d.mime_type || 'application/octet-stream'),
+        fileHash: String(d.file_hash || ''),
+        entityType: String(d.entity_type || 'business_document'),
+        entityId: String(d.entity_id || d.id),
+      })),
     };
   }
 
@@ -361,15 +530,16 @@ export class SupabaseBackupAdapter implements BackupPersistenceAdapter {
     mode: RestoreMode
   ): Promise<{ appliedCounts: Record<string, number>; skippedCounts: Record<string, number> }> {
     const admin = getSupabaseAdmin();
+    const rpcMode = mode === 'new_business' ? 'replace_all' : mode;
     let { data, error } = await admin.rpc('restore_business_backup_atomic_v2', {
       p_business_id: businessId,
-      p_mode: mode,
+      p_mode: rpcMode,
       p_payload: incoming as any,
     });
     if (error && (error.code === '42883' || error.code === 'PGRST202')) {
       const legacy = await admin.rpc('restore_business_backup_atomic', {
         p_business_id: businessId,
-        p_mode: mode,
+        p_mode: rpcMode,
         p_payload: incoming as any,
       });
       data = legacy.data;
@@ -458,17 +628,22 @@ export class BackupRestoreServerService {
   private readonly hsnRepo: HsnRepository;
   private readonly keyProvider: BackupMasterKeyProvider;
   private readonly membershipResolver: MembershipResolver;
+  private readonly businessCreator: BusinessCreatorFn;
 
   constructor(
     adapter?: BackupPersistenceAdapter,
     hsnRepo?: HsnRepository,
     keyProvider?: BackupMasterKeyProvider,
-    membershipResolver?: MembershipResolver
+    membershipResolver?: MembershipResolver,
+    businessCreator?: BusinessCreatorFn
   ) {
     this.adapter = adapter || new SupabaseBackupAdapter();
     this.hsnRepo = hsnRepo || getHsnRepository();
     this.keyProvider = keyProvider || new ServerEnvBackupKeyProvider();
     this.membershipResolver = membershipResolver || defaultMembershipResolver;
+    this.businessCreator =
+      businessCreator ||
+      (async (userId, userEmail, name) => new SupabaseBusinessStore().createBusiness(userId, userEmail, name));
   }
 
   public getKeyProviderStatus() {
@@ -622,6 +797,9 @@ export class BackupRestoreServerService {
     schemaCompatible: boolean;
     validationErrors: string[];
     warnings: string[];
+    skippedRecords?: SkippedRestoreRecord[];
+    unmappedTables?: Array<{ table: string; rowCount: number; reason: string }>;
+    unmappedFields?: Array<{ sourceTable: string; fields: string[]; reason: string }>;
     metadata: BackupMetadata;
     data: BusinessBackupV3['data'] | null;
   }> {
@@ -758,6 +936,13 @@ export class BackupRestoreServerService {
           schemaCompatible: true,
           validationErrors: vybResult.errors || [],
           warnings: vybResult.warnings || [],
+          skippedRecords: (vybResult.skippedRecords || []).map((s) => ({
+            collection: s.sourceTable,
+            recordId: s.sourceRecordId,
+            reason: s.reason,
+          })),
+          unmappedTables: vybResult.unmappedTables || [],
+          unmappedFields: vybResult.unmappedFields || [],
           metadata: { ...vybResult.backupPayload.metadata, checksum },
           data: vybResult.backupPayload.data,
         };
@@ -974,17 +1159,48 @@ export class BackupRestoreServerService {
 
   public async previewRestore(
     businessId: string,
-    input: { format?: BackupFormat; contentBase64?: string; backupJson?: any },
+    input: {
+      format?: BackupFormat;
+      contentBase64?: string;
+      backupJson?: any;
+      createNewBusiness?: boolean;
+      remapIds?: boolean;
+    },
     callerUserId?: string
   ) {
     const decoded = await this.decodeIncomingBackup(businessId, input, callerUserId);
-    const existing = await this.adapter.collectData(businessId);
-    const existingCounts = this.computeCounts(existing);
+    const creatingNew = Boolean(input.createNewBusiness);
+    const existing = creatingNew ? null : await this.adapter.collectData(businessId);
+    const existingCounts = existing
+      ? this.computeCounts(existing)
+      : ({} as BackupMetadata['counts']);
+
+    const shouldRemap = Boolean(
+      creatingNew ||
+        decoded.crossBusiness ||
+        decoded.detectedFormat === 'vyb' ||
+        input.remapIds
+    );
+
+    const prepared = decoded.data
+      ? prepareBackupForRestore({
+          incoming: decoded.data,
+          targetBusinessId: creatingNew ? `preview_new_${businessId}` : businessId,
+          remapIds: shouldRemap,
+        })
+      : null;
+
+    const preparedData = prepared?.data || decoded.data;
+    const allSkippedRecords: SkippedRestoreRecord[] = [
+      ...(decoded.skippedRecords || []),
+      ...(prepared?.skippedRecords || []),
+    ];
+    const allWarnings = [...decoded.warnings, ...(prepared?.warnings || [])];
 
     const conflicts: Record<string, number> = {};
-    if (decoded.data) {
+    if (preparedData && existing) {
       const checkConflict = (key: keyof BusinessBackupV3['data'], existingArr: any[]) => {
-        const incArr: any[] = (decoded.data as any)[key] || [];
+        const incArr: any[] = (preparedData as any)[key] || [];
         const idSet = new Set(existingArr.map((r) => r.id));
         conflicts[key as string] = incArr.filter((r) => idSet.has(r.id)).length;
       };
@@ -998,6 +1214,13 @@ export class BackupRestoreServerService {
       checkConflict('chequeRecords', existing.chequeRecords);
     }
 
+    const attachmentsReport: AttachmentsRestoreReport = prepared?.attachmentsReport || {
+      declaredCount: 0,
+      metadataPreservedCount: 0,
+      missingBinariesCount: 0,
+      note: 'No file attachments present in archive.',
+    };
+
     return {
       valid: decoded.valid,
       detectedFormat: decoded.detectedFormat,
@@ -1008,10 +1231,17 @@ export class BackupRestoreServerService {
       checksumMatch: decoded.checksumMatch,
       schemaCompatible: decoded.schemaCompatible,
       validationErrors: decoded.validationErrors,
-      warnings: decoded.warnings,
+      warnings: allWarnings,
+      skippedRecords: allSkippedRecords,
+      unmappedTables: decoded.unmappedTables || [],
+      unmappedFields: decoded.unmappedFields || [],
+      attachmentsReport,
+      idMappingsCount: prepared?.idMappingsCount || 0,
+      remapsIds: shouldRemap,
+      supportsNewBusiness: true,
       metadata: decoded.metadata,
       existingCounts,
-      incomingCounts: decoded.data ? this.computeCounts(decoded.data) : {},
+      incomingCounts: preparedData ? this.computeCounts(preparedData) : {},
       conflicts,
       totalConflicts: Object.values(conflicts).reduce((s, n) => s + n, 0),
     };
@@ -1027,14 +1257,21 @@ export class BackupRestoreServerService {
       mode: RestoreMode;
       confirmed: boolean;
       fileName?: string;
+      createNewBusiness?: boolean;
+      newBusinessName?: string;
+      userEmail?: string;
+      remapIds?: boolean;
     }
   ) {
     if (input.confirmed !== true) {
       throw new ParityError('Explicit user confirmation is required before restoring backup data.', 'CONFIRMATION_REQUIRED', 400);
     }
-    const mode: RestoreMode = ['skip_duplicates', 'overwrite_existing', 'replace_all'].includes(input.mode)
-      ? input.mode
-      : 'skip_duplicates';
+    const mode: RestoreMode =
+      input.createNewBusiness || input.mode === 'new_business'
+        ? 'new_business'
+        : ['skip_duplicates', 'overwrite_existing', 'replace_all'].includes(input.mode)
+        ? input.mode
+        : 'skip_duplicates';
 
     const decoded = await this.decodeIncomingBackup(businessId, input, userId);
     if (!decoded.valid || !decoded.checksumMatch || !decoded.data) {
@@ -1046,33 +1283,71 @@ export class BackupRestoreServerService {
       );
     }
 
-    // 1. Pre-Restore Safety Snapshot
-    const currentSnapshot = await this.adapter.collectData(businessId);
-    const snapCounts = this.computeCounts(currentSnapshot);
-    const snapChecksum = this.sha256(JSON.stringify(currentSnapshot));
-    const snapId = `snap_${crypto.randomUUID().slice(0, 12)}`;
-    await this.adapter.insertHistory({
-      id: snapId,
-      businessId,
-      userId,
-      format: 'invbak',
-      direction: 'pre_restore_snapshot',
-      schemaVersion: '3.0',
-      checksum: snapChecksum,
-      fileName: `pre_restore_${new Date().toISOString().slice(0, 10)}.invbak`,
-      recordCounts: snapCounts,
-      status: 'completed',
-      createdAt: new Date().toISOString(),
-    });
+    let targetBusinessId = businessId;
+    if (mode === 'new_business') {
+      const requestedName =
+        String(
+          input.newBusinessName ||
+            decoded.data.profile?.name ||
+            decoded.metadata.businessName ||
+            'Restored Business'
+        ).trim() || 'Restored Business';
+      const created = await this.businessCreator(userId, input.userEmail, requestedName);
+      targetBusinessId = created.businessId;
+    }
 
-    // 2. Apply scoped restoration
-    const { appliedCounts, skippedCounts } = await this.adapter.restoreData(businessId, decoded.data, mode);
+    const shouldRemap = Boolean(
+      mode === 'new_business' ||
+        decoded.crossBusiness ||
+        decoded.detectedFormat === 'vyb' ||
+        input.remapIds
+    );
+
+    const prepared = prepareBackupForRestore({
+      incoming: decoded.data,
+      targetBusinessId,
+      remapIds: shouldRemap,
+    });
+    const allSkippedRecords: SkippedRestoreRecord[] = [
+      ...(decoded.skippedRecords || []),
+      ...prepared.skippedRecords,
+    ];
+    const allWarnings = [...decoded.warnings, ...prepared.warnings];
+
+    // 1. Pre-Restore Safety Snapshot (on existing business only)
+    let snapId = 'none_new_business';
+    if (mode !== 'new_business') {
+      const currentSnapshot = await this.adapter.collectData(targetBusinessId);
+      const snapCounts = this.computeCounts(currentSnapshot);
+      const snapChecksum = this.sha256(JSON.stringify(currentSnapshot));
+      snapId = `snap_${crypto.randomUUID().slice(0, 12)}`;
+      await this.adapter.insertHistory({
+        id: snapId,
+        businessId: targetBusinessId,
+        userId,
+        format: 'invbak',
+        direction: 'pre_restore_snapshot',
+        schemaVersion: '3.0',
+        checksum: snapChecksum,
+        fileName: `pre_restore_${new Date().toISOString().slice(0, 10)}.invbak`,
+        recordCounts: snapCounts,
+        status: 'completed',
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    // 2. Apply scoped restoration in FK topological order inside atomic transaction
+    const { appliedCounts, skippedCounts } = await this.adapter.restoreData(
+      targetBusinessId,
+      prepared.data,
+      mode
+    );
 
     // 3. Log restore completion
     const restoreId = `rst_${crypto.randomUUID().slice(0, 12)}`;
     await this.adapter.insertHistory({
       id: restoreId,
-      businessId,
+      businessId: targetBusinessId,
       userId,
       format: decoded.detectedFormat,
       direction: 'import',
@@ -1081,16 +1356,19 @@ export class BackupRestoreServerService {
       fileName: input.fileName || `restored.${decoded.detectedFormat}`,
       restoreMode: mode,
       recordCounts: appliedCounts,
-      warnings: decoded.warnings,
+      warnings: allWarnings,
       status: 'completed',
       createdAt: new Date().toISOString(),
     });
-    await this.adapter.logAudit(businessId, userId, 'execute_backup_restore', restoreId, {
+    await this.adapter.logAudit(targetBusinessId, userId, 'execute_backup_restore', restoreId, {
       format: decoded.detectedFormat,
       ...(decoded.formatVersion ? { formatVersion: decoded.formatVersion } : {}),
       ...(decoded.keyId ? { keyId: decoded.keyId } : {}),
       ...(decoded.crossBusiness ? { crossBusiness: true, sourceBusinessId: decoded.sourceBusinessId } : {}),
       mode,
+      targetBusinessId,
+      idMappingsCount: prepared.idMappingsCount,
+      skippedRecordsCount: allSkippedRecords.length,
       preRestoreSnapshotId: snapId,
       appliedCounts,
       skippedCounts,
@@ -1099,6 +1377,7 @@ export class BackupRestoreServerService {
     return {
       success: true,
       restoreId,
+      restoredBusinessId: targetBusinessId,
       preRestoreSnapshotId: snapId,
       format: decoded.detectedFormat,
       ...(decoded.formatVersion ? { formatVersion: decoded.formatVersion } : {}),
@@ -1106,7 +1385,12 @@ export class BackupRestoreServerService {
       mode,
       appliedCounts,
       skippedCounts,
-      warnings: decoded.warnings,
+      skippedRecords: allSkippedRecords,
+      unmappedTables: decoded.unmappedTables || [],
+      unmappedFields: decoded.unmappedFields || [],
+      attachmentsReport: prepared.attachmentsReport,
+      idMappingsCount: prepared.idMappingsCount,
+      warnings: allWarnings,
     };
   }
 

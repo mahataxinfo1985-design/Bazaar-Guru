@@ -2175,16 +2175,104 @@ export class MobileSyncService {
 
         let resolvedMode = normalizeInvoiceMode(params.payload.invoiceMode);
         let inheritedWarehouseId = params.payload.warehouseId;
-        if (
-          !resolvedMode &&
-          (docType === 'Credit Note' || docType === 'Purchase Return' || docType === 'Debit Note') &&
-          params.payload.originalInvoiceId
-        ) {
+        let inheritedBranchId = params.payload.branchId;
+        let inheritedGstRegId = params.payload.gstRegistrationId;
+        const isReturnNote =
+          docType === 'Credit Note' || docType === 'Purchase Return' || docType === 'Debit Note';
+        if (isReturnNote && params.payload.originalInvoiceId) {
           const origInv = await this.store.getInvoice(params.businessId, params.payload.originalInvoiceId);
-          if (origInv?.invoiceMode) {
-            resolvedMode = origInv.invoiceMode;
-            inheritedWarehouseId = inheritedWarehouseId || origInv.warehouseId;
+          if (!origInv) {
+            throw new MobileSyncError(
+              'Original invoice for return does not exist in this business.',
+              'ORIGINAL_INVOICE_NOT_FOUND',
+              404
+            );
           }
+          if (origInv.status === 'Cancelled' || origInv.status === 'Draft') {
+            throw new MobileSyncError(
+              `Cannot create a ${docType} against a ${origInv.status} document (${origInv.invoiceNumber}).`,
+              'INVALID_RETURN_SOURCE',
+              400
+            );
+          }
+          if (
+            origInv.type === 'Credit Note' ||
+            origInv.type === 'Debit Note' ||
+            origInv.type === 'Purchase Return' ||
+            origInv.type === 'Purchase Order' ||
+            origInv.type === 'Proforma Invoice' ||
+            origInv.type === 'Delivery Challan' ||
+            (origInv.type as string) === 'Quotation'
+          ) {
+            throw new MobileSyncError(
+              `Document type "${origInv.type}" (${origInv.invoiceNumber}) cannot be returned.`,
+              'INVALID_RETURN_SOURCE',
+              400
+            );
+          }
+          if (origInv.partyId && origInv.partyId !== party.id) {
+            throw new MobileSyncError(
+              `Return party must match the original invoice party (${origInv.invoiceNumber}).`,
+              'RETURN_PARTY_MISMATCH',
+              400
+            );
+          }
+          // Enforce server-side over-return blocking across all non-cancelled return notes linked to origInv
+          const existingDocs = await this.store.listInvoices(params.businessId);
+          const returnTypes =
+            docType === 'Credit Note'
+              ? new Set(['Credit Note', 'Sales Debit Note'])
+              : new Set(['Debit Note', 'Purchase Return', 'Purchase Credit Note']);
+          const priorReturned = new Map<string, number>();
+          for (const d of existingDocs) {
+            if (d.deleted || d.status === 'Cancelled' || !returnTypes.has(d.type)) continue;
+            if (d.originalInvoiceId !== origInv.id && d.originalInvoiceNumber !== origInv.invoiceNumber) continue;
+            for (const li of d.items || []) {
+              const key = String(li.itemId || li.name || '').trim().toLowerCase();
+              if (!key) continue;
+              priorReturned.set(key, Math.round(((priorReturned.get(key) || 0) + Number(li.qty || 0)) * 1000) / 1000);
+            }
+          }
+          const reqTotals = new Map<string, number>();
+          for (const reqLine of rawLines) {
+            const origLine = origInv.items.find(
+              (ol) =>
+                (reqLine.itemId && ol.itemId === reqLine.itemId) ||
+                String(ol.name || '').trim().toLowerCase() === String(reqLine.name || '').trim().toLowerCase()
+            );
+            if (!origLine) {
+              throw new MobileSyncError(
+                `Item "${reqLine.name || reqLine.itemId}" was not on original document ${origInv.invoiceNumber}.`,
+                'RETURN_ITEM_NOT_FOUND',
+                400
+              );
+            }
+            const key = String(origLine.itemId || origLine.name || '').trim().toLowerCase();
+            const reqQty = Math.round(Number(reqLine.qty || 0) * 1000) / 1000;
+            if (reqQty <= 0) {
+              throw new MobileSyncError(
+                `Return quantity for "${origLine.name}" must be greater than zero.`,
+                'INVALID_RETURN_QTY',
+                400
+              );
+            }
+            const cumReq = Math.round(((reqTotals.get(key) || 0) + reqQty) * 1000) / 1000;
+            reqTotals.set(key, cumReq);
+            const prevQty = priorReturned.get(key) || 0;
+            const eligible = Math.round((Number(origLine.qty || 0) - prevQty) * 1000) / 1000;
+            if (cumReq > eligible + 1e-6) {
+              throw new MobileSyncError(
+                `Over-return blocked for "${origLine.name}". Eligible quantity is ${Math.max(0, eligible)} (original ${origLine.qty}, previously returned ${prevQty}).`,
+                'OVER_RETURN_BLOCKED',
+                400
+              );
+            }
+          }
+          // Lock return inventory mode & warehouse to the original invoice (never move stock on non-inventory return)
+          resolvedMode = normalizeInvoiceMode(origInv.invoiceMode) ?? 'non_inventory';
+          inheritedWarehouseId = origInv.warehouseId;
+          inheritedBranchId = inheritedBranchId || origInv.branchId;
+          inheritedGstRegId = inheritedGstRegId || origInv.gstRegistrationId;
         }
         const invoiceMode = resolveNewInvoiceMode(resolvedMode);
 
@@ -2265,8 +2353,8 @@ export class MobileSyncService {
           terms: params.payload.terms || bizInfo?.profile.termsTemplate,
           status: docStatus,
           deleted: false,
-          branchId: params.payload.branchId,
-          gstRegistrationId: params.payload.gstRegistrationId,
+          branchId: inheritedBranchId,
+          gstRegistrationId: inheritedGstRegId,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
           auditTrail: [],
@@ -2805,6 +2893,88 @@ export class MobileSyncService {
     });
   }
 
+  public async reversePayment(params: {
+    businessId: string;
+    voucherId: string;
+    userId?: string;
+    reason?: string;
+  }): Promise<{ voucher: PaymentVoucher; reversalJournal?: JournalEntry }> {
+    const existingList = await this.store.listPaymentVouchers(params.businessId);
+    const target = existingList.find((v) => v.id === params.voucherId);
+    if (!target) {
+      throw new MobileSyncError('Payment voucher not found in this business.', 'PAYMENT_NOT_FOUND', 404);
+    }
+    if (target.status === 'cancelled') {
+      return { voucher: target };
+    }
+    if (this.store.listAccountingPeriods) {
+      const periods = await this.store.listAccountingPeriods(params.businessId);
+      if (periods.length > 0) {
+        const lockCheck = canPostToDate(periods, target.date);
+        if (!lockCheck.allowed) {
+          throw new MobileSyncError(lockCheck.reason || `Period locked for ${target.date}.`, 'PERIOD_LOCKED', 423);
+        }
+      }
+    }
+
+    const cancelReason = params.reason || `Reversed ${target.type} #${target.voucherNumber}`;
+
+    // 1. Revert allocated invoices (amountReceived, balanceDue, paymentStatus)
+    for (const alloc of target.allocations || []) {
+      const inv = await this.store.getInvoice(params.businessId, alloc.invoiceId);
+      if (!inv) continue;
+      const nextRecv = Math.max(0, round2(safeSub(inv.amountReceived, alloc.amount)));
+      const nextDue = Math.max(0, round2(safeSub(inv.grandTotal, nextRecv)));
+      await this.store.saveInvoiceWithItems(params.businessId, {
+        ...inv,
+        amountReceived: nextRecv,
+        balanceDue: nextDue,
+        paymentStatus: nextDue <= 0.01 ? 'Paid' : nextRecv > 0 ? 'Partial' : 'Unpaid',
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
+    // 2. Revert party outstanding balance
+    if (target.partyId) {
+      const party = await this.store.getParty(params.businessId, target.partyId).catch(() => null);
+      if (party) {
+        const nextBal =
+          target.type === 'payment_in'
+            ? round2(safeAdd(party.outstandingBalance || 0, target.amount))
+            : round2(safeSub(party.outstandingBalance || 0, target.amount));
+        await this.store.upsertParty(params.businessId, { ...party, outstandingBalance: nextBal });
+      }
+    }
+
+    // 3. Post balanced reversal journal (guard against duplicate reversals)
+    let reversalJournal: JournalEntry | undefined;
+    if (this.store.saveJournalEntry) {
+      const journals = await this.store.listJournalEntries(params.businessId);
+      const orig = journals.find(
+        (j) => (j.id === target.journalEntryId || j.sourceId === target.id) && j.status === 'posted'
+      );
+      if (orig && !orig.reversalEntryId && !journals.some((j) => j.reversalOf === orig.id)) {
+        reversalJournal = createReversalJournalEntry(orig, cancelReason);
+        await this.store.saveJournalEntry(params.businessId, reversalJournal);
+        await this.store.saveJournalEntry(params.businessId, { ...orig, reversalEntryId: reversalJournal.id });
+      }
+    }
+
+    const updated: PaymentVoucher = {
+      ...target,
+      status: 'cancelled',
+      cancelledReason: cancelReason,
+    };
+    const saved = await this.store.savePaymentVoucher(params.businessId, updated);
+    await this.safeAudit(params.businessId, params.userId, 'reverse_payment', 'payment_voucher', saved.id, {
+      voucherNumber: saved.voucherNumber,
+      amount: saved.amount,
+      reason: cancelReason,
+      reversalJournalId: reversalJournal?.id,
+    });
+    return { voucher: saved, reversalJournal };
+  }
+
   public async recordPayment(params: {
     businessId: string;
     userId: string;
@@ -2814,10 +2984,12 @@ export class MobileSyncService {
       type: 'payment_in' | 'payment_out';
       amount: number;
       paymentMode: PaymentVoucher['paymentMode'];
+      accountId?: string;
       date?: string;
       referenceNumber?: string;
       notes?: string;
       invoiceId?: string;
+      allocations?: Array<{ invoiceId: string; amount: number }>;
     };
   }): Promise<{ voucher: PaymentVoucher; replayed: boolean }> {
     const result = await this.concurrency.runIdempotent({
@@ -2845,52 +3017,163 @@ export class MobileSyncService {
             }
           }
         }
-        const allocations: PaymentVoucher['allocations'] = [];
-        let remaining = amt;
-        let previousTargetInv: Invoice | null = null;
-        let previousParty: Party | null = null;
 
-        let targetInvToUpdate: Invoice | null = null;
+        const cleanRef = String(params.payload.referenceNumber || (params.payload as any).supplierInvoiceNumber || '').trim();
+        if (cleanRef) {
+          const existingVouchers = await this.store.listPaymentVouchers(params.businessId);
+          const dup = existingVouchers.find(
+            (v) =>
+              v.status !== 'cancelled' &&
+              v.partyId === party.id &&
+              v.type === params.payload.type &&
+              v.date === date &&
+              Math.abs(round2(v.amount) - amt) <= 0.01 &&
+              String(v.referenceNumber || '').trim().toLowerCase() === cleanRef.toLowerCase()
+          );
+          if (dup) {
+            throw new MobileSyncError(
+              `Duplicate payment blocked: active voucher ${dup.voucherNumber} already recorded with reference "${cleanRef}".`,
+              'DUPLICATE_PAYMENT',
+              409
+            );
+          }
+        }
+
         const voucherId = `pv_${crypto.randomUUID().slice(0, 12)}`;
+        const allocations: PaymentVoucher['allocations'] = [];
+        const previousInvoicesRollback: Invoice[] = [];
+        const updatedInvoicesToSave: Invoice[] = [];
+        let totalAllocated = 0;
 
-        if (params.payload.invoiceId) {
-          const targetInv = await this.store.getInvoice(params.businessId, params.payload.invoiceId);
-          if (!targetInv || targetInv.partyId !== party.id) {
-            throw new MobileSyncError('Linked invoice not found for this party.', 'INVOICE_NOT_FOUND', 404);
+        // Normalize requested allocations (supports multi-invoice `allocations[]` OR single `invoiceId`)
+        const requestedAllocations: Array<{ invoiceId: string; amount?: number }> =
+          Array.isArray(params.payload.allocations) && params.payload.allocations.length > 0
+            ? params.payload.allocations
+            : params.payload.invoiceId
+            ? [{ invoiceId: params.payload.invoiceId }]
+            : [];
+
+        const isPaymentIn = params.payload.type === 'payment_in';
+        const cumulativeByInv = new Map<string, number>();
+
+        for (const reqAlloc of requestedAllocations) {
+          const invId = String(reqAlloc?.invoiceId || '').trim();
+          if (!invId) {
+            throw new MobileSyncError('Allocation invoiceId is required.', 'INVALID_ALLOCATION', 400);
+          }
+          const targetInv = await this.store.getInvoice(params.businessId, invId);
+          if (!targetInv) {
+            throw new MobileSyncError(
+              'Allocation target invoice does not exist in this business.',
+              'INVOICE_NOT_FOUND',
+              404
+            );
+          }
+          if (targetInv.partyId !== party.id) {
+            throw new MobileSyncError(
+              `Invoice ${targetInv.invoiceNumber} does not belong to the selected party.`,
+              'ALLOCATION_PARTY_MISMATCH',
+              400
+            );
           }
           if (targetInv.deleted || targetInv.status === 'Cancelled' || targetInv.status === 'Draft') {
-            throw new MobileSyncError('Cannot allocate payment to a Draft, Cancelled, or Deleted document.', 'INVALID_ALLOCATION_STATE', 400);
+            throw new MobileSyncError(
+              'Cannot allocate payment to a Draft, Cancelled, or Deleted document.',
+              'INVALID_ALLOCATION_STATE',
+              400
+            );
           }
-          if (Number(targetInv.balanceDue || 0) <= 0.01) {
-            throw new MobileSyncError('Invoice is already fully paid (duplicate settlement prevented).', 'INVOICE_ALREADY_PAID', 409);
+          const isPurchaseDoc = isPurchaseScopeDocumentType(targetInv.type);
+          if ((isPaymentIn && isPurchaseDoc) || (!isPaymentIn && !isPurchaseDoc)) {
+            throw new MobileSyncError(
+              `Cannot allocate ${params.payload.type} to ${targetInv.type} (${targetInv.invoiceNumber}).`,
+              'ALLOCATION_TYPE_MISMATCH',
+              400
+            );
           }
-          previousTargetInv = { ...targetInv };
-          const applied = Math.min(remaining, targetInv.balanceDue);
-          const nextRecv = round2(targetInv.amountReceived + applied);
-          const nextDue = Math.max(0, safeSub(targetInv.grandTotal, nextRecv));
-          targetInvToUpdate = {
-            ...targetInv,
-            amountReceived: nextRecv,
-            balanceDue: nextDue,
-            paymentStatus: nextDue <= 0.01 ? 'Paid' : 'Partial',
-          };
+
+          const invDue = round2(Number(targetInv.balanceDue || 0));
+          if (invDue <= 0.01) {
+            throw new MobileSyncError(
+              `Invoice ${targetInv.invoiceNumber} is already fully paid (duplicate settlement prevented).`,
+              'INVOICE_ALREADY_PAID',
+              409
+            );
+          }
+
+          const hasExplicitAmt = reqAlloc.amount !== undefined && reqAlloc.amount !== null;
+          const reqAmt = hasExplicitAmt
+            ? round2(Number(reqAlloc.amount))
+            : round2(Math.min(safeSub(amt, totalAllocated), invDue));
+
+          if (!Number.isFinite(reqAmt) || reqAmt <= 0) {
+            throw new MobileSyncError(
+              `Allocation amount for ${targetInv.invoiceNumber} must be greater than zero.`,
+              'INVALID_ALLOCATION_AMOUNT',
+              400
+            );
+          }
+
+          const cumInv = round2((cumulativeByInv.get(invId) || 0) + reqAmt);
+          if (cumInv > invDue + 0.01) {
+            throw new MobileSyncError(
+              `Excess allocation blocked on ${targetInv.invoiceNumber}: requested ₹${cumInv.toFixed(2)}, balance due is ₹${invDue.toFixed(2)}.`,
+              'EXCESS_ALLOCATION',
+              400
+            );
+          }
+          cumulativeByInv.set(invId, cumInv);
+          totalAllocated = round2(safeAdd(totalAllocated, reqAmt));
+
+          if (totalAllocated > amt + 0.01) {
+            throw new MobileSyncError(
+              `Excess allocation blocked: total allocated (₹${totalAllocated.toFixed(2)}) exceeds payment amount (₹${amt.toFixed(2)}).`,
+              'EXCESS_ALLOCATION',
+              400
+            );
+          }
+
           allocations.push({
             id: `alloc_${crypto.randomUUID().slice(0, 10)}`,
             voucherId,
             invoiceId: targetInv.id,
             invoiceNumber: targetInv.invoiceNumber,
-            amount: applied,
+            amount: reqAmt,
           });
-          remaining = safeSub(remaining, applied);
         }
 
-        const docCode: DocSequenceCode = params.payload.type === 'payment_in' ? 'REC' : 'PAY';
+        // Build final invoice states once per unique invoice ID
+        for (const [invId, appliedTotal] of cumulativeByInv.entries()) {
+          const targetInv = await this.store.getInvoice(params.businessId, invId);
+          if (!targetInv) continue;
+          previousInvoicesRollback.push({ ...targetInv });
+          const nextRecv = round2(safeAdd(targetInv.amountReceived || 0, appliedTotal));
+          const nextDue = Math.max(0, round2(safeSub(targetInv.grandTotal, nextRecv)));
+          updatedInvoicesToSave.push({
+            ...targetInv,
+            amountReceived: nextRecv,
+            balanceDue: nextDue,
+            paymentStatus: nextDue <= 0.01 ? 'Paid' : 'Partial',
+            updatedAt: new Date().toISOString(),
+          });
+        }
+
+        const unallocatedAmount = Math.max(0, round2(safeSub(amt, totalAllocated)));
+        const docCode: DocSequenceCode = isPaymentIn ? 'REC' : 'PAY';
         const voucherNumber = await this.allocateSequentialNumber(params.businessId, docCode, date);
 
         let accounts = await this.store.listAccounts(params.businessId);
         if (!accounts || accounts.length === 0) {
           accounts = generateDefaultAccounts(params.businessId);
         }
+        const preferredAcc = params.payload.accountId
+          ? accounts.find((a) => a.id === params.payload.accountId)
+          : undefined;
+        const resolvedAcc =
+          preferredAcc ||
+          (params.payload.paymentMode === 'Cash'
+            ? accounts.find((a) => a.code === '1010')
+            : accounts.find((a) => a.code === '1020'));
 
         const voucher: PaymentVoucher = {
           id: voucherId,
@@ -2901,31 +3184,29 @@ export class MobileSyncService {
           partyName: party.name,
           amount: amt,
           paymentMode: params.payload.paymentMode || 'Cash',
-          accountId: params.payload.paymentMode === 'Cash' ? '1010' : '1020',
-          referenceNumber: params.payload.referenceNumber || (params.payload as any).supplierInvoiceNumber,
+          accountId: resolvedAcc?.id || (params.payload.paymentMode === 'Cash' ? '1010' : '1020'),
+          referenceNumber: cleanRef || undefined,
           notes: params.payload.notes,
           allocations,
-          unallocatedAmount: remaining,
+          unallocatedAmount,
           journalEntryId: '',
           createdAt: new Date().toISOString(),
           status: 'completed',
         };
 
-        const paymentJournal =
-          voucher.type === 'payment_in'
-            ? createPaymentInJournalEntry(voucher, accounts)
-            : createPaymentOutJournalEntry(voucher, accounts);
+        const paymentJournal = isPaymentIn
+          ? createPaymentInJournalEntry(voucher, accounts)
+          : createPaymentOutJournalEntry(voucher, accounts);
         voucher.journalEntryId = paymentJournal.id;
 
+        const previousParty: Party = { ...party };
         try {
-          if (targetInvToUpdate) {
-            await this.store.saveInvoiceWithItems(params.businessId, targetInvToUpdate);
+          for (const invToSave of updatedInvoicesToSave) {
+            await this.store.saveInvoiceWithItems(params.businessId, invToSave);
           }
-          previousParty = { ...party };
-          const nextPartyBal =
-            voucher.type === 'payment_in'
-              ? round2(safeSub(party.outstandingBalance || 0, amt))
-              : round2(safeAdd(party.outstandingBalance || 0, amt));
+          const nextPartyBal = isPaymentIn
+            ? round2(safeSub(party.outstandingBalance || 0, amt))
+            : round2(safeAdd(party.outstandingBalance || 0, amt));
           await this.store.upsertParty(params.businessId, {
             ...party,
             outstandingBalance: nextPartyBal,
@@ -2938,17 +3219,17 @@ export class MobileSyncService {
             voucherNumber: saved.voucherNumber,
             type: saved.type,
             amount: saved.amount,
+            unallocatedAmount: saved.unallocatedAmount,
+            allocationsCount: saved.allocations.length,
             partyId: saved.partyId,
             journalEntryId: paymentJournal.id,
           });
           return { status: 201, body: { voucher: saved } };
         } catch (saveErr) {
-          if (previousTargetInv) {
-            await this.store.saveInvoiceWithItems(params.businessId, previousTargetInv).catch(() => {});
+          for (const prevInv of previousInvoicesRollback) {
+            await this.store.saveInvoiceWithItems(params.businessId, prevInv).catch(() => {});
           }
-          if (previousParty) {
-            await this.store.upsertParty(params.businessId, previousParty).catch(() => {});
-          }
+          await this.store.upsertParty(params.businessId, previousParty).catch(() => {});
           if (this.store.deleteJournalBySource) {
             await this.store.deleteJournalBySource(params.businessId, voucherId).catch(() => {});
           }

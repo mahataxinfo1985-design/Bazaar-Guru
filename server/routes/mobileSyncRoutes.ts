@@ -501,6 +501,26 @@ export function createMobileSyncRouter(options?: {
     }
   );
 
+  // POST /api/mobile/payments/:id/reverse
+  router.post(
+    '/payments/:id/reverse',
+    requireAuth,
+    requirePermission('cancel', 'banking'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const out = await service.reversePayment({
+          businessId: req.businessId!,
+          voucherId: req.params.id,
+          userId: req.userId!,
+          reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined,
+        });
+        return res.status(200).json({ success: true, ...out });
+      } catch (err) {
+        return handleMobileError(res, err);
+      }
+    }
+  );
+
   // DELETE /api/mobile/payments/:id
   router.delete(
     '/payments/:id',

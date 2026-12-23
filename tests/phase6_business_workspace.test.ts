@@ -591,6 +591,7 @@ describe('Phase 6: Complete Business Workspace, Product Catalogue, Settings & Wo
         balanceDue: 47200,
         paymentStatus: 'Unpaid',
         status: 'Active',
+        invoiceMode: 'inventory_linked',
         createdAt: '2025-01-10T10:00:00Z',
         updatedAt: '2025-01-10T10:00:00Z',
         auditTrail: []

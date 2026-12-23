@@ -202,6 +202,7 @@ export default function SettingsView({
   const [isDecryptingRestore, setIsDecryptingRestore] = useState(false);
   const [restorePreviewData, setRestorePreviewData] = useState<UnifiedRestorePreview | null>(null);
   const [restoreMode, setRestoreMode] = useState<UnifiedRestoreMode>('empty_business');
+  const [restoreNewBusinessName, setRestoreNewBusinessName] = useState('');
   const [restoreConfirmed, setRestoreConfirmed] = useState(false);
   const [restoreReport, setRestoreReport] = useState<UnifiedRestoreReport | null>(null);
   const [isRestoring, setIsRestoring] = useState(false);
@@ -541,12 +542,15 @@ export default function SettingsView({
     }
     setIsRestoring(true);
     try {
-      const res = await backupManager.restore(restorePreviewData, restoreMode);
+      const res = await backupManager.restore(restorePreviewData, restoreMode, {
+        newBusinessName: restoreMode === 'new_business' ? restoreNewBusinessName : undefined,
+      });
       setRestoreReport(res);
       if (res.success) {
         setRestoreMessage(res.message);
         if (restoreMode !== 'validate_only') {
           setRestorePreviewData(null);
+          setRestoreNewBusinessName('');
           await onRestoreSuccess();
         }
       } else {
@@ -2918,8 +2922,11 @@ export default function SettingsView({
                           ))}
                       </div>
 
-                      {/* Warnings, Unmapped Tables & HSN Review */}
-                      {(restorePreviewData.warnings?.length > 0 || (restorePreviewData.unmappedTables?.length || 0) > 0) && (
+                      {/* Warnings, Unmapped Tables, Skipped Records & Attachments Report */}
+                      {(restorePreviewData.warnings?.length > 0 ||
+                        (restorePreviewData.unmappedTables?.length || 0) > 0 ||
+                        (restorePreviewData.skippedRecords?.length || 0) > 0 ||
+                        Boolean(restorePreviewData.attachmentsReport?.note)) && (
                         <div className="p-2.5 rounded-lg bg-[#FFF3DC] border border-[#B7791F]/30 text-[11px] text-[#12263A] space-y-1">
                           {restorePreviewData.warnings.map((w, i) => (
                             <p key={i}>• {w}</p>
@@ -2927,8 +2934,24 @@ export default function SettingsView({
                           {restorePreviewData.unmappedTables && restorePreviewData.unmappedTables.length > 0 && (
                             <p>
                               • Unmapped source tables ({restorePreviewData.unmappedTables.length}):{' '}
-                              {restorePreviewData.unmappedTables.map(u => `${u.table} (${u.rowCount})`).join(', ')}
+                              {restorePreviewData.unmappedTables
+                                .map((u: any) =>
+                                  typeof u === 'string' ? u : `${u.table} (${u.rowCount ?? 0})`
+                                )
+                                .join(', ')}
                             </p>
+                          )}
+                          {restorePreviewData.skippedRecords && restorePreviewData.skippedRecords.length > 0 && (
+                            <p>
+                              • Skipped orphan/unsupported rows ({restorePreviewData.skippedRecords.length}):{' '}
+                              {restorePreviewData.skippedRecords
+                                .slice(0, 5)
+                                .map((s) => `${s.collection}#${s.recordId}: ${s.reason}`)
+                                .join('; ')}
+                            </p>
+                          )}
+                          {restorePreviewData.attachmentsReport?.note && (
+                            <p>• Attachments: {restorePreviewData.attachmentsReport.note}</p>
                           )}
                         </div>
                       )}
@@ -2946,7 +2969,7 @@ export default function SettingsView({
                         </label>
 
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <label className="text-xs font-semibold text-[#12263A]">Restore Mode:</label>
                             <select
                               value={restoreMode}
@@ -2958,6 +2981,15 @@ export default function SettingsView({
                               <option value="new_business">Import as Isolated New Business</option>
                               <option value="validate_only">Validate Only (Dry Run)</option>
                             </select>
+                            {restoreMode === 'new_business' && (
+                              <input
+                                type="text"
+                                value={restoreNewBusinessName}
+                                onChange={(e) => setRestoreNewBusinessName(e.target.value)}
+                                placeholder={restorePreviewData.summary?.businessName || 'New Business Name'}
+                                className="h-8 rounded-lg border border-[#E8DFCF] bg-white px-2.5 text-xs font-medium text-[#12263A]"
+                              />
+                            )}
                           </div>
 
                           <div className="flex justify-end gap-2">

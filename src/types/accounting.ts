@@ -313,6 +313,6 @@ export interface ProfitAndLossReport {
   grossProfit: number;
   totalOperatingExpenses: number;
   netProfit: number;
-  revenueLines: { accountName: string; amount: number }[];
-  expenseLines: { accountName: string; amount: number }[];
+  revenueLines: { accountId?: string; accountCode?: string; accountName: string; amount: number }[];
+  expenseLines: { accountId?: string; accountCode?: string; accountName: string; amount: number }[];
 }

@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Alert, Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
 import { Download, Pencil, Plus, Trash2 } from 'lucide-react-native';
-import { formatINRCurrency } from '@business-rules';
+import { calculateGstDocument, formatINRCurrency, round2, safeAdd, safeSub } from '@business-rules';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
 import { mobileApi } from '../../lib/api';
@@ -133,6 +133,39 @@ export default function ExpensesScreen() {
     setModalOpen(true);
   };
 
+  const computeInclusiveExpenseTax = (totalNum: number, rate: number) => {
+    if (!(rate > 0) || !(totalNum > 0)) {
+      return { taxableValue: round2(Math.max(0, totalNum)), gstAmount: 0 };
+    }
+    const calc = calculateGstDocument(
+      [
+        {
+          id: 'exp_calc',
+          name: 'Expense',
+          hsnCode: '999999',
+          qty: 1,
+          unit: 'NOS',
+          entryMode: 'line_total',
+          enteredLineTotal: totalNum,
+          unitPrice: totalNum,
+          taxInclusive: true,
+          discount: 0,
+          discountType: 'percentage',
+          gstRate: rate,
+        },
+      ],
+      {
+        businessState: data?.profile?.state || 'Maharashtra',
+        businessGstin: data?.profile?.gstin,
+        partyState: placeOfSupplyState.trim() || data?.profile?.state || 'Maharashtra',
+        documentType: 'Tax Invoice',
+        taxInclusiveDefault: true,
+        roundOffEnabled: false,
+      }
+    );
+    return { taxableValue: calc.taxableAmount, gstAmount: calc.totalTax };
+  };
+
   const handleSaveExpense = async () => {
     const totalNum = Number(expAmount);
     if (!expDesc.trim() || !Number.isFinite(totalNum) || totalNum <= 0) {
@@ -141,13 +174,20 @@ export default function ExpensesScreen() {
     }
     const manualGst = Number(gstAmount || 0);
     const cessVal = Number(cessAmount || 0);
-    const derivedGst =
+    if (!Number.isFinite(manualGst) || manualGst < 0 || !Number.isFinite(cessVal) || cessVal < 0) {
+      Alert.alert('Invalid Tax', 'GST and Cess amounts cannot be negative.');
+      return;
+    }
+    if (safeAdd(manualGst, cessVal) > totalNum + 0.01) {
+      Alert.alert('Invalid Tax', 'GST + Cess cannot exceed the total expense amount.');
+      return;
+    }
+    const shared = computeInclusiveExpenseTax(totalNum, gstRate);
+    const derivedGst = manualGst > 0 ? round2(manualGst) : shared.gstAmount;
+    const taxableVal =
       manualGst > 0
-        ? manualGst
-        : gstRate > 0
-          ? Math.round(((totalNum * gstRate) / (100 + gstRate)) * 100) / 100
-          : 0;
-    const taxableVal = Math.max(0, Math.round((totalNum - derivedGst - cessVal) * 100) / 100);
+        ? Math.max(0, round2(safeSub(safeSub(totalNum, derivedGst), cessVal)))
+        : Math.max(0, round2(safeSub(shared.taxableValue, cessVal)));
     setBusy(true);
     try {
       await mobileApi.saveExpense({
@@ -192,16 +232,22 @@ export default function ExpensesScreen() {
           filenameBase: 'BazaarGuru_Expenses',
           sheetName: 'Expenses',
           format,
-          rows: expenses.map((e: any) => ({
-            Date: e.date || '',
-            Category: e.category || '',
-            Vendor: e.vendorName || '',
-            Description: e.description || '',
-            PaymentMode: e.paymentMode || '',
-            Amount: Number(e.amount || 0),
-            GST: Number(e.gstAmount || 0),
-            Total: Number(e.amount || 0) + Number(e.gstAmount || 0),
-          })),
+          rows: expenses.map((e: any) => {
+            const amt = Number(e.amount || 0);
+            const gst = Number(e.gstAmount || 0);
+            const isAlreadyInclusive = typeof e.taxableAmount === 'number' || (gst > 0 && amt > gst);
+            const total = isAlreadyInclusive ? amt : safeAdd(amt, gst);
+            return {
+              Date: e.date || '',
+              Category: e.category || '',
+              Vendor: e.vendorName || '',
+              Description: e.description || '',
+              PaymentMode: e.paymentMode || '',
+              Taxable: typeof e.taxableAmount === 'number' ? e.taxableAmount : Math.max(0, safeSub(total, gst)),
+              GST: gst,
+              Total: round2(total),
+            };
+          }),
         });
         if (!res.shared) {
           Alert.alert('Export Ready', `Saved ${res.filename}`);
@@ -400,7 +446,7 @@ export default function ExpensesScreen() {
                 setGstRate(r);
                 const amt = Number(expAmount || 0);
                 if (r > 0 && amt > 0) {
-                  setGstAmount(String(Math.round(((amt * r) / (100 + r)) * 100) / 100));
+                  setGstAmount(String(computeInclusiveExpenseTax(amt, r).gstAmount));
                 } else if (r === 0) {
                   setGstAmount('');
                 }

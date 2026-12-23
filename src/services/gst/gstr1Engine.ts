@@ -126,6 +126,17 @@ export interface Gstr1NilSummaryRow {
   nonGstAmount: number;
 }
 
+/**
+ * CBIC Notification No. 12/2024 - Central Tax (dated 10 July 2024), amending Rule 59(4):
+ * Inter-state B2CL / CDNUR threshold reduced from Rs. 2,50,000 to Rs. 1,00,000 effective 2024-08-01.
+ * Historical documents prior to 2024-08-01 retain the Rs. 2,50,000 threshold.
+ */
+export function resolveGstr1B2clThreshold(invoiceDate?: string): number {
+  const d = String(invoiceDate || '').slice(0, 10);
+  if (d && d < '2024-08-01') return 250000;
+  return 100000;
+}
+
 export interface Gstr1HsnSummaryRow {
   hsnSacCode: string;
   itemType: 'goods' | 'service';
@@ -140,6 +151,7 @@ export interface Gstr1HsnSummaryRow {
   sgst: number;
   utgst: number;
   cess: number;
+  sourceInvoiceIds?: string[];
 }
 
 export interface Gstr1DocIssuedRow {
@@ -188,6 +200,8 @@ export interface Gstr1Report {
   sez: Gstr1ExportEntry[];
   nilExemptNonGst: Gstr1NilSummaryRow[];
   hsn: Gstr1HsnSummaryRow[];
+  hsnB2b?: Gstr1HsnSummaryRow[];
+  hsnB2c?: Gstr1HsnSummaryRow[];
   docIssued: Gstr1DocIssuedRow[];
   validationIssues: Gstr1ValidationIssue[];
   hasBlockingErrors: boolean;
@@ -326,6 +340,8 @@ export function buildGstr1Report(params: {
   };
 
   const hsnAgg = new Map<string, Gstr1HsnSummaryRow>();
+  const hsnB2bAgg = new Map<string, Gstr1HsnSummaryRow>();
+  const hsnB2cAgg = new Map<string, Gstr1HsnSummaryRow>();
 
   for (const inv of activeInvoices) {
     const party = partyById.get(inv.partyId);
@@ -391,13 +407,13 @@ export function buildGstr1Report(params: {
     const sign = inv.type === 'Credit Note' ? -1 : 1;
     const rateWise = groupItemsByRate(inv.items || [], isInterState, isUtgst);
 
-    // Table 12 HSN aggregation (net of CN, + DN)
-    for (const line of inv.items || []) {
+    // Table 12 HSN aggregation (Phase 3 May 2025: combined + B2B/B2C split, net of CN, + DN)
+    const addHsnRow = (map: Map<string, Gstr1HsnSummaryRow>, line: InvoiceItem) => {
       const hsnCode = (line.itemType === 'service' ? line.sacCode || line.hsnCode : line.hsnCode || line.sacCode) || 'UNCLASSIFIED';
       const uqc = String(line.uqc || line.unit || 'NOS').toUpperCase();
       const rate = normalizeGstRate(line.gstRate);
       const key = `${hsnCode}__${uqc}__${rate}`;
-      const existing = hsnAgg.get(key) || {
+      const existing = map.get(key) || {
         hsnSacCode: hsnCode,
         itemType: line.itemType === 'service' ? 'service' : 'goods',
         description: line.classificationDescription || line.name || '',
@@ -411,6 +427,7 @@ export function buildGstr1Report(params: {
         sgst: 0,
         utgst: 0,
         cess: 0,
+        sourceInvoiceIds: [],
       };
       existing.totalQty = round2(existing.totalQty + sign * Number(line.qty || 0));
       existing.totalValue = round2(existing.totalValue + sign * Number(line.total || 0));
@@ -420,7 +437,14 @@ export function buildGstr1Report(params: {
       existing.sgst = round2(existing.sgst + sign * (isInterState || isUtgst ? 0 : Number(line.sgst || 0)));
       existing.utgst = round2(existing.utgst + sign * (isInterState ? 0 : Number(line.utgst || (isUtgst ? line.sgst || 0 : 0))));
       existing.cess = round2(existing.cess + sign * Number(line.cess ?? line.cessAmount ?? 0));
-      hsnAgg.set(key, existing);
+      if (!existing.sourceInvoiceIds!.includes(inv.id)) {
+        existing.sourceInvoiceIds!.push(inv.id);
+      }
+      map.set(key, existing);
+    };
+    for (const line of inv.items || []) {
+      addHsnRow(hsnAgg, line);
+      addHsnRow(isRegistered ? hsnB2bAgg : hsnB2cAgg, line);
     }
 
     // Nil / Exempt / Non-GST bucket check
@@ -553,7 +577,7 @@ export function buildGstr1Report(params: {
       };
       if (isRegistered) {
         cdnr.push(note);
-      } else if (isInterState && Number(inv.grandTotal || 0) > 250000) {
+      } else if (isInterState && Number(inv.grandTotal || 0) > resolveGstr1B2clThreshold(inv.date)) {
         cdnur.push(note);
       } else {
         // Small unregistered CN/DN nets off directly in Table 7 B2CS per GSTN rules
@@ -606,7 +630,7 @@ export function buildGstr1Report(params: {
         cess: round2(inv.cess || 0),
         rateWise,
       });
-    } else if (isInterState && Number(inv.grandTotal || 0) > 250000) {
+    } else if (isInterState && Number(inv.grandTotal || 0) > resolveGstr1B2clThreshold(inv.date)) {
       for (const r of rateWise) {
         b2cl.push({
           invoiceId: inv.id,
@@ -720,6 +744,8 @@ export function buildGstr1Report(params: {
     sez,
     nilExemptNonGst: Object.values(nilBuckets),
     hsn: Array.from(hsnAgg.values()),
+    hsnB2b: Array.from(hsnB2bAgg.values()),
+    hsnB2c: Array.from(hsnB2cAgg.values()),
     docIssued,
     validationIssues,
     hasBlockingErrors: validationIssues.some((i) => i.severity === 'error'),
@@ -848,6 +874,32 @@ export function buildGstr1OfflineJson(report: Gstr1Report) {
     },
     hsn: {
       data: report.hsn.map((h, idx) => ({
+        num: idx + 1,
+        hsn_sc: h.hsnSacCode,
+        desc: h.description.slice(0, 30),
+        uqc: h.uqc,
+        qty: h.totalQty,
+        rt: h.rate,
+        txval: h.taxableValue,
+        iamt: h.igst,
+        camt: h.cgst,
+        samt: round2(h.sgst + h.utgst),
+        csamt: h.cess,
+      })),
+      hsn_b2b: (report.hsnB2b || []).map((h, idx) => ({
+        num: idx + 1,
+        hsn_sc: h.hsnSacCode,
+        desc: h.description.slice(0, 30),
+        uqc: h.uqc,
+        qty: h.totalQty,
+        rt: h.rate,
+        txval: h.taxableValue,
+        iamt: h.igst,
+        camt: h.cgst,
+        samt: round2(h.sgst + h.utgst),
+        csamt: h.cess,
+      })),
+      hsn_b2c: (report.hsnB2c || []).map((h, idx) => ({
         num: idx + 1,
         hsn_sc: h.hsnSacCode,
         desc: h.description.slice(0, 30),

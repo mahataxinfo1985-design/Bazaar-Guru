@@ -277,10 +277,23 @@ export default function ReportsView({
               </h4>
               <div className="divide-y divide-[#E8DFCF] text-xs">
                 {pnl.revenueLines.map((line, idx) => (
-                  <div key={idx} className="py-2 flex justify-between">
-                    <span className="text-[#3E5368]">{line.accountName}</span>
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => {
+                      if (line.accountId) {
+                        setSelectedLedgerAccountId(line.accountId);
+                        setActiveReportTab('general_ledger');
+                      }
+                    }}
+                    className="w-full py-2 flex justify-between hover:bg-[#FFFBF3] px-1 rounded-md transition cursor-pointer text-left"
+                    title="Drill down to General Ledger"
+                  >
+                    <span className="text-[#3E5368] underline-offset-2 hover:underline">
+                      {line.accountName}{line.accountCode ? ` (${line.accountCode})` : ''}
+                    </span>
                     <span className="tabular-nums font-semibold text-[#12263A]">{formatCurrency(line.amount)}</span>
-                  </div>
+                  </button>
                 ))}
               </div>
             </div>
@@ -297,10 +310,23 @@ export default function ReportsView({
                   <span className="tabular-nums text-[#12263A]">{formatCurrency(pnl.costOfGoodsSold)}</span>
                 </div>
                 {pnl.expenseLines.map((line, idx) => (
-                  <div key={idx} className="py-2 flex justify-between">
-                    <span className="text-[#3E5368]">{line.accountName}</span>
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => {
+                      if (line.accountId) {
+                        setSelectedLedgerAccountId(line.accountId);
+                        setActiveReportTab('general_ledger');
+                      }
+                    }}
+                    className="w-full py-2 flex justify-between hover:bg-[#FFFBF3] px-1 rounded-md transition cursor-pointer text-left"
+                    title="Drill down to General Ledger"
+                  >
+                    <span className="text-[#3E5368] underline-offset-2 hover:underline">
+                      {line.accountName}{line.accountCode ? ` (${line.accountCode})` : ''}
+                    </span>
                     <span className="tabular-nums font-semibold text-[#12263A]">{formatCurrency(line.amount)}</span>
-                  </div>
+                  </button>
                 ))}
               </div>
             </div>
@@ -333,6 +359,17 @@ export default function ReportsView({
             )}
           </div>
 
+          {!balanceSheet.isBalanced && balanceSheet.diagnosticNotes.length > 0 && (
+            <div className="p-3.5 rounded-xl border border-[#C23B3B]/30 bg-[#FDECEC] text-xs text-[#7F1D1D] space-y-1.5">
+              <div className="font-semibold">Source Diagnostics (no balancing figure forced):</div>
+              <ul className="list-disc pl-5 space-y-0.5">
+                {balanceSheet.diagnosticNotes.map((note, idx) => (
+                  <li key={idx}>{note}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* ASSETS */}
             <div className="bg-white rounded-xl border border-[#E8DFCF] p-4 shadow-2xs space-y-3">
@@ -354,10 +391,21 @@ export default function ReportsView({
                     <span className="tabular-nums">{formatCurrency(sec.total)}</span>
                   </div>
                   {sec.lines.map((l, j) => (
-                    <div key={j} className="flex justify-between pl-3 pr-2 py-1 text-[#3E5368]">
-                      <span>{l.accountName} ({l.accountCode})</span>
+                    <button
+                      key={j}
+                      type="button"
+                      onClick={() => {
+                        if (l.accountId) {
+                          setSelectedLedgerAccountId(l.accountId);
+                          setActiveReportTab('general_ledger');
+                        }
+                      }}
+                      className="w-full flex justify-between pl-3 pr-2 py-1 text-[#3E5368] hover:bg-[#FFFBF3] rounded-md transition cursor-pointer text-left"
+                      title="Drill down to General Ledger"
+                    >
+                      <span className="hover:underline">{l.accountName} ({l.accountCode})</span>
                       <span className="tabular-nums">{formatCurrency(l.amount)}</span>
-                    </div>
+                    </button>
                   ))}
                 </div>
               ))}
@@ -385,10 +433,21 @@ export default function ReportsView({
                       <span className="tabular-nums">{formatCurrency(sec.total)}</span>
                     </div>
                     {sec.lines.map((l, j) => (
-                      <div key={j} className="flex justify-between pl-3 pr-2 py-1 text-[#3E5368]">
-                        <span>{l.accountName} ({l.accountCode})</span>
+                      <button
+                        key={j}
+                        type="button"
+                        onClick={() => {
+                          if (l.accountId) {
+                            setSelectedLedgerAccountId(l.accountId);
+                            setActiveReportTab('general_ledger');
+                          }
+                        }}
+                        className="w-full flex justify-between pl-3 pr-2 py-1 text-[#3E5368] hover:bg-[#FFFBF3] rounded-md transition cursor-pointer text-left"
+                        title="Drill down to General Ledger"
+                      >
+                        <span className="hover:underline">{l.accountName} ({l.accountCode})</span>
                         <span className="tabular-nums">{formatCurrency(l.amount)}</span>
-                      </div>
+                      </button>
                     ))}
                   </div>
                 ))}
@@ -402,10 +461,10 @@ export default function ReportsView({
                     <span>Owner Capital</span>
                     <span className="tabular-nums">{formatCurrency(balanceSheet.equity.ownerCapital.total)}</span>
                   </div>
-                  {balanceSheet.equity.drawings.total > 0 && (
+                  {balanceSheet.equity.drawings.total !== 0 && (
                     <div className="flex justify-between pl-3 pr-2 py-1 text-[#C23B3B]">
-                      <span>Less: Owner Drawings</span>
-                      <span className="tabular-nums">-{formatCurrency(balanceSheet.equity.drawings.total)}</span>
+                      <span>Owner Drawings</span>
+                      <span className="tabular-nums">{formatCurrency(balanceSheet.equity.drawings.total)}</span>
                     </div>
                   )}
                   <div className="flex justify-between pl-3 pr-2 py-1 text-[#3E5368]">

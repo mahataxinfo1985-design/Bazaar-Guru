@@ -12,6 +12,13 @@ export interface UnifiedRestorePreview extends RestorePreviewResult {
   compatibilityNotice?: string;
   unmappedTables?: Array<{ table: string; rowCount: number; reason: string }>;
   unmappedFields?: Array<{ sourceTable: string; fields: string[]; reason: string }>;
+  skippedRecords?: Array<{ collection: string; recordId: string; reason: string }>;
+  attachmentsReport?: {
+    declaredCount: number;
+    metadataPreservedCount: number;
+    missingBinariesCount: number;
+    note: string;
+  };
   hsnAudit?: {
     totalChecked: number;
     validActiveCount: number;
@@ -36,15 +43,20 @@ export interface UnifiedRestorePreview extends RestorePreviewResult {
   idMappingsCount?: number;
   parsedBackup?: BusinessBackupV3;
   serverEncryptedContentBase64?: string;
+  serverContentBase64?: string;
   serverFileName?: string;
 }
 
 export interface UnifiedRestoreReport extends RestoreExecutionResult {
   format: BackupFormat;
+  restoredBusinessId?: string;
   countsByModule: Record<string, number>;
   skippedDuplicates: number;
+  skippedRecords?: Array<{ collection: string; recordId: string; reason: string }>;
   idMappingsCount: number;
   hsnAuditSummary?: UnifiedRestorePreview['hsnAudit'];
   unmappedTablesCount: number;
+  unmappedTables?: Array<{ table: string; rowCount: number; reason: string }>;
+  attachmentsReport?: UnifiedRestorePreview['attachmentsReport'];
   cloudSynced: boolean;
 }

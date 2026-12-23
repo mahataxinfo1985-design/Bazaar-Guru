@@ -2,31 +2,43 @@ import { ReturnItemRequest, ReturnProcessingResult } from '../../types/workspace
 import { BusinessProfile, Invoice, InvoiceItem, Party } from '../../types';
 import { idbGetAll, idbPut } from '../storage/idb';
 import { recordStockMovement } from '../inventory/stockMovementService';
-import { isPhysicalGoodsLine } from '../inventory/invoiceModeService';
+import { isPhysicalGoodsLine, shouldAffectInventoryForDocument } from '../inventory/invoiceModeService';
+import { StockMovement } from '../../types/inventory';
 import { createSalesReturnJournalEntry, createPurchaseReturnJournalEntry } from '../accounting/journalEngine';
 import { generateDefaultAccounts } from '../accounting/chartOfAccounts';
 import { calculateGstDocument } from '../../utils/gstEngine';
-import { round2, safeAdd } from '../../utils/decimal';
+import { round2, safeAdd, safeSub } from '../../utils/decimal';
 import { supabase } from '../../lib/supabase';
 import { fetchAccounts, fetchInvoices, insertJournalEntry, upsertInvoice } from '../../lib/db';
+
+const NON_RETURNABLE_TYPES = new Set<string>([
+  'Credit Note',
+  'Debit Note',
+  'Sales Debit Note',
+  'Purchase Credit Note',
+  'Purchase Return',
+  'Quotation',
+  'Proforma Invoice',
+  'Delivery Challan',
+  'Purchase Order',
+]);
+
+function round3(value: number): number {
+  return Math.round((Number(value) || 0) * 1000) / 1000;
+}
 
 export interface ReturnContextOptions {
   businessProfile?: Partial<BusinessProfile>;
   party?: Partial<Party>;
   allInvoices?: Invoice[];
+  stockMovements?: StockMovement[];
   returnDate?: string;
 }
 
-/**
- * Validates whether the requested return quantities are within the eligible limits of the original invoice.
- */
-export async function validateReturnEligibility(
+export async function getPreviouslyReturnedByItem(
   originalInvoice: Invoice,
-  requestedItems: ReturnItemRequest[],
   allInvoicesOverride?: Invoice[]
-): Promise<{ isEligible: boolean; errors: string[] }> {
-  const errors: string[] = [];
-
+): Promise<Record<string, number>> {
   let allInvoices: Invoice[] = allInvoicesOverride || [];
   if (!allInvoices.length) {
     try {
@@ -40,10 +52,16 @@ export async function validateReturnEligibility(
     allInvoices = await idbGetAll('invoices');
   }
 
+  const returnTypes =
+    originalInvoice.partyType === 'supplier'
+      ? new Set(['Debit Note', 'Purchase Return', 'Purchase Credit Note'])
+      : new Set(['Credit Note', 'Sales Debit Note']);
+
   const existingNotes = allInvoices.filter(
     (inv) =>
       !inv.deleted &&
       inv.status !== 'Cancelled' &&
+      returnTypes.has(inv.type) &&
       (inv.originalInvoiceId === originalInvoice.id ||
         inv.originalInvoiceNumber === originalInvoice.invoiceNumber ||
         inv.referenceNumber === originalInvoice.invoiceNumber)
@@ -54,26 +72,67 @@ export async function validateReturnEligibility(
     for (const item of note.items || []) {
       const key = item.itemId || item.name;
       if (key) {
-        previouslyReturnedMap[key] = (previouslyReturnedMap[key] || 0) + Number(item.qty || 0);
+        previouslyReturnedMap[key] = round3((previouslyReturnedMap[key] || 0) + Number(item.qty || 0));
+      }
+      if (item.name && item.name !== key) {
+        previouslyReturnedMap[item.name] = round3((previouslyReturnedMap[item.name] || 0) + Number(item.qty || 0));
       }
     }
   }
+  return previouslyReturnedMap;
+}
 
+/**
+ * Validates whether the requested return quantities are within the eligible limits of the original invoice.
+ */
+export async function validateReturnEligibility(
+  originalInvoice: Invoice,
+  requestedItems: ReturnItemRequest[],
+  allInvoicesOverride?: Invoice[]
+): Promise<{ isEligible: boolean; errors: string[] }> {
+  const errors: string[] = [];
+
+  if (originalInvoice.status === 'Cancelled') {
+    errors.push(`Cannot process a return against cancelled document ${originalInvoice.invoiceNumber}.`);
+    return { isEligible: false, errors };
+  }
+  if (originalInvoice.status === 'Draft') {
+    errors.push(`Cannot process a return against draft document ${originalInvoice.invoiceNumber}. Post it first.`);
+    return { isEligible: false, errors };
+  }
+  if (NON_RETURNABLE_TYPES.has(originalInvoice.type)) {
+    errors.push(`Document type "${originalInvoice.type}" (${originalInvoice.invoiceNumber}) cannot be returned.`);
+    return { isEligible: false, errors };
+  }
+  if (!requestedItems || requestedItems.length === 0) {
+    errors.push('At least one line item with return quantity greater than zero is required.');
+    return { isEligible: false, errors };
+  }
+
+  const previouslyReturnedMap = await getPreviouslyReturnedByItem(originalInvoice, allInvoicesOverride);
+
+  // Guard against duplicate request rows for the same line item exceeding remaining qty
+  const requestedTotals: Record<string, number> = {};
   for (const req of requestedItems) {
-    const origItem = originalInvoice.items.find((i) => i.itemId === req.itemId || i.name === req.name);
+    const origItem = originalInvoice.items.find(
+      (i) => (i.itemId && i.itemId === req.itemId) || i.id === req.itemId || i.name === req.name
+    );
     if (!origItem) {
       errors.push(`Item "${req.name}" was not part of original invoice ${originalInvoice.invoiceNumber}.`);
       continue;
     }
 
-    const prevReturned = previouslyReturnedMap[req.itemId] ?? previouslyReturnedMap[req.name] ?? 0;
-    const eligibleQty = origItem.qty - prevReturned;
+    const lineKey = origItem.itemId || origItem.name;
+    const prevReturned = previouslyReturnedMap[lineKey] ?? previouslyReturnedMap[origItem.name] ?? 0;
+    const reqQty = round3(req.returnQty);
+    requestedTotals[lineKey] = round3((requestedTotals[lineKey] || 0) + reqQty);
+    const eligibleQty = round3(Number(origItem.qty || 0) - prevReturned);
 
-    if (req.returnQty <= 0) {
+    if (reqQty <= 0) {
       errors.push(`Return quantity for "${req.name}" must be greater than zero.`);
-    } else if (req.returnQty > eligibleQty) {
+    } else if (requestedTotals[lineKey] > eligibleQty + 1e-6) {
       errors.push(
-        `Cannot return ${req.returnQty} units of "${req.name}". Eligible quantity is ${eligibleQty} (Original: ${origItem.qty}, Previously returned: ${prevReturned}).`
+        `Cannot return ${requestedTotals[lineKey]} units of "${req.name}". Eligible quantity is ${Math.max(0, eligibleQty)} (Original: ${origItem.qty}, Previously returned: ${prevReturned}).`
       );
     }
   }
@@ -220,6 +279,8 @@ export async function processSalesReturn(
 
   const creditNote: Invoice = {
     id: cnId,
+    branchId: originalInvoice.branchId,
+    gstRegistrationId: originalInvoice.gstRegistrationId,
     invoiceNumber: creditNoteNumber,
     referenceNumber: originalInvoice.invoiceNumber,
     originalInvoiceId: originalInvoice.id,
@@ -275,7 +336,8 @@ export async function processSalesReturn(
   };
 
   const stockMovementIds: string[] = [];
-  const shouldRestock = originalInvoice.invoiceMode !== 'non_inventory';
+  const allMovements = context?.stockMovements ?? (await idbGetAll('stock_movements'));
+  const shouldRestock = shouldAffectInventoryForDocument(originalInvoice, allMovements);
   if (shouldRestock) {
     const targetWarehouseId = originalInvoice.warehouseId || warehouseId;
     for (const item of calc.items) {
@@ -323,6 +385,10 @@ export async function processSalesReturn(
     totalReturned: calc.grandTotal,
     journalEntryId: je.id,
     stockMovementIds,
+    partyBalanceDelta: safeSub(0, calc.grandTotal),
+    returnDocument: creditNote,
+    updatedOriginalInvoice: updatedOriginal,
+    journalEntry: je,
   };
 }
 
@@ -353,6 +419,8 @@ export async function processPurchaseReturn(
 
   const debitNote: Invoice = {
     id: dnId,
+    branchId: originalInvoice.branchId,
+    gstRegistrationId: originalInvoice.gstRegistrationId,
     invoiceNumber: debitNoteNumber,
     referenceNumber: originalInvoice.invoiceNumber,
     originalInvoiceId: originalInvoice.id,
@@ -406,7 +474,8 @@ export async function processPurchaseReturn(
   };
 
   const stockMovementIds: string[] = [];
-  const shouldDeduct = originalInvoice.invoiceMode !== 'non_inventory';
+  const allMovements = context?.stockMovements ?? (await idbGetAll('stock_movements'));
+  const shouldDeduct = shouldAffectInventoryForDocument(originalInvoice, allMovements);
   if (shouldDeduct) {
     const targetWarehouseId = originalInvoice.warehouseId || warehouseId;
     for (const item of calc.items) {
@@ -454,5 +523,9 @@ export async function processPurchaseReturn(
     totalReturned: calc.grandTotal,
     journalEntryId: je.id,
     stockMovementIds,
+    partyBalanceDelta: round2(calc.grandTotal),
+    returnDocument: debitNote,
+    updatedOriginalInvoice: updatedOriginal,
+    journalEntry: je,
   };
 }

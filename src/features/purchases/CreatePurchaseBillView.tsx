@@ -15,6 +15,7 @@ interface CreatePurchaseBillViewProps {
   parties: Party[];
   items: Item[];
   warehouses?: Warehouse[];
+  editingBill?: Invoice | null;
   onSave: (invoice: Invoice, status: InvoiceStatus) => void;
   onCancel: () => void;
   onOpenPartyModal: () => void;
@@ -26,17 +27,25 @@ export default function CreatePurchaseBillView({
   parties,
   items,
   warehouses = [],
+  editingBill = null,
   onSave,
   onCancel,
   onOpenPartyModal,
   onOpenItemModal,
 }: CreatePurchaseBillViewProps) {
-  const [billNumber, setBillNumber] = useState(`PUR-${Date.now().toString().slice(-6)}`);
-  const [invoiceMode, setInvoiceMode] = useState<InvoiceMode>('non_inventory');
-  const [warehouseId, setWarehouseId] = useState<string>(() => resolveEffectiveWarehouse(warehouses).id);
+  const [billNumber, setBillNumber] = useState(
+    editingBill?.invoiceNumber || `PUR-${Date.now().toString().slice(-6)}`
+  );
+  const [invoiceMode, setInvoiceMode] = useState<InvoiceMode>(
+    editingBill?.invoiceMode || 'non_inventory'
+  );
+  const [warehouseId, setWarehouseId] = useState<string>(() =>
+    resolveEffectiveWarehouse(warehouses, editingBill?.warehouseId).id
+  );
   const [customLineName, setCustomLineName] = useState('');
 
   useEffect(() => {
+    if (editingBill) return;
     let cancelled = false;
     generateNextDocumentNumber('PB', new Date())
       .then((num) => {
@@ -46,25 +55,43 @@ export default function CreatePurchaseBillView({
     return () => {
       cancelled = true;
     };
-  }, []);
-  const [supplierBillRef, setSupplierBillRef] = useState('');
-  const [billDate, setBillDate] = useState(new Date().toISOString().split('T')[0]);
-  const [dueDate, setDueDate] = useState(new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0]);
-  const [partyId, setPartyId] = useState('');
-  const [paymentMode, setPaymentMode] = useState<PaymentMode>('Cash');
-  const [amountPaid, setAmountPaid] = useState<number>(0);
-  const [itcEligibility, setItcEligibility] = useState<'eligible' | 'ineligible' | 'partial'>('eligible');
-  const [isReverseCharge, setIsReverseCharge] = useState(false);
-  const [taxInclusiveDefault, setTaxInclusiveDefault] = useState(Boolean(businessProfile.taxInclusiveDefault));
-  const [placeOfSupplyOverride, setPlaceOfSupplyOverride] = useState('');
-  const [supplyCategory, setSupplyCategory] = useState<GstSupplyCategory>('taxable');
-  const [billOfEntryNumber, setBillOfEntryNumber] = useState('');
-  const [portDetails, setPortDetails] = useState('');
-  const [notes, setNotes] = useState('');
+  }, [editingBill]);
+  const [supplierBillRef, setSupplierBillRef] = useState(editingBill?.referenceNumber || '');
+  const [billDate, setBillDate] = useState(
+    editingBill?.date || new Date().toISOString().split('T')[0]
+  );
+  const [dueDate, setDueDate] = useState(
+    editingBill?.dueDate || new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0]
+  );
+  const [partyId, setPartyId] = useState(editingBill?.partyId || '');
+  const [paymentMode, setPaymentMode] = useState<PaymentMode>(editingBill?.paymentMode || 'Cash');
+  const [amountPaid, setAmountPaid] = useState<number>(editingBill?.amountReceived || 0);
+  const [itcEligibility, setItcEligibility] = useState<'eligible' | 'ineligible' | 'partial'>(
+    editingBill?.itcEligibility || 'eligible'
+  );
+  const [isReverseCharge, setIsReverseCharge] = useState(
+    Boolean(editingBill?.isReverseCharge || editingBill?.reverseChargeApplicable)
+  );
+  const [taxInclusiveDefault, setTaxInclusiveDefault] = useState(
+    Boolean(editingBill?.taxInclusive ?? businessProfile.taxInclusiveDefault)
+  );
+  const [placeOfSupplyOverride, setPlaceOfSupplyOverride] = useState(
+    editingBill?.placeOfSupplyState || ''
+  );
+  const [supplyCategory, setSupplyCategory] = useState<GstSupplyCategory>(
+    (editingBill?.supplyCategory as GstSupplyCategory) || 'taxable'
+  );
+  const [billOfEntryNumber, setBillOfEntryNumber] = useState(editingBill?.billOfEntryNumber || '');
+  const [portDetails, setPortDetails] = useState(editingBill?.portDetails || '');
+  const [notes, setNotes] = useState(editingBill?.notes || '');
 
   const [billItems, setBillItems] = useState<
     Omit<InvoiceItem, 'taxableValue' | 'cgst' | 'sgst' | 'igst' | 'total'>[]
-  >([]);
+  >(
+    editingBill?.items
+      ? editingBill.items.map(({ taxableValue: _tv, cgst: _c, sgst: _s, igst: _i, total: _t, ...rest }) => rest)
+      : []
+  );
 
   const selectedParty = parties.find((p) => p.id === partyId);
   const supplierState = selectedParty?.state || businessProfile.state;
@@ -177,10 +204,10 @@ export default function CreatePurchaseBillView({
 
     const resolvedWh = resolveEffectiveWarehouse(warehouses, warehouseId);
     const payload: Invoice = {
-      id: `pur_${Date.now()}`,
+      id: editingBill?.id || `pur_${Date.now()}`,
       invoiceNumber: billNumber,
       referenceNumber: supplierBillRef.trim() || undefined,
-      type: 'Purchase Invoice',
+      type: editingBill?.type || 'Purchase Invoice',
       invoiceMode,
       warehouseId: invoiceMode === 'inventory_linked' ? resolvedWh.id : undefined,
       warehouseName: invoiceMode === 'inventory_linked' ? resolvedWh.name : undefined,
@@ -218,12 +245,15 @@ export default function CreatePurchaseBillView({
       autoStockAddition: invoiceMode === 'inventory_linked',
       notes: notes.trim() || undefined,
       status,
-      createdAt: new Date().toISOString(),
+      createdAt: editingBill?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       auditTrail: [
+        ...(editingBill?.auditTrail || []),
         {
           timestamp: new Date().toISOString(),
-          action: `Purchase Bill Logged (${status})`,
+          action: editingBill
+            ? `Purchase Bill Updated (${status})`
+            : `Purchase Bill Logged (${status})`,
           user: businessProfile.email,
         },
       ],
@@ -250,7 +280,9 @@ export default function CreatePurchaseBillView({
             <ArrowLeft size={20} />
           </button>
           <div>
-            <h2 className="text-2xl font-semibold text-[#12263A] tracking-tight">Log Supplier Purchase Bill</h2>
+            <h2 className="text-2xl font-semibold text-[#12263A] tracking-tight">
+              {editingBill ? `Edit Purchase Bill (${editingBill.invoiceNumber})` : 'Log Supplier Purchase Bill'}
+            </h2>
           </div>
         </div>
 

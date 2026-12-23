@@ -57,13 +57,42 @@ export function generateCashBankBookReport(
     .filter((e) => e.status === 'posted')
     .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
+  const hasSpecificAccountMatch = sorted.some((entry) =>
+    entry.lines.some((line) => line.accountId === accountId)
+  );
+  const allowGenericCodeFallback =
+    !hasSpecificAccountMatch &&
+    (accountId === 'acc_1010' ||
+      accountId === 'acc_1020' ||
+      accountId === '1010' ||
+      accountId === '1020' ||
+      accountId === 'acc_cash_default' ||
+      accountId === 'acc_bank_default' ||
+      !accountId ||
+      sorted.every((entry) =>
+        entry.lines.every(
+          (l) =>
+            (accountType === 'cash' ? l.accountCode !== '1010' : l.accountCode !== '1020') ||
+            l.accountId === '1010' ||
+            l.accountId === '1020' ||
+            l.accountId === 'acc_1010' ||
+            l.accountId === 'acc_1020'
+        )
+      ));
+
+  const matchesTargetAccount = (line: { accountId: string; accountCode?: string }) =>
+    line.accountId === accountId ||
+    (allowGenericCodeFallback &&
+      ((accountType === 'cash' && line.accountCode === '1010') ||
+        (accountType === 'bank' && line.accountCode === '1020')));
+
   // 1. Calculate opening balance as of startDate
   let openingBalance = baseOpeningBalance;
   if (startDate) {
     for (const entry of sorted) {
       if (entry.date >= startDate) break;
       for (const line of entry.lines) {
-        if (line.accountId === accountId || (accountType === 'cash' && line.accountCode === '1010') || (accountType === 'bank' && line.accountCode === '1020')) {
+        if (matchesTargetAccount(line)) {
           openingBalance = safeAdd(openingBalance, line.debit);
           openingBalance = safeSub(openingBalance, line.credit);
         }
@@ -82,11 +111,7 @@ export function generateCashBankBookReport(
     if (endDate && entry.date > endDate) continue;
 
     for (const line of entry.lines) {
-      const isTarget = line.accountId === accountId || 
-        (accountType === 'cash' && line.accountCode === '1010') || 
-        (accountType === 'bank' && line.accountCode === '1020');
-
-      if (!isTarget) continue;
+      if (!matchesTargetAccount(line)) continue;
 
       runningBalance = safeAdd(runningBalance, line.debit);
       runningBalance = safeSub(runningBalance, line.credit);

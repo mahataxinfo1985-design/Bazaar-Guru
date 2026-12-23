@@ -261,8 +261,22 @@ export interface LowStockAlert {
 
 export interface BalanceSheetSection {
   title: string;
-  lines: { accountCode: string; accountName: string; amount: number }[];
+  lines: { accountId?: string; accountCode: string; accountName: string; amount: number }[];
   total: number;
+}
+
+export interface UnbalancedReportSource {
+  reason: 'unbalanced_journal' | 'orphan_account' | 'unbalanced_opening_balances';
+  entryId?: string;
+  entryNumber?: string;
+  date?: string;
+  sourceType?: string;
+  sourceId?: string;
+  accountRef?: string;
+  totalDebit?: number;
+  totalCredit?: number;
+  difference: number;
+  description: string;
 }
 
 export interface BalanceSheetReport {
@@ -293,6 +307,7 @@ export interface BalanceSheetReport {
   isBalanced: boolean;
   difference: number;
   diagnosticNotes?: string[];
+  unbalancedSources?: UnbalancedReportSource[];
 }
 
 export interface CashFlowActivity {
