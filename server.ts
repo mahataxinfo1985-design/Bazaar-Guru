@@ -30,7 +30,7 @@ import { createMobileSyncRouter, mobileOAuthBridgeMiddleware } from './server/ro
 import { createParityRouter } from './server/routes/parityRoutes';
 import { MobileSyncService, MobileSyncStore } from './server/services/mobileSyncService';
 import { ParityOperationsService, ParityStore } from './server/services/parityOperationsService';
-import { BackupPersistenceAdapter, BackupRestoreServerService } from './server/services/backupRestoreServerService';
+import { BackupPersistenceAdapter, BackupRestoreServerService, BusinessCreatorFn } from './server/services/backupRestoreServerService';
 import { BackupMasterKeyProvider } from './server/services/backupKeyProvider';
 import { ConcurrencyStore } from './server/services/concurrencyService';
 import { TeamStore } from './server/services/teamService';
@@ -65,6 +65,7 @@ export function createApp(options?: {
   backupAdapter?: BackupPersistenceAdapter;
   backupService?: BackupRestoreServerService;
   backupKeyProvider?: BackupMasterKeyProvider;
+  businessCreator?: BusinessCreatorFn;
   gstStore?: GstComplianceStore;
   gstService?: GstComplianceService;
   emailProvider?: EmailProvider;

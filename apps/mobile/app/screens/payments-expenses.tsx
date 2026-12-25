@@ -4,6 +4,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { Trash2 } from 'lucide-react-native';
 import { formatINRCurrency } from '@business-rules';
+import { getDocumentPermissionScope } from '@permissions';
 import { generateIdempotencyKey } from '@api-client';
 import { useAuthBusiness } from '../../providers/AuthBusinessProvider';
 import { useWorkspaceData } from '../../hooks/useWorkspaceData';
@@ -44,13 +45,22 @@ export default function PaymentsExpensesScreen() {
     }
   }, [params.section, params.partyId, params.payType]);
 
-  const openPartyInvoices = (data?.invoices || []).filter(
-    (inv) => !inv.deleted && inv.status === 'Active' && inv.partyId === partyId && inv.balanceDue > 0
-  );
+  const openPartyInvoices = (data?.invoices || []).filter((inv) => {
+    if (inv.deleted || inv.status !== 'Active' || inv.partyId !== partyId || !(inv.balanceDue > 0.01)) {
+      return false;
+    }
+    const scope = getDocumentPermissionScope(inv.type);
+    return payType === 'payment_in' ? scope === 'sales' : scope === 'purchases';
+  });
 
   const handleRecordPayment = async () => {
-    if (!partyId || Number(amount) <= 0) {
-      Alert.alert('Invalid Entry', 'Select a party and enter an amount greater than 0.');
+    const amtNum = Number(amount);
+    if (!partyId) {
+      Alert.alert('Party Required', `Select a ${payType === 'payment_in' ? 'customer' : 'supplier'} first.`);
+      return;
+    }
+    if (!Number.isFinite(amtNum) || amtNum <= 0) {
+      Alert.alert('Invalid Amount', 'Enter a valid payment amount greater than ₹0.');
       return;
     }
     setBusy(true);

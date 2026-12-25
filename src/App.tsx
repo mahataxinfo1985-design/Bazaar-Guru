@@ -12,7 +12,7 @@ import {
 
 // Storage & Sync
 import { 
-  initializeLocalDatabase, idbPut, idbDelete, 
+  initializeLocalDatabase, idbGetAll, idbPut, idbDelete, 
   DEFAULT_BUSINESS_PROFILE, getIDB 
 } from './services/storage/idb';
 import { 
@@ -320,6 +320,7 @@ export default function App() {
   // Phase 6: Omnibar Search & Return Modals State
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [editingSalesInvoice, setEditingSalesInvoice] = useState<Invoice | null>(null);
+  const [editingPurchaseBill, setEditingPurchaseBill] = useState<Invoice | null>(null);
   const [returnModalState, setReturnModalState] = useState<{
     isOpen: boolean;
     invoice: Invoice | null;
@@ -1177,6 +1178,22 @@ export default function App() {
 
       const isPosting = status === 'Active' && !isNonPostingDocument(finalBill);
       const stockActive = isPosting && shouldAffectInventoryForDocument(finalBill, stockMovements);
+      const existingBill = invoices.find((inv) => inv.id === finalBill.id);
+      const existingWasPosting = Boolean(existingBill && existingBill.status === 'Active' && !isNonPostingDocument(existingBill));
+      const existingAffectedInventory = Boolean(
+        existingBill && shouldAffectInventoryForDocument(existingBill, stockMovements)
+      );
+
+      let baseItems = [...items];
+      if (existingAffectedInventory && existingBill) {
+        baseItems = baseItems.map((it) => {
+          const oldQty = existingBill.items
+            .filter((li) => isPhysicalGoodsLine(li) && (li.itemId === it.id || li.name.toLowerCase() === it.name.toLowerCase()))
+            .reduce((sum, li) => sum + Number(li.qty || 0), 0);
+          if (oldQty <= 0) return it;
+          return { ...it, stockQty: Math.max(0, safeSub(it.stockQty, oldQty)) };
+        });
+      }
 
       const staleJournals = journalEntries.filter((j) => j.sourceId === finalBill.id);
       for (const sj of staleJournals) {
@@ -1192,8 +1209,8 @@ export default function App() {
       const valuationMethod = profile.inventoryConfig?.defaultValuationMethod || 'weighted_average';
 
       const updatedItems = !stockActive
-        ? items
-        : items.map((item) => {
+        ? baseItems
+        : baseItems.map((item) => {
             const matchingLines = finalBill.items.filter(
               (i) => isPhysicalGoodsLine(i) && (i.itemId === item.id || i.name.toLowerCase() === item.name.toLowerCase())
             );
@@ -1239,19 +1256,23 @@ export default function App() {
             return updatedItem;
           });
 
-      // C. Update Supplier Outstanding Balance (only when posting)
-      const updatedParties = !isPosting
-        ? parties
-        : parties.map((p) => {
-            if (p.id === finalBill.partyId) {
-              const newBal = safeSub(p.outstandingBalance || 0, finalBill.balanceDue);
-              const updatedParty = { ...p, outstandingBalance: newBal };
-              idbPut('parties', updatedParty);
-              enqueueMutation('upsert_party', updatedParty.id, updatedParty);
-              return updatedParty;
-            }
-            return p;
-          });
+      // C. Update Supplier Outstanding Balance (reverse prior delta on edit; apply new only when posting)
+      const oldBalDelta = existingWasPosting && existingBill ? Number(existingBill.balanceDue || 0) : 0;
+      const newBalDelta = isPosting ? Number(finalBill.balanceDue || 0) : 0;
+      const netBalDelta = safeSub(newBalDelta, oldBalDelta);
+      const updatedParties =
+        netBalDelta === 0
+          ? parties
+          : parties.map((p) => {
+              if (p.id === finalBill.partyId) {
+                const newBal = safeSub(p.outstandingBalance || 0, netBalDelta);
+                const updatedParty = { ...p, outstandingBalance: newBal };
+                idbPut('parties', updatedParty);
+                enqueueMutation('upsert_party', updatedParty.id, updatedParty);
+                return updatedParty;
+              }
+              return p;
+            });
 
       // D. Persist Bill & Journal to IDB
       await idbPut('invoices', finalBill);
@@ -1273,8 +1294,8 @@ export default function App() {
         await Promise.all([
           upsertInvoice(finalBill, user.id),
           ...(journal ? [insertJournalEntry(journal, user.id)] : []),
-          ...(stockActive ? updatedItems.map((it) => upsertItem(it, user.id)) : []),
-          ...(isPosting ? updatedParties.map((p) => upsertParty(p, user.id)) : []),
+          ...(stockActive || existingAffectedInventory ? updatedItems.map((it) => upsertItem(it, user.id)) : []),
+          ...(netBalDelta !== 0 ? updatedParties.map((p) => upsertParty(p, user.id)) : []),
         ]);
       } else {
         await enqueueMutation('upsert_invoice', finalBill.id, finalBill);
@@ -1307,20 +1328,89 @@ export default function App() {
         return;
       }
       if (!checkPeriodOpen(voucher.date)) return;
-      // A. Generate Journal Entry
+      if (!Number.isFinite(voucher.amount) || voucher.amount <= 0) {
+        alert('Payment amount must be greater than zero.');
+        return;
+      }
+
+      // Guard against duplicate active payment voucher with same party/type/amount/date/reference
+      const cleanRef = String(voucher.referenceNumber || '').trim().toLowerCase();
+      if (cleanRef) {
+        const dup = paymentVouchers.find(
+          (v) =>
+            v.status !== 'cancelled' &&
+            v.partyId === voucher.partyId &&
+            v.type === voucher.type &&
+            v.date === voucher.date &&
+            Math.abs(Number(v.amount || 0) - Number(voucher.amount || 0)) <= 0.01 &&
+            String(v.referenceNumber || '').trim().toLowerCase() === cleanRef
+        );
+        if (dup) {
+          alert(`Duplicate payment blocked: voucher ${dup.voucherNumber} already recorded with reference "${voucher.referenceNumber}".`);
+          return;
+        }
+      }
+
+      // Validate allocations (no negative/zero, no excess, no wrong party or document direction)
       const isPaymentIn = voucher.type === 'payment_in';
+      const allocByInv = new Map<string, number>();
+      let totalAllocated = 0;
+      for (const alloc of voucher.allocations || []) {
+        const allocAmt = Number(alloc.amount || 0);
+        if (!Number.isFinite(allocAmt) || allocAmt <= 0) {
+          alert('Allocation amounts must be greater than zero.');
+          return;
+        }
+        const target = invoices.find((i) => i.id === alloc.invoiceId);
+        if (!target || target.deleted || target.status === 'Cancelled' || target.status === 'Draft') {
+          alert(`Invalid allocation target invoice (${alloc.invoiceNumber || alloc.invoiceId}).`);
+          return;
+        }
+        if (target.partyId !== voucher.partyId) {
+          alert(`Allocation blocked: ${target.invoiceNumber} does not belong to the selected party.`);
+          return;
+        }
+        const isPurchase = isPurchaseScopeDocumentType(target.type);
+        if ((isPaymentIn && isPurchase) || (!isPaymentIn && !isPurchase)) {
+          alert(`Allocation blocked: cannot allocate ${voucher.type} to ${target.type} (${target.invoiceNumber}).`);
+          return;
+        }
+        const cum = safeAdd(allocByInv.get(target.id) || 0, allocAmt);
+        if (cum > Number(target.balanceDue || 0) + 0.01) {
+          alert(`Excess allocation blocked on ${target.invoiceNumber} (allocated ₹${cum}, balance due ₹${target.balanceDue}).`);
+          return;
+        }
+        allocByInv.set(target.id, cum);
+        totalAllocated = safeAdd(totalAllocated, allocAmt);
+      }
+      if (totalAllocated > voucher.amount + 0.01) {
+        alert(`Excess allocation blocked: total allocated (₹${totalAllocated}) exceeds payment amount (₹${voucher.amount}).`);
+        return;
+      }
+
+      // A. Generate Journal Entry (deduplicate by sourceId)
+      const hasExistingJe = journalEntries.some((j) => j.sourceId === voucher.id && j.status === 'posted');
+      if (hasExistingJe) {
+        alert('Duplicate journal blocked: a posted journal already exists for this payment.');
+        return;
+      }
       const journal = isPaymentIn
         ? createPaymentInJournalEntry(voucher, accounts)
         : createPaymentOutJournalEntry(voucher, accounts);
-      const voucherWithJe: PaymentVoucher = { ...voucher, journalEntryId: journal.id };
+      const voucherWithJe: PaymentVoucher = {
+        ...voucher,
+        unallocatedAmount: Math.max(0, safeSub(voucher.amount, totalAllocated)),
+        journalEntryId: journal.id,
+      };
 
-      // B. Update Invoices balanceDue from allocations
-      const updatedInvoices = invoices.map(inv => {
-        const alloc = voucher.allocations.find(a => a.invoiceId === inv.id);
-        if (alloc) {
-          const newBal = Math.max(0, safeSub(inv.balanceDue, alloc.amount));
+      // B. Update Invoices amountReceived, balanceDue & paymentStatus from allocations
+      const updatedInvoices = invoices.map((inv) => {
+        const applied = allocByInv.get(inv.id);
+        if (applied) {
+          const nextRecv = safeAdd(inv.amountReceived || 0, applied);
+          const newBal = Math.max(0, safeSub(inv.grandTotal || safeAdd(inv.amountReceived || 0, inv.balanceDue), nextRecv));
           const newStatus: PaymentStatus = newBal <= 0.01 ? 'Paid' : 'Partial';
-          const updatedInv: Invoice = { ...inv, balanceDue: newBal, paymentStatus: newStatus };
+          const updatedInv: Invoice = { ...inv, amountReceived: nextRecv, balanceDue: newBal, paymentStatus: newStatus };
           idbPut('invoices', updatedInv);
           enqueueMutation('upsert_invoice', updatedInv.id, updatedInv);
           return updatedInv;
@@ -2352,8 +2442,14 @@ export default function App() {
       if (!trf || trf.status === 'cancelled') return;
       if (!checkPeriodOpen(trf.date)) return;
 
-      const origJournal = journalEntries.find(j => j.id === trf.journalEntryId || j.sourceId === trf.id);
-      const reversalJournal = origJournal ? createReversalJournalEntry(origJournal, reason) : null;
+      const origJournal = journalEntries.find(
+        (j) => (j.id === trf.journalEntryId || j.sourceId === trf.id) && j.status === 'posted'
+      );
+      const alreadyReversed =
+        !origJournal ||
+        Boolean(origJournal.reversalEntryId) ||
+        journalEntries.some((j) => j.reversalOf === origJournal.id);
+      const reversalJournal = alreadyReversed ? null : createReversalJournalEntry(origJournal, reason);
 
       if (trf.sourceAccountType === 'bank') {
         setBankAccounts(prev => prev.map(b => b.id === trf.sourceAccountId ? { ...b, currentBalance: safeAdd(b.currentBalance, trf.amount) } : b));
@@ -2387,16 +2483,26 @@ export default function App() {
       if (!voucher || voucher.status === 'cancelled') return;
       if (!checkPeriodOpen(voucher.date)) return;
 
-      const origJournal = journalEntries.find(j => j.id === voucher.journalEntryId || j.sourceId === voucher.id);
-      const reversalJournal = origJournal ? createReversalJournalEntry(origJournal, reason) : null;
+      const origJournal = journalEntries.find(
+        (j) => (j.id === voucher.journalEntryId || j.sourceId === voucher.id) && j.status === 'posted'
+      );
+      const alreadyReversed =
+        !origJournal ||
+        Boolean(origJournal.reversalEntryId) ||
+        journalEntries.some((j) => j.reversalOf === origJournal.id);
+      const reversalJournal = alreadyReversed ? null : createReversalJournalEntry(origJournal, reason);
 
-      const updatedInvoices = invoices.map(inv => {
-        const alloc = (voucher.allocations || []).find(a => a.invoiceId === inv.id);
-        if (alloc) {
-          const newBal = safeAdd(inv.balanceDue, alloc.amount);
-          const newStatus: PaymentStatus = newBal >= (inv.grandTotal || 0) ? 'Unpaid' : 'Partial';
-          const updatedInv: Invoice = { ...inv, balanceDue: newBal, paymentStatus: newStatus };
+      const updatedInvoices = invoices.map((inv) => {
+        const allocAmt = (voucher.allocations || [])
+          .filter((a) => a.invoiceId === inv.id)
+          .reduce((sum, a) => safeAdd(sum, a.amount), 0);
+        if (allocAmt > 0) {
+          const nextRecv = Math.max(0, safeSub(inv.amountReceived || 0, allocAmt));
+          const newBal = Math.max(0, safeSub(inv.grandTotal || safeAdd(nextRecv, inv.balanceDue), nextRecv));
+          const newStatus: PaymentStatus = newBal <= 0.01 ? 'Paid' : nextRecv > 0 ? 'Partial' : 'Unpaid';
+          const updatedInv: Invoice = { ...inv, amountReceived: nextRecv, balanceDue: newBal, paymentStatus: newStatus };
           idbPut('invoices', updatedInv);
+          enqueueMutation('upsert_invoice', updatedInv.id, updatedInv);
           return updatedInv;
         }
         return inv;
@@ -3063,6 +3169,8 @@ export default function App() {
                 };
                 handleSaveSalesInvoice(duplicate, 'Draft');
               }}
+              onPostDraft={(inv) => handleSaveSalesInvoice(inv, 'Active')}
+              onReturnInvoice={(inv) => setReturnModalState({ isOpen: true, invoice: inv })}
               onCancelInvoice={(inv) => setCancelInvoiceModal({ isOpen: true, invoice: inv })}
               onSoftDeleteInvoice={handleSoftDeleteInvoice}
               onRecordPayment={(party, inv) => setPaymentVoucherModal({
@@ -3108,11 +3216,48 @@ export default function App() {
               invoices={invoices}
               parties={parties}
               businessProfile={profile}
-              onCreatePurchase={() => setCurrentTab('purchase-create')}
-              onViewInvoice={(bill) => setDocumentViewerModal({ isOpen: true, invoice: bill })}
-              onEditInvoice={(_bill) => {
-                alert('Purchase bill editing generates audit trail in GST mode.');
+              onCreatePurchase={() => {
+                setEditingPurchaseBill(null);
+                setCurrentTab('purchase-create');
               }}
+              onViewInvoice={(bill) => setDocumentViewerModal({ isOpen: true, invoice: bill })}
+              onEditInvoice={(bill) => {
+                setEditingPurchaseBill(bill);
+                setCurrentTab('purchase-create');
+              }}
+              onDuplicateInvoice={(bill) => {
+                const nowIso = new Date().toISOString();
+                const duplicate: Invoice = {
+                  ...bill,
+                  id: `pur_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  invoiceNumber: `PUR-${Date.now().toString().slice(-5)}`,
+                  date: nowIso.split('T')[0],
+                  status: 'Draft',
+                  cancelReason: undefined,
+                  amountReceived: 0,
+                  balanceDue: bill.grandTotal,
+                  paymentStatus: 'Unpaid',
+                  invoiceMode: bill.invoiceMode ?? 'non_inventory',
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                  auditTrail: [
+                    {
+                      timestamp: nowIso,
+                      action: `Duplicated from ${bill.invoiceNumber} as Draft`,
+                      user: profile.email || 'user',
+                    },
+                  ],
+                };
+                handleSavePurchaseBill(duplicate, 'Draft');
+              }}
+              onPostPurchase={(bill) => {
+                const postedBill: Invoice =
+                  bill.type === 'Purchase Order'
+                    ? { ...bill, type: 'Purchase Invoice', referenceNumber: bill.invoiceNumber }
+                    : bill;
+                handleSavePurchaseBill(postedBill, 'Active');
+              }}
+              onReturnInvoice={(bill) => setReturnModalState({ isOpen: true, invoice: bill })}
               onCancelInvoice={(bill) => setCancelInvoiceModal({ isOpen: true, invoice: bill })}
               onSoftDeleteInvoice={handleSoftDeleteInvoice}
               onRecordPaymentOut={(party, bill) => setPaymentVoucherModal({
@@ -3133,8 +3278,15 @@ export default function App() {
               parties={parties}
               items={items}
               warehouses={warehouses}
-              onSave={handleSavePurchaseBill}
-              onCancel={() => setCurrentTab('purchase')}
+              editingBill={editingPurchaseBill}
+              onSave={(bill, st) => {
+                setEditingPurchaseBill(null);
+                return handleSavePurchaseBill(bill, st);
+              }}
+              onCancel={() => {
+                setEditingPurchaseBill(null);
+                setCurrentTab('purchase');
+              }}
               onOpenPartyModal={() => setPartyModal({ isOpen: true, type: 'supplier' })}
               onOpenItemModal={() => setItemModalOpen(true)}
             />
@@ -3559,7 +3711,50 @@ export default function App() {
         isOpen={returnModalState.isOpen}
         onClose={() => setReturnModalState({ isOpen: false, invoice: null })}
         originalInvoice={returnModalState.invoice}
-        onSuccess={(returnNumber) => {
+        businessProfile={profile}
+        party={parties.find((p) => p.id === returnModalState.invoice?.partyId)}
+        allInvoices={invoices}
+        stockMovements={stockMovements}
+        onSuccess={async (returnNumber, result) => {
+          if (result?.returnDocument && result?.updatedOriginalInvoice) {
+            setInvoices((prev) => [
+              result.returnDocument,
+              ...prev.map((inv) =>
+                inv.id === result.updatedOriginalInvoice.id ? result.updatedOriginalInvoice : inv
+              ),
+            ]);
+          }
+          if (result?.journalEntry) {
+            setJournalEntries((prev) => [result.journalEntry, ...prev]);
+          }
+          if (result?.partyBalanceDelta && returnModalState.invoice) {
+            const targetPartyId = returnModalState.invoice.partyId;
+            setParties((prev) =>
+              prev.map((p) => {
+                if (p.id !== targetPartyId) return p;
+                const updated = {
+                  ...p,
+                  outstandingBalance: safeAdd(p.outstandingBalance || 0, result.partyBalanceDelta!),
+                };
+                idbPut('parties', updated);
+                enqueueMutation('upsert_party', updated.id, updated);
+                if (user?.id && isOnline) {
+                  upsertParty(updated, user.id).catch(() => {});
+                }
+                return updated;
+              })
+            );
+          }
+          if (result?.stockMovementIds && result.stockMovementIds.length > 0) {
+            const [freshItems, freshMoves] = await Promise.all([
+              idbGetAll('items'),
+              idbGetAll('stock_movements'),
+            ]);
+            setItems(freshItems);
+            setStockMovements(freshMoves);
+          }
+          await refreshPendingCount();
+          if (isOnline) triggerSync();
           alert(`Return processed successfully! Document generated: ${returnNumber}`);
         }}
       />

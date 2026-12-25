@@ -7,7 +7,8 @@ import { BackupMigrationService } from './BackupMigrationService';
 import { parseCsvToBackupData, serializeBackupToCsv } from './csvBackupCodec';
 import { isInvBakV2Bytes, verifySha256Sidecar } from '../../../packages/backup-crypto/index';
 import {
-  executeServerInvBakRestore,
+  bytesToBase64,
+  executeServerBackupRestore,
   previewServerInvBak,
 } from './invbakServerClient';
 import {
@@ -155,6 +156,8 @@ export class BackupManager {
       });
     } else if (detected === 'vyb') {
       preview = await this.vybImport.previewAndParse(buffer, file.name);
+      preview.serverContentBase64 = bytesToBase64(bytes);
+      preview.serverFileName = file.name;
     } else if (detected === 'csv') {
       const text = new TextDecoder('utf-8').decode(buffer);
       const parsedData = parseCsvToBackupData(text);
@@ -257,12 +260,22 @@ export class BackupManager {
 
   public async restore(
     preview: UnifiedRestorePreview,
-    mode: UnifiedRestoreMode
+    mode: UnifiedRestoreMode,
+    options?: { newBusinessName?: string; useServerForCloudNewBusiness?: boolean }
   ): Promise<UnifiedRestoreReport> {
     if (preview.serverEncryptedContentBase64) {
-      return executeServerInvBakRestore(preview, mode);
+      return executeServerBackupRestore(preview, mode, options);
     }
-    return this.restorer.executeRestore(preview, mode);
+    if (mode === 'new_business' && (preview.serverContentBase64 || preview.parsedBackup) && options?.useServerForCloudNewBusiness !== false) {
+      try {
+        return await executeServerBackupRestore(preview, mode, options);
+      } catch {
+        // Offline / unauthenticated local fallback proceeds through local atomic IDB + mapper
+      }
+    }
+    return this.restorer.executeRestore(preview, mode, {
+      newBusinessName: options?.newBusinessName,
+    });
   }
 
   public async rollback(): Promise<boolean> {

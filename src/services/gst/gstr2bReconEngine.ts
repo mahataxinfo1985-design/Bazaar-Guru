@@ -51,6 +51,9 @@ export interface Gstr2bReconciliationMatch {
 }
 
 export interface Gstr2bReconciliationResult {
+  preparationOnly?: true;
+  autoGrantedItc?: false;
+  editsSupplierInvoices?: false;
   total2bLines: number;
   totalBookDocs: number;
   summary: {
@@ -543,6 +546,9 @@ export function reconcileGstr2bAgainstBooks(params: {
   const totalBooksItc = round2(bookDocs.reduce((s, b) => s + b.totalTax, 0));
 
   return {
+    preparationOnly: true,
+    autoGrantedItc: false,
+    editsSupplierInvoices: false,
     total2bLines: params.lines2b.length,
     totalBookDocs: bookDocs.length,
     summary: {

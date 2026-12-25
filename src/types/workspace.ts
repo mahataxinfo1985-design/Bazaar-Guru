@@ -402,6 +402,11 @@ export interface ReturnProcessingResult {
   totalReturned: number;
   journalEntryId: string;
   stockMovementIds: string[];
+  /** Signed delta applied to party.outstandingBalance (negative reduces customer receivable; positive reduces supplier payable). */
+  partyBalanceDelta?: number;
+  returnDocument?: any;
+  updatedOriginalInvoice?: any;
+  journalEntry?: any;
 }
 
 // ----------------------------------------------------

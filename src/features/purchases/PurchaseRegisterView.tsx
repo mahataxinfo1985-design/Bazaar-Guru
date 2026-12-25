@@ -1,5 +1,17 @@
 import React, { useState } from 'react';
-import { Plus, Search, Eye, Edit3, X, Trash2, IndianRupee, MoreHorizontal, Camera } from 'lucide-react';
+import {
+  Plus,
+  Search,
+  Eye,
+  Edit3,
+  Copy,
+  X,
+  Trash2,
+  IndianRupee,
+  MoreHorizontal,
+  RotateCcw,
+  CheckCircle2,
+} from 'lucide-react';
 import { Invoice, Party, BusinessProfile } from '../../types';
 import ExportDropdown from '../../components/shared/ExportDropdown';
 import { isPurchaseScopeDocumentType } from '../../services/auth/rbacService';
@@ -11,6 +23,9 @@ interface PurchaseRegisterViewProps {
   onCreatePurchase: () => void;
   onViewInvoice: (inv: Invoice) => void;
   onEditInvoice: (inv: Invoice) => void;
+  onDuplicateInvoice?: (inv: Invoice) => void;
+  onPostPurchase?: (inv: Invoice) => void;
+  onReturnInvoice?: (inv: Invoice) => void;
   onCancelInvoice: (inv: Invoice) => void;
   onSoftDeleteInvoice: (inv: Invoice) => void;
   onRecordPaymentOut: (party: Party, inv?: Invoice) => void;
@@ -19,13 +34,46 @@ interface PurchaseRegisterViewProps {
   onExportJSON: () => void;
 }
 
+const NON_RETURNABLE_PURCHASE_TYPES = new Set<string>([
+  'Debit Note',
+  'Purchase Credit Note',
+  'Purchase Return',
+  'Purchase Order',
+]);
+
+function formatInr(value: number): string {
+  return `₹${Number(value || 0).toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function formatCompactTaxSplit(inv: Invoice): string {
+  const cgst = Number(inv.cgst || 0);
+  const sgst = Number(inv.sgst || 0);
+  const utgst = Number(inv.utgst || 0);
+  const igst = Number(inv.igst || 0);
+  const cess = Number(inv.cess || 0);
+  const parts: string[] = [];
+  if (igst > 0) parts.push(`I ${formatInr(igst)}`);
+  if (cgst > 0) parts.push(`C ${formatInr(cgst)}`);
+  if (sgst > 0) parts.push(`S ${formatInr(sgst)}`);
+  if (utgst > 0) parts.push(`U ${formatInr(utgst)}`);
+  if (cess > 0) parts.push(`Cess ${formatInr(cess)}`);
+  if (parts.length === 0) return 'GST ₹0.00';
+  return parts.join(' • ');
+}
+
 export default function PurchaseRegisterView({
   invoices,
   parties,
-  businessProfile,
+  businessProfile: _businessProfile,
   onCreatePurchase,
   onViewInvoice,
   onEditInvoice,
+  onDuplicateInvoice,
+  onPostPurchase,
+  onReturnInvoice,
   onCancelInvoice,
   onSoftDeleteInvoice,
   onRecordPaymentOut,
@@ -34,6 +82,7 @@ export default function PurchaseRegisterView({
   onExportJSON,
 }: PurchaseRegisterViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [typeFilter, setTypeFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
@@ -42,11 +91,17 @@ export default function PurchaseRegisterView({
     if (!isPurchaseScopeDocumentType(inv.type)) return false;
 
     const party = parties.find((p) => p.id === inv.partyId);
+    const q = searchQuery.toLowerCase();
     const matchesSearch =
-      inv.invoiceNumber.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (party?.name || '').toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesStatus = statusFilter === 'All' || inv.paymentStatus === statusFilter;
-    return matchesSearch && matchesStatus;
+      !q ||
+      inv.invoiceNumber.toLowerCase().includes(q) ||
+      (party?.name || '').toLowerCase().includes(q) ||
+      (inv.items || []).some((it) => String(it.hsnCode || '').toLowerCase().includes(q));
+    const matchesType = typeFilter === 'All' || inv.type === typeFilter;
+    const matchesStatus =
+      statusFilter === 'All' ||
+      (statusFilter === 'Draft' ? inv.status === 'Draft' : statusFilter === 'Cancelled' ? inv.status === 'Cancelled' : inv.status !== 'Cancelled' && inv.status !== 'Draft' && inv.paymentStatus === statusFilter);
+    return matchesSearch && matchesType && matchesStatus;
   });
 
   return (
@@ -83,44 +138,61 @@ export default function PurchaseRegisterView({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by bill number, supplier name..."
+            placeholder="Search by bill number, supplier name, HSN..."
             className="w-full h-10 rounded-lg border border-[#E8DFCF] pl-10 pr-4 text-[13px] text-[#12263A] focus:border-[#1F86CC] focus:ring-2 focus:ring-[#3BA0E6]/20 focus:outline-hidden bg-white"
           />
         </div>
 
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="w-full md:w-44 h-10 rounded-lg border border-[#E8DFCF] px-3 text-[13px] text-[#12263A] focus:border-[#1F86CC] focus:outline-hidden bg-white cursor-pointer"
-        >
-          <option value="All">All Payments</option>
-          <option value="Paid">Paid</option>
-          <option value="Partial">Partially Paid</option>
-          <option value="Unpaid">Unpaid</option>
-          <option value="Overdue">Overdue</option>
-        </select>
+        <div className="flex items-center gap-3 w-full md:w-auto">
+          <select
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+            className="w-full md:w-44 h-10 rounded-lg border border-[#E8DFCF] px-3 text-[13px] text-[#12263A] focus:border-[#1F86CC] focus:outline-hidden bg-white cursor-pointer"
+          >
+            <option value="All">All Types</option>
+            <option value="Purchase Invoice">Purchase Invoice</option>
+            <option value="Purchase Order">Purchase Order</option>
+            <option value="Import Invoice">Import Invoice</option>
+            <option value="Reverse Charge">Reverse Charge</option>
+            <option value="Debit Note">Debit Note</option>
+            <option value="Purchase Return">Purchase Return</option>
+          </select>
+
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="w-full md:w-44 h-10 rounded-lg border border-[#E8DFCF] px-3 text-[13px] text-[#12263A] focus:border-[#1F86CC] focus:outline-hidden bg-white cursor-pointer"
+          >
+            <option value="All">All Statuses</option>
+            <option value="Draft">Draft</option>
+            <option value="Paid">Paid</option>
+            <option value="Partial">Partially Paid</option>
+            <option value="Unpaid">Unpaid</option>
+            <option value="Overdue">Overdue</option>
+            <option value="Cancelled">Cancelled</option>
+          </select>
+        </div>
       </div>
 
-      {/* Table */}
+      {/* Table (Phase 8 Spec: 7 columns; Balance Due removed from table only; Accept/Post kept separate from Return) */}
       <div className="rounded-xl border border-[#E8DFCF] bg-white shadow-xs overflow-visible">
         <div className="overflow-x-auto min-h-[360px] pb-24">
           <table className="w-full text-left border-collapse text-[13px]">
             <thead>
               <tr className="bg-[#FFFBF3] border-b border-[#E8DFCF] text-[#3E5368] text-[12px] font-semibold">
-                <th className="p-3.5">Bill No</th>
+                <th className="p-3.5">Bill Number</th>
                 <th className="p-3.5">Supplier</th>
                 <th className="p-3.5">Date</th>
-                <th className="p-3.5 text-right">Taxable (₹)</th>
-                <th className="p-3.5 text-right">Grand Total (₹)</th>
-                <th className="p-3.5 text-right">Balance Due (₹)</th>
+                <th className="p-3.5 text-right">Taxable Value</th>
+                <th className="p-3.5 text-right">GST / Grand Total</th>
                 <th className="p-3.5">Status</th>
-                <th className="p-3.5 text-center w-24">Actions</th>
+                <th className="p-3.5 text-center w-28">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E8DFCF]/60">
               {filteredPurchases.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="p-8 text-center text-[#3E5368]">
+                  <td colSpan={7} className="p-8 text-center text-[#3E5368]">
                     No purchase bills recorded yet.
                   </td>
                 </tr>
@@ -128,21 +200,36 @@ export default function PurchaseRegisterView({
                 filteredPurchases.map((inv, idx) => {
                   const party = parties.find((p) => p.id === inv.partyId);
                   const isCancelled = inv.status === 'Cancelled';
+                  const isDraft = inv.status === 'Draft';
+                  const canAcceptPost =
+                    !isCancelled && (isDraft || inv.type === 'Purchase Order');
+                  const canReturn =
+                    inv.status === 'Active' && !NON_RETURNABLE_PURCHASE_TYPES.has(inv.type);
                   const isMenuOpen = openMenuId === inv.id;
-                  const openUpwards = filteredPurchases.length > 4 && idx >= filteredPurchases.length - 2;
+                  const openUpwards =
+                    filteredPurchases.length > 4 && idx >= filteredPurchases.length - 2;
+                  const totalTax =
+                    Number(inv.cgst || 0) +
+                    Number(inv.sgst || 0) +
+                    Number(inv.utgst || 0) +
+                    Number(inv.igst || 0) +
+                    Number(inv.cess || 0);
 
                   return (
                     <tr
                       key={inv.id}
                       className={`hover:bg-[#FFFBF3] transition-colors relative ${
                         isMenuOpen ? 'z-40' : 'z-0'
-                      } ${
-                        isCancelled ? 'opacity-70 bg-[#FDECEC]/30' : ''
-                      }`}
+                      } ${isCancelled ? 'opacity-70 bg-[#FDECEC]/30' : ''}`}
                     >
                       <td className="p-3.5 font-medium text-[#12263A]">
                         {inv.invoiceNumber}
                         <span className="block text-[12px] text-[#3E5368]">{inv.type}</span>
+                        {inv.originalInvoiceNumber && (
+                          <span className="block text-[11px] text-[#14689F]">
+                            Ref: {inv.originalInvoiceNumber}
+                          </span>
+                        )}
                         {inv.invoiceMode && (
                           <span
                             className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
@@ -159,22 +246,29 @@ export default function PurchaseRegisterView({
                       </td>
                       <td className="p-3.5">
                         <p className="font-medium text-[#12263A]">{party?.name || 'Supplier'}</p>
-                        <p className="text-[12px] text-[#3E5368] font-mono">{party?.gstin || 'Unregistered'}</p>
+                        <p className="text-[12px] text-[#3E5368] font-mono">
+                          {party?.gstin || 'Unregistered'}
+                        </p>
                       </td>
-                      <td className="p-3.5 text-[#3E5368]">{inv.date}</td>
+                      <td className="p-3.5 text-[#3E5368] whitespace-nowrap">{inv.date}</td>
                       <td className="p-3.5 text-right font-medium tabular-nums text-[#12263A]">
-                        ₹{inv.taxableAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        {formatInr(inv.taxableAmount)}
                       </td>
-                      <td className="p-3.5 text-right font-semibold tabular-nums text-[#12263A]">
-                        ₹{inv.grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                      </td>
-                      <td className="p-3.5 text-right font-semibold tabular-nums text-[#C23B3B]">
-                        ₹{inv.balanceDue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                      <td className="p-3.5 text-right tabular-nums">
+                        <div className="font-semibold text-[#12263A]">
+                          {formatInr(inv.grandTotal)}
+                        </div>
+                        <div
+                          className="text-[11px] text-[#3E5368] whitespace-nowrap"
+                          title={`Total GST: ${formatInr(totalTax)}`}
+                        >
+                          {formatCompactTaxSplit(inv)}
+                        </div>
                       </td>
                       <td className="p-3.5">
                         <span
                           className={`badge-status ${
-                            isCancelled
+                            isCancelled || isDraft
                               ? 'badge-draft'
                               : inv.paymentStatus === 'Paid'
                               ? 'badge-paid'
@@ -183,7 +277,7 @@ export default function PurchaseRegisterView({
                               : 'badge-overdue'
                           }`}
                         >
-                          {isCancelled ? 'Cancelled' : inv.paymentStatus}
+                          {isCancelled ? 'Cancelled' : isDraft ? 'Draft' : inv.paymentStatus}
                         </span>
                       </td>
                       <td className="p-3.5 text-center relative">
@@ -195,7 +289,19 @@ export default function PurchaseRegisterView({
                           >
                             <Eye size={16} />
                           </button>
-                          {party && inv.balanceDue > 0 && !isCancelled && (
+
+                          {/* Separate Accept / Post inline action for Drafts & Purchase Orders */}
+                          {canAcceptPost && onPostPurchase && (
+                            <button
+                              onClick={() => onPostPurchase(inv)}
+                              className="p-1.5 hover:bg-[#E6F6EE] text-[#147A4B] rounded-md transition cursor-pointer min-w-[32px] min-h-[32px] flex items-center justify-center"
+                              title="Accept / Post bill"
+                            >
+                              <CheckCircle2 size={16} />
+                            </button>
+                          )}
+
+                          {party && inv.balanceDue > 0 && inv.status === 'Active' && inv.type !== 'Purchase Order' && (
                             <button
                               onClick={() => onRecordPaymentOut(party, inv)}
                               className="p-1.5 hover:bg-[#E6F6EE] text-[#1E8E5A] rounded-md transition cursor-pointer min-w-[32px] min-h-[32px] flex items-center justify-center"
@@ -209,33 +315,77 @@ export default function PurchaseRegisterView({
                             <button
                               onClick={() => setOpenMenuId(isMenuOpen ? null : inv.id)}
                               className="p-1.5 hover:bg-[#EAF5FD] text-[#3E5368] hover:text-[#12263A] rounded-md transition cursor-pointer min-w-[32px] min-h-[32px] flex items-center justify-center"
-                              title="More options"
+                              title="More actions"
                             >
                               <MoreHorizontal size={16} />
                             </button>
 
                             {isMenuOpen && (
-                              <div 
-                                className={`absolute right-0 ${openUpwards ? 'bottom-9 mb-1' : 'top-8 mt-1'} w-40 bg-white rounded-xl shadow-xl border border-[#E8DFCF] z-50 py-1.5 text-left text-[13px] animate-in fade-in zoom-in-95 duration-100`}
+                              <div
+                                className={`absolute right-0 ${
+                                  openUpwards ? 'bottom-9 mb-1' : 'top-8 mt-1'
+                                } w-52 bg-white rounded-xl shadow-xl border border-[#E8DFCF] z-50 py-1.5 text-left text-[13px] animate-in fade-in zoom-in-95 duration-100`}
                                 onMouseLeave={() => setOpenMenuId(null)}
                               >
+                                {canAcceptPost && onPostPurchase && (
+                                  <button
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      onPostPurchase(inv);
+                                    }}
+                                    className="w-full px-3.5 py-2 hover:bg-[#E6F6EE] text-[#147A4B] flex items-center gap-2 cursor-pointer font-medium"
+                                  >
+                                    <CheckCircle2 size={14} />
+                                    <span>Accept / Post bill</span>
+                                  </button>
+                                )}
                                 {!isCancelled && (
-                                  <>
-                                    <button
-                                      onClick={() => { setOpenMenuId(null); onEditInvoice(inv); }}
-                                      className="w-full px-3.5 py-2 hover:bg-[#FFFBF3] text-[#12263A] flex items-center gap-2 cursor-pointer"
-                                    >
-                                      <Edit3 size={14} className="text-[#14689F]" />
-                                      <span>Edit bill</span>
-                                    </button>
-                                    <button
-                                      onClick={() => { setOpenMenuId(null); onCancelInvoice(inv); }}
-                                      className="w-full px-3.5 py-2 hover:bg-[#FFFBF3] text-[#B7791F] flex items-center gap-2 cursor-pointer"
-                                    >
-                                      <X size={14} />
-                                      <span>Cancel bill</span>
-                                    </button>
-                                  </>
+                                  <button
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      onEditInvoice(inv);
+                                    }}
+                                    className="w-full px-3.5 py-2 hover:bg-[#FFFBF3] text-[#12263A] flex items-center gap-2 cursor-pointer"
+                                  >
+                                    <Edit3 size={14} className="text-[#14689F]" />
+                                    <span>{isDraft ? 'Edit draft' : 'Edit bill'}</span>
+                                  </button>
+                                )}
+                                {!isCancelled && onDuplicateInvoice && (
+                                  <button
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      onDuplicateInvoice(inv);
+                                    }}
+                                    className="w-full px-3.5 py-2 hover:bg-[#FFFBF3] text-[#12263A] flex items-center gap-2 cursor-pointer"
+                                  >
+                                    <Copy size={14} className="text-[#1E8E5A]" />
+                                    <span>Duplicate as draft</span>
+                                  </button>
+                                )}
+                                {canReturn && onReturnInvoice && (
+                                  <button
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      onReturnInvoice(inv);
+                                    }}
+                                    className="w-full px-3.5 py-2 hover:bg-[#EAF5FD] text-[#14689F] flex items-center gap-2 cursor-pointer"
+                                  >
+                                    <RotateCcw size={14} />
+                                    <span>Purchase Return (Debit Note)</span>
+                                  </button>
+                                )}
+                                {!isCancelled && !isDraft && (
+                                  <button
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      onCancelInvoice(inv);
+                                    }}
+                                    className="w-full px-3.5 py-2 hover:bg-[#FFFBF3] text-[#B7791F] flex items-center gap-2 cursor-pointer"
+                                  >
+                                    <X size={14} />
+                                    <span>Cancel bill</span>
+                                  </button>
                                 )}
                                 <button
                                   onClick={() => {

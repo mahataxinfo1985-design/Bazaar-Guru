@@ -82,7 +82,10 @@ export default function BackupManagerScreen() {
   const [selectedJsonPayload, setSelectedJsonPayload] = useState<any>(null);
   const [selectedFormat, setSelectedFormat] = useState<RestoreBackupFormat>('invbak');
   const [preview, setPreview] = useState<any>(null);
-  const [restoreMode, setRestoreMode] = useState<'skip_duplicates' | 'overwrite_existing' | 'replace_all'>('skip_duplicates');
+  const [restoreMode, setRestoreMode] = useState<
+    'skip_duplicates' | 'overwrite_existing' | 'replace_all' | 'new_business'
+  >('skip_duplicates');
+  const [newBusinessName, setNewBusinessName] = useState('');
   const [confirmed, setConfirmed] = useState(false);
 
   const loadHistory = useCallback(async () => {
@@ -341,18 +344,25 @@ export default function BackupManagerScreen() {
         format: selectedJsonPayload ? 'json' : selectedFormat,
         ...(selectedJsonPayload ? { backupJson: selectedJsonPayload } : { contentBase64: selectedBase64 }),
         mode: restoreMode,
+        createNewBusiness: restoreMode === 'new_business',
+        ...(restoreMode === 'new_business' && newBusinessName.trim()
+          ? { newBusinessName: newBusinessName.trim() }
+          : {}),
         confirmed: true,
         fileName: selectedFileName,
       });
       setPreview(null);
       setSelectedBase64('');
       setSelectedJsonPayload(null);
+      setNewBusinessName('');
       setConfirmed(false);
       await loadHistory();
       await queryClient.invalidateQueries();
+      const skippedCnt = res.skippedRecords?.length || 0;
+      const unmappedCnt = res.unmappedTables?.length || 0;
       Alert.alert(
         'Restore Complete',
-        `Restored atomically (${res.mode}). Pre-restore snapshot ID: ${res.preRestoreSnapshotId}`
+        `Restored atomically (${res.mode})${res.restoredBusinessId ? ` into business ${res.restoredBusinessId}` : ''}. ID mappings: ${res.idMappingsCount || 0}, Skipped orphans: ${skippedCnt}, Unmapped tables: ${unmappedCnt}. Snapshot: ${res.preRestoreSnapshotId}`
       );
     } catch (err: any) {
       Alert.alert('Restore Failed', err?.message || 'Backup restoration could not complete.');
@@ -452,6 +462,21 @@ export default function BackupManagerScreen() {
                       </Text>
                     )
                   )}
+                  {(preview.skippedRecords?.length || 0) > 0 ? (
+                    <Text style={{ fontSize: 11.5, color: BG_COLORS.orange, marginTop: 4, fontWeight: '700' }}>
+                      • Skipped orphan/unsupported rows: {preview.skippedRecords.length}
+                    </Text>
+                  ) : null}
+                  {(preview.unmappedTables?.length || 0) > 0 ? (
+                    <Text style={{ fontSize: 11.5, color: BG_COLORS.orange, fontWeight: '700' }}>
+                      • Unmapped source tables ({preview.unmappedTables.length}): {preview.unmappedTables.slice(0, 6).join(', ')}
+                    </Text>
+                  ) : null}
+                  {preview.attachmentsReport?.note ? (
+                    <Text style={{ fontSize: 11, color: BG_COLORS.muted, marginTop: 2 }}>
+                      • Attachments: {preview.attachmentsReport.note}
+                    </Text>
+                  ) : null}
                 </View>
 
                 <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>
@@ -459,9 +484,10 @@ export default function BackupManagerScreen() {
                 </Text>
                 {(
                   [
-                    { id: 'skip_duplicates', label: 'Skip Duplicates (Safe Merge)' },
-                    { id: 'overwrite_existing', label: 'Overwrite Existing Matching Records' },
-                    { id: 'replace_all', label: 'Replace All Business Records' },
+                    { id: 'skip_duplicates', label: 'Merge into Current Business (Skip Duplicates)' },
+                    { id: 'overwrite_existing', label: 'Merge into Current Business (Overwrite Matching IDs)' },
+                    { id: 'replace_all', label: 'Replace All Records in Current Business' },
+                    { id: 'new_business', label: 'Restore into a Brand New Business (Isolated Copy)' },
                   ] as const
                 ).map((m) => (
                   <TouchableOpacity
@@ -482,6 +508,14 @@ export default function BackupManagerScreen() {
                     <Text style={{ fontSize: 12, fontWeight: '700', color: BG_COLORS.navy }}>{m.label}</Text>
                   </TouchableOpacity>
                 ))}
+                {restoreMode === 'new_business' ? (
+                  <BgInput
+                    label="New Business Name"
+                    placeholder={preview.metadata?.businessName || 'Restored Business'}
+                    value={newBusinessName}
+                    onChangeText={setNewBusinessName}
+                  />
+                ) : null}
 
                 <TouchableOpacity
                   onPress={() => setConfirmed((v) => !v)}

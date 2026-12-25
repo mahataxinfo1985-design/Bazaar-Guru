@@ -115,6 +115,7 @@ export interface VybImportResult {
   };
   unmappedTables: Array<{ table: string; rowCount: number; reason: string }>;
   unmappedFields: Array<{ sourceTable: string; fields: string[]; reason: string }>;
+  skippedRecords?: Array<{ sourceTable: string; sourceRecordId: string; reason: string }>;
   warnings: string[];
   errors: string[];
 }

@@ -14,6 +14,7 @@ import {
   BackupFormat,
   BackupPersistenceAdapter,
   BackupRestoreServerService,
+  BusinessCreatorFn,
 } from '../services/backupRestoreServerService';
 import { BackupCryptoConfigError, BackupMasterKeyProvider } from '../services/backupKeyProvider';
 import { ParityError } from '../services/parityOperationsService';
@@ -35,6 +36,7 @@ export function createBackupRouter(options?: {
   backupAdapter?: BackupPersistenceAdapter;
   backupService?: BackupRestoreServerService;
   backupKeyProvider?: BackupMasterKeyProvider;
+  businessCreator?: BusinessCreatorFn;
 }) {
   const router = Router();
   const hsnRepo = options?.hsnRepo || getHsnRepository();
@@ -45,7 +47,8 @@ export function createBackupRouter(options?: {
       options?.backupAdapter,
       hsnRepo,
       options?.backupKeyProvider,
-      options?.membershipResolver
+      options?.membershipResolver,
+      options?.businessCreator
     );
 
   const rawParser = raw({
@@ -204,7 +207,10 @@ export function createBackupRouter(options?: {
     requirePermission('manage_settings', 'settings'),
     async (req: AuthenticatedRequest, res) => {
       try {
-        const result = await fullBackupService.executeRestore(req.businessId!, req.userId!, req.body || {});
+        const result = await fullBackupService.executeRestore(req.businessId!, req.userId!, {
+          ...(req.body || {}),
+          userEmail: req.userEmail,
+        });
         return res.status(200).json(result);
       } catch (err: any) {
         const status = err instanceof ParityError ? err.statusCode : 500;

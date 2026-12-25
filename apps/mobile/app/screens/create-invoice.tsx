@@ -62,6 +62,7 @@ export default function CreateInvoiceScreen() {
     scannedItemId?: string;
     editInvoiceId?: string;
     duplicateInvoiceId?: string;
+    returnFromInvoiceId?: string;
     partyId?: string;
     branchId?: string;
   }>();
@@ -195,6 +196,54 @@ export default function CreateInvoiceScreen() {
         : undefined,
     [params.editInvoiceId, params.duplicateInvoiceId, data?.invoices]
   );
+
+  const returnSourceInvoice = useMemo(
+    () =>
+      !params.editInvoiceId && !params.duplicateInvoiceId && params.returnFromInvoiceId
+        ? (data?.invoices || []).find((i) => i.id === params.returnFromInvoiceId)
+        : undefined,
+    [params.editInvoiceId, params.duplicateInvoiceId, params.returnFromInvoiceId, data?.invoices]
+  );
+
+  useEffect(() => {
+    if (!returnSourceInvoice) return;
+    const isPurchaseSrc =
+      returnSourceInvoice.type === 'Purchase Invoice' ||
+      returnSourceInvoice.type === 'Import Invoice' ||
+      returnSourceInvoice.type === 'Reverse Charge';
+    setDocType(isPurchaseSrc ? 'Debit Note' : 'Credit Note');
+    setInvoiceMode(returnSourceInvoice.invoiceMode || 'non_inventory');
+    if (returnSourceInvoice.warehouseId) {
+      setWarehouseId(returnSourceInvoice.warehouseId);
+    }
+    setPartyId(returnSourceInvoice.partyId);
+    if (returnSourceInvoice.branchId) {
+      setBranchId(returnSourceInvoice.branchId);
+    }
+    if (returnSourceInvoice.placeOfSupply) {
+      setPlaceOfSupplyState(returnSourceInvoice.placeOfSupply);
+    }
+    setDate(new Date().toISOString().slice(0, 10));
+    setPaymentMode('Credit');
+    setAmountReceived('0');
+    setNotes(`Return against ${returnSourceInvoice.invoiceNumber}`);
+    setLines(
+      (returnSourceInvoice.items || []).map((l) => ({
+        itemId: String(l.itemId || ''),
+        name: l.name,
+        itemType: l.itemType === 'service' ? 'service' : 'goods',
+        hsnCode: l.hsnCode || '',
+        sacCode: l.sacCode,
+        qty: l.qty,
+        unit: l.unit || 'PCS',
+        entryMode: l.entryMode === 'line_total' ? 'line_total' : 'rate',
+        enteredLineTotal: l.enteredLineTotal,
+        rate: Number((l as { rate?: number }).rate ?? l.unitPrice ?? 0),
+        gstRate: l.gstRate,
+        batchNumber: (l as any).batchNumber,
+      }))
+    );
+  }, [returnSourceInvoice?.id]);
 
   useEffect(() => {
     const warehouses = data?.warehouses || [];
@@ -612,6 +661,14 @@ export default function CreateInvoiceScreen() {
       const warehouses = data?.warehouses || [];
       const resolvedWh = resolveEffectiveWarehouse(warehouses, warehouseId);
       const payloadBody = {
+        ...(returnSourceInvoice
+          ? {
+              originalInvoiceId: returnSourceInvoice.id,
+              originalInvoiceNumber: returnSourceInvoice.invoiceNumber,
+              originalInvoiceDate: returnSourceInvoice.date,
+              referenceNumber: returnSourceInvoice.invoiceNumber,
+            }
+          : {}),
         type: docType,
         invoiceMode,
         warehouseId: invoiceMode === 'inventory_linked' ? resolvedWh.id : undefined,

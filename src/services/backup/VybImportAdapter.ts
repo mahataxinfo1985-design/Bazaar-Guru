@@ -77,6 +77,11 @@ export class VybImportAdapter {
       },
       unmappedTables: json.unmappedTables || [],
       unmappedFields: json.unmappedFields || [],
+      skippedRecords: (json.skippedRecords || []).map((s: any) => ({
+        collection: String(s.table || s.collection || 'unknown'),
+        recordId: String(s.sourceId || s.recordId || ''),
+        reason: String(s.reason || ''),
+      })),
       hsnAudit: json.hsnAudit,
       idMappingsCount: (json.idMappings || []).length,
       parsedBackup: payload,

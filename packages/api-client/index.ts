@@ -1060,7 +1060,13 @@ export function createBazaarApiClient(config: ApiClientConfig) {
         { body: { format }, timeoutMs: 45000 }
       ),
 
-    previewFullRestore: (payload: { format?: 'invbak' | 'json' | 'vyb' | 'csv'; contentBase64?: string; backupJson?: any }) =>
+    previewFullRestore: (payload: {
+      format?: 'invbak' | 'json' | 'vyb' | 'csv';
+      contentBase64?: string;
+      backupJson?: any;
+      createNewBusiness?: boolean;
+      remapIds?: boolean;
+    }) =>
       request<{
         valid: boolean;
         detectedFormat: string;
@@ -1068,6 +1074,18 @@ export function createBazaarApiClient(config: ApiClientConfig) {
         schemaCompatible: boolean;
         validationErrors: string[];
         warnings: string[];
+        skippedRecords?: Array<{ collection: string; recordId: string; reason: string }>;
+        unmappedTables?: string[];
+        unmappedFields?: Array<{ table: string; field: string; reason: string }>;
+        attachmentsReport?: {
+          declaredCount: number;
+          metadataPreservedCount: number;
+          missingBinariesCount: number;
+          note: string;
+        };
+        idMappingsCount?: number;
+        remapsIds?: boolean;
+        supportsNewBusiness?: boolean;
         metadata: any;
         existingCounts: Record<string, number>;
         incomingCounts: Record<string, number>;
@@ -1079,18 +1097,32 @@ export function createBazaarApiClient(config: ApiClientConfig) {
       format?: 'invbak' | 'json' | 'vyb' | 'csv';
       contentBase64?: string;
       backupJson?: any;
-      mode: 'skip_duplicates' | 'overwrite_existing' | 'replace_all';
+      mode: 'skip_duplicates' | 'overwrite_existing' | 'replace_all' | 'new_business';
       confirmed: boolean;
       fileName?: string;
+      createNewBusiness?: boolean;
+      newBusinessName?: string;
+      remapIds?: boolean;
     }) =>
       request<{
         success: boolean;
         restoreId: string;
+        restoredBusinessId?: string;
         preRestoreSnapshotId: string;
         format: string;
         mode: string;
         appliedCounts: Record<string, number>;
         skippedCounts: Record<string, number>;
+        skippedRecords?: Array<{ collection: string; recordId: string; reason: string }>;
+        unmappedTables?: string[];
+        unmappedFields?: Array<{ table: string; field: string; reason: string }>;
+        attachmentsReport?: {
+          declaredCount: number;
+          metadataPreservedCount: number;
+          missingBinariesCount: number;
+          note: string;
+        };
+        idMappingsCount?: number;
         warnings: string[];
       }>('POST', '/api/backup/full/restore', { body: payload, timeoutMs: 60000 }),
 

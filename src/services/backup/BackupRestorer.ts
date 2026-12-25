@@ -6,6 +6,7 @@ import {
 import { calculateSha256 } from '../sync/cryptoUtils';
 import { pushLocalDataToCloud } from '../storage/cloudMigrator';
 import { supabase } from '../../lib/supabase';
+import { prepareBackupForRestore } from './backupRestoreIdMapper';
 import { UnifiedRestoreMode, UnifiedRestorePreview, UnifiedRestoreReport } from './BackupTypes';
 
 const ROLLBACK_STORAGE_KEY = 'bazaar_guru_pre_restore_rollback_v1';
@@ -19,6 +20,7 @@ export class BackupRestorer {
     preview: UnifiedRestorePreview,
     mode: UnifiedRestoreMode,
     options?: {
+      newBusinessName?: string;
       __injectSnapshotFailure?: boolean;
       __injectIdbFailureAtStore?: string;
     }
@@ -141,16 +143,38 @@ export class BackupRestorer {
     const effectiveMode: 'empty_business' | 'safe_merge' =
       mode === 'new_business' ? 'empty_business' : mode;
 
-    const payloadToRestore =
+    const nextBizId =
       mode === 'new_business'
-        ? {
-            ...preview.parsedBackup,
-            metadata: {
-              ...preview.parsedBackup.metadata,
-              businessId: `biz_${Date.now()}`,
-            },
-          }
-        : preview.parsedBackup;
+        ? `biz_${Date.now()}`
+        : preview.parsedBackup.metadata?.businessId || 'primary_business';
+
+    const prepared = prepareBackupForRestore({
+      incoming: preview.parsedBackup.data,
+      targetBusinessId: nextBizId,
+      remapIds: mode === 'new_business' || preview.format === 'vyb',
+    });
+
+    const payloadToRestore = {
+      ...preview.parsedBackup,
+      metadata: {
+        ...preview.parsedBackup.metadata,
+        businessId: nextBizId,
+        ...(mode === 'new_business' && options?.newBusinessName?.trim()
+          ? { businessName: options.newBusinessName.trim() }
+          : {}),
+      },
+      data: {
+        ...prepared.data,
+        ...(mode === 'new_business' && options?.newBusinessName?.trim()
+          ? {
+              profile: {
+                ...(prepared.data.profile || ({} as any)),
+                name: options.newBusinessName.trim(),
+              },
+            }
+          : {}),
+      },
+    };
 
     // 2. Persist into local IndexedDB workspace in ONE atomic multi-store transaction FIRST
     let result: UnifiedRestoreReport | any;
@@ -218,13 +242,16 @@ export class BackupRestorer {
     return {
       ...result,
       format: preview.format,
+      restoredBusinessId: nextBizId,
       snapshotBackupId: snapshotId,
       countsByModule: preview.summary?.details || {},
       skippedDuplicates:
         effectiveMode === 'safe_merge' ? Math.max(0, totalIncoming - result.recordsRestored) : 0,
-      idMappingsCount: preview.idMappingsCount || 0,
+      skippedRecords: [...(preview.skippedRecords || []), ...prepared.skippedRecords],
+      idMappingsCount: prepared.idMappingsCount || preview.idMappingsCount || 0,
       hsnAuditSummary: preview.hsnAudit,
       unmappedTablesCount: preview.unmappedTables?.length || 0,
+      attachmentsReport: prepared.attachmentsReport,
       cloudSynced,
     };
   }

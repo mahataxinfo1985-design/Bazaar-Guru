@@ -16,11 +16,13 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   BadgeIndianRupee,
+  CheckCircle2,
   Copy,
   Download,
   MoreVertical,
   Pencil,
   Plus,
+  RotateCcw,
   Share2,
   Trash2,
   X,
@@ -346,6 +348,16 @@ export default function InvoicesTab() {
                   <Text style={{ fontSize: 11, color: BG_COLORS.muted }}>
                     {inv.type} • {inv.date} • {inv.items.length} item(s)
                   </Text>
+                  <Text style={{ fontSize: 10.5, color: BG_COLORS.muted }}>
+                    Taxable: {formatINRCurrency(inv.taxableAmount)} •{' '}
+                    {Number(inv.igst || 0) > 0
+                      ? `IGST ${formatINRCurrency(Number(inv.igst || 0))}`
+                      : `C ${formatINRCurrency(Number(inv.cgst || 0))} • ${
+                          Number(inv.utgst || 0) > 0
+                            ? `U ${formatINRCurrency(Number(inv.utgst || 0))}`
+                            : `S ${formatINRCurrency(Number(inv.sgst || 0))}`
+                        }`}
+                  </Text>
                 </View>
                 <View style={{ alignItems: 'flex-end', gap: 4 }}>
                   <Text style={{ fontSize: 15, fontWeight: '800', color: BG_COLORS.navy }}>
@@ -436,9 +448,85 @@ export default function InvoicesTab() {
 
             {(() => {
               const menuScope = getDocumentPermissionScope(menuInvoice?.type);
+              const isDraft = menuInvoice?.status === 'Draft';
+              const isPurchaseOrder = menuInvoice?.type === 'Purchase Order';
+              const canAcceptPost =
+                menuInvoice &&
+                menuInvoice.status !== 'Cancelled' &&
+                (isDraft || isPurchaseOrder) &&
+                can('edit', menuScope);
+              const nonReturnableTypes = [
+                'Credit Note',
+                'Debit Note',
+                'Sales Debit Note',
+                'Purchase Credit Note',
+                'Purchase Return',
+                'Quotation',
+                'Proforma Invoice',
+                'Delivery Challan',
+                'Purchase Order',
+              ];
+              const canReturn =
+                menuInvoice?.status === 'Active' &&
+                !nonReturnableTypes.includes(menuInvoice.type) &&
+                can('create', menuScope);
+              const returnType = menuScope === 'purchases' ? 'Debit Note' : 'Credit Note';
+
               return (
                 <>
-                  {menuInvoice?.status === 'Active' && can('edit', menuScope) ? (
+                  {canAcceptPost ? (
+                    <TouchableOpacity
+                      style={styles.menuItem}
+                      onPress={() => {
+                        const target = menuInvoice!;
+                        setMenuInvoice(null);
+                        confirmAction({
+                          title: isPurchaseOrder ? 'Accept / Post Purchase Order?' : 'Accept / Post Draft?',
+                          message: `Post #${target.invoiceNumber} as an Active ${isPurchaseOrder ? 'Purchase Invoice' : target.type}?`,
+                          confirmText: 'Accept / Post',
+                          cancelText: 'Cancel',
+                          onConfirm: async () => {
+                            try {
+                              await mobileApi.updateDocument(target.id, {
+                                partyId: target.partyId,
+                                type: isPurchaseOrder ? 'Purchase Invoice' : target.type,
+                                referenceNumber: isPurchaseOrder ? target.invoiceNumber : target.referenceNumber,
+                                date: target.date,
+                                invoiceMode: target.invoiceMode || 'non_inventory',
+                                warehouseId: target.warehouseId,
+                                status: 'Active',
+                                version: target.version,
+                                items: (target.items || []).map((l: any) => ({
+                                  itemId: l.itemId,
+                                  name: l.name,
+                                  itemType: l.itemType,
+                                  hsnCode: l.hsnCode,
+                                  sacCode: l.sacCode,
+                                  qty: l.qty,
+                                  unit: l.unit,
+                                  entryMode: l.entryMode === 'line_total' ? 'line_total' : 'rate',
+                                  ...(l.entryMode === 'line_total' ? { enteredLineTotal: Number(l.enteredLineTotal || 0) } : {}),
+                                  rate: Number(l.rate ?? l.unitPrice ?? 0),
+                                  discount: Number(l.discount || 0),
+                                  gstRate: l.gstRate,
+                                })),
+                              });
+                              await queryClient.invalidateQueries({ queryKey: ['bootstrap', activeBusinessId] });
+                            } catch (err: any) {
+                              Alert.alert('Post Failed', err?.message || 'Unable to post document.');
+                            }
+                          },
+                        });
+                      }}
+                    >
+                      <CheckCircle2 size={16} color={BG_COLORS.green} />
+                      <Text style={[styles.menuItemText, { color: BG_COLORS.green }]}>
+                        Accept / Post {menuScope === 'purchases' ? 'bill' : 'invoice'}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+
+                  {(menuInvoice?.status === 'Active' || menuInvoice?.status === 'Draft') && can('edit', menuScope) ? (
                     <TouchableOpacity
                       style={styles.menuItem}
                       onPress={() => {
@@ -448,7 +536,28 @@ export default function InvoicesTab() {
                       }}
                     >
                       <Pencil size={16} color={BG_COLORS.blue} />
-                      <Text style={styles.menuItemText}>Edit {menuScope === 'purchases' ? 'bill' : 'invoice'}</Text>
+                      <Text style={styles.menuItemText}>
+                        {isDraft ? 'Edit draft' : `Edit ${menuScope === 'purchases' ? 'bill' : 'invoice'}`}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+
+                  {canReturn ? (
+                    <TouchableOpacity
+                      style={styles.menuItem}
+                      onPress={() => {
+                        const id = menuInvoice!.id;
+                        setMenuInvoice(null);
+                        router.push({
+                          pathname: '/screens/create-invoice',
+                          params: { returnFromInvoiceId: id, type: returnType },
+                        });
+                      }}
+                    >
+                      <RotateCcw size={16} color={BG_COLORS.blue} />
+                      <Text style={styles.menuItemText}>
+                        {menuScope === 'purchases' ? 'Purchase Return (Debit Note)' : 'Sales Return (Credit Note)'}
+                      </Text>
                     </TouchableOpacity>
                   ) : null}
 

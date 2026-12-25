@@ -114,7 +114,7 @@ function normalizeIsoTimestamp(val: any): string {
 }
 
 function mapTxnTypeToInvoiceType(txnType: number): {
-  kind: 'invoice' | 'voucher_in' | 'voucher_out' | 'expense';
+  kind: 'invoice' | 'voucher_in' | 'voucher_out' | 'expense' | 'unsupported';
   invoiceType?: InvoiceType;
   partyType?: 'customer' | 'supplier';
 } {
@@ -135,14 +135,19 @@ function mapTxnTypeToInvoiceType(txnType: number): {
     case 7:
     case 24:
       return { kind: 'invoice', invoiceType: 'Debit Note', partyType: 'supplier' };
+    case 8:
+    case 17:
+      return { kind: 'expense' };
+    case 14:
     case 27:
       return { kind: 'invoice', invoiceType: 'Proforma Invoice', partyType: 'customer' };
+    case 20:
     case 28:
       return { kind: 'invoice', invoiceType: 'Delivery Challan', partyType: 'customer' };
     case 29:
       return { kind: 'invoice', invoiceType: 'Purchase Order', partyType: 'supplier' };
     default:
-      return { kind: 'invoice', invoiceType: 'Tax Invoice', partyType: 'customer' };
+      return { kind: 'unsupported' };
   }
 }
 
@@ -165,6 +170,7 @@ export class VyaparV111Adapter {
     const errors: string[] = [];
     const idMappings: VybIdMappingEntry[] = [];
     const hsnAuditEntries: VybHsnAuditEntry[] = [];
+    const skippedRecords: Array<{ sourceTable: string; sourceRecordId: string; reason: string }> = [];
 
     const addMapping = (
       sourceTable: string,
@@ -389,6 +395,14 @@ export class VyaparV111Adapter {
 
     for (const n of rawNames) {
       const nid = Number(n.name_id);
+      if (!Number.isFinite(nid) || nid <= 0) {
+        skippedRecords.push({
+          sourceTable: 'kb_names',
+          sourceRecordId: String(n.name_id ?? 'unknown'),
+          reason: 'Missing or invalid numeric name_id in Vyapar kb_names.',
+        });
+        continue;
+      }
       // name_type === 2 in Vyapar represents Expense Categories
       if (Number(n.name_type) === 2) {
         expenseCategoryById.set(nid, String(n.full_name || 'Others'));
@@ -403,9 +417,10 @@ export class VyaparV111Adapter {
       const billingAddr = String(n.address || addrInfo?.billing?.address || '');
       const shippingAddr = String(n.name_shipping_address || addrInfo?.shipping?.address || '') || undefined;
 
+      const isDualRole = supplierPartyIds.has(nid) && customerPartyIds.has(nid);
       const isSupplierOnly = supplierPartyIds.has(nid) && !customerPartyIds.has(nid);
       const partyType: 'customer' | 'supplier' =
-        isSupplierOnly || Number(n.name_customer_type) === 2 ? 'supplier' : 'customer';
+        isSupplierOnly || (!isDualRole && Number(n.name_customer_type) === 2) ? 'supplier' : 'customer';
 
       const vyaparGroupId = Number(n.name_group_id || 0);
       const mappedGroupId = vyaparGroupId ? groupDestIdByVyaparId.get(vyaparGroupId) : undefined;
@@ -431,8 +446,32 @@ export class VyaparV111Adapter {
         openingBalance: Number(n.amount || 0),
         openingBalanceType: partyType === 'customer' ? 'debit' : 'credit',
         type: partyType,
-      });
+        ...(isDualRole ? { dualRole: true } : {}),
+      } as Party);
     }
+
+    let walkinCreated = false;
+    const ensureWalkinParty = (): Party => {
+      const existingWalkin = parties.find((p) => p.id === 'vyb_party_walkin');
+      if (existingWalkin) return existingWalkin;
+      const walkin: Party = {
+        id: 'vyb_party_walkin',
+        name: 'Walk-in / Cash Party',
+        phone: '',
+        billingAddress: profile.state || 'India',
+        state: profile.state || 'Maharashtra',
+        outstandingBalance: 0,
+        openingBalance: 0,
+        openingBalanceType: 'debit',
+        type: 'customer',
+      };
+      parties.push(walkin);
+      if (!walkinCreated) {
+        walkinCreated = true;
+        addMapping('kb_names', 'walkin', 'parties', walkin.id);
+      }
+      return walkin;
+    };
 
     // 5. Products / Items (kb_items) & Warehouses
     const defaultWarehouse: Warehouse = {
@@ -542,14 +581,39 @@ export class VyaparV111Adapter {
     const paymentVouchers: PaymentVoucher[] = [];
     const expenses: Expense[] = [];
 
+    const txnById = new Map<number, any>();
+    for (const t of rawTxns) {
+      const idNum = Number(t.txn_id);
+      if (Number.isFinite(idNum) && idNum > 0) txnById.set(idNum, t);
+    }
+
     for (const tx of rawTxns) {
       const txnId = Number(tx.txn_id);
+      if (!Number.isFinite(txnId) || txnId <= 0) {
+        skippedRecords.push({
+          sourceTable: 'kb_transactions',
+          sourceRecordId: String(tx.txn_id ?? 'unknown'),
+          reason: 'Missing or invalid numeric txn_id in Vyapar kb_transactions.',
+        });
+        continue;
+      }
       const txnType = Number(tx.txn_type);
       const mappedKind = mapTxnTypeToInvoiceType(txnType);
+      if (mappedKind.kind === 'unsupported') {
+        skippedRecords.push({
+          sourceTable: 'kb_transactions',
+          sourceRecordId: String(txnId),
+          reason: `Unsupported Vyapar txn_type (${txnType}) cannot be converted to an invoice, voucher, or expense.`,
+        });
+        continue;
+      }
       const txnDate = normalizeDate(tx.txn_date);
       const dueDate = normalizeDate(tx.txn_due_date, txnDate);
-      const partyDestId = partyIdLookup.get(Number(tx.txn_name_id)) || '';
-      const matchedParty = parties.find(p => p.id === partyDestId);
+      const rawPartyDestId = partyIdLookup.get(Number(tx.txn_name_id));
+      const matchedParty = rawPartyDestId
+        ? parties.find(p => p.id === rawPartyDestId)
+        : ensureWalkinParty();
+      const partyDestId = matchedParty?.id || ensureWalkinParty().id;
       const paymentMapRow = paymentByTxnId.get(txnId);
       const paymentTypeObj = paymentTypeMap.get(
         Number(paymentMapRow?.payment_id || tx.txn_payment_type_id)
@@ -752,15 +816,57 @@ export class VyaparV111Adapter {
       });
     }
 
-    // 8. Accounts & Journals
+    // 8. Accounts & Journals (ensure every referenced Vyapar other_account exists in accounts[]!)
     const accounts: Account[] = generateDefaultAccounts(bizDestId);
     const otherAccounts = queryAll(db, 'other_accounts');
     const rawJes = queryAll(db, 'journal_entry');
     const rawJeLines = queryAll(db, 'journal_entry_line_items');
     const coaMapping = queryAll(db, 'chart_of_accounts_mapping');
 
+    const accIdSet = new Set(accounts.map((a) => a.id));
+    const fallbackSalesAccount =
+      accounts.find((a) => a.code === '4010')?.id || accounts[0]?.id || 'acc_4010';
+
     for (const oa of otherAccounts) {
-      addMapping('other_accounts', oa.id, 'accounts', `vyb_oa_${oa.id}`);
+      const oaId = `vyb_oa_${oa.id}`;
+      addMapping('other_accounts', oa.id, 'accounts', oaId);
+      if (!accIdSet.has(oaId)) {
+        accIdSet.add(oaId);
+        const oaRawType = String(oa.account_type || oa.type || '').toLowerCase();
+        const mappedAccType: Account['type'] =
+          oaRawType.includes('liab')
+            ? 'liability'
+            : oaRawType.includes('eq') || oaRawType.includes('cap')
+            ? 'equity'
+            : oaRawType.includes('inc') || oaRawType.includes('rev')
+            ? 'income'
+            : oaRawType.includes('exp')
+            ? 'expense'
+            : 'asset';
+        accounts.push({
+          id: oaId,
+          businessId: bizDestId,
+          code: `VYB-${oa.id}`,
+          name: String(oa.name || oa.account_name || `Vyapar Account ${oa.id}`),
+          type: mappedAccType,
+          subtype:
+            mappedAccType === 'liability'
+              ? 'other_current_liabilities'
+              : mappedAccType === 'equity'
+              ? 'equity'
+              : mappedAccType === 'income'
+              ? 'other_income'
+              : mappedAccType === 'expense'
+              ? 'other_expense'
+              : 'other_current_assets',
+          openingBalance: Number(oa.opening_balance || 0),
+          openingBalanceType: mappedAccType === 'liability' || mappedAccType === 'income' || mappedAccType === 'equity' ? 'credit' : 'debit',
+          currentBalance: Number(oa.current_balance ?? oa.opening_balance ?? 0),
+          isSystem: false,
+          isActive: true,
+          createdAt: new Date().toISOString(),
+        });
+      }
     }
 
     const journalEntries: JournalEntry[] = [];
@@ -785,10 +891,12 @@ export class VyaparV111Adapter {
           if (isDebit) totalDebit += amt;
           else totalCredit += amt;
           const coaRow = coaMapping.find(c => Number(c.id) === Number(jl.account_id));
+          const candidateAccId = coaRow ? `vyb_oa_${coaRow.foreign_account_id}` : fallbackSalesAccount;
+          const resolvedAccId = accIdSet.has(candidateAccId) ? candidateAccId : fallbackSalesAccount;
           return {
             id: `vyb_jel_${jl.id || i}`,
             entryId: destJeId,
-            accountId: coaRow ? `vyb_oa_${coaRow.foreign_account_id}` : 'acc_4010',
+            accountId: resolvedAccId,
             debit: isDebit ? amt : 0,
             credit: isDebit ? 0 : amt,
             description: String(je.description || 'Imported journal line'),
@@ -811,25 +919,65 @@ export class VyaparV111Adapter {
       }
     }
 
-    // 9. Cheques (kb_cheque_status)
+    // 9. Cheques (kb_cheque_status joined with kb_transactions so partyId & amount never stay blank)
     const chequeRecords: ChequeRecord[] = [];
     for (const cq of queryAll(db, 'kb_cheque_status')) {
       const cqId = `vyb_chq_${cq.cheque_id}`;
+      const linkedTxn = cq.cheque_txn_id ? txnById.get(Number(cq.cheque_txn_id)) : undefined;
+      const cqPartyId =
+        (linkedTxn && partyIdLookup.get(Number(linkedTxn.txn_name_id))) || ensureWalkinParty().id;
+      const cqParty = parties.find((p) => p.id === cqPartyId);
+      const cqAmount = round2(
+        Number(
+          cq.cheque_amount ||
+            linkedTxn?.txn_cash_amount ||
+            linkedTxn?.txn_balance_amount ||
+            0
+        )
+      );
+      const cqTxnType = Number(linkedTxn?.txn_type || 0);
       addMapping('kb_cheque_status', cq.cheque_id, 'cheque_records', cqId);
       chequeRecords.push({
         id: cqId,
         businessId: bizDestId,
-        chequeNumber: `CHQ-${cq.cheque_id}`,
+        chequeNumber: String(cq.cheque_reference_number || cq.cheque_number || `CHQ-${cq.cheque_id}`),
         chequeDate: normalizeDate(cq.cheque_issued_date || cq.check_creation_date),
-        amount: 0,
-        partyId: '',
-        partyName: 'Imported Cheque',
-        bankName: 'Bank',
+        amount: cqAmount,
+        partyId: cqPartyId,
+        partyName: cqParty?.name || 'Walk-in / Cash Party',
+        bankName: bankAccounts[0]?.bankName || 'Bank',
         bankAccountId: bankAccounts[0]?.id || '',
-        chequeType: 'received',
+        chequeType: cqTxnType === 2 || cqTxnType === 4 ? 'issued' : 'received',
         status: Number(cq.cheque_current_status) === 1 ? 'cleared' : 'received',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
+      });
+    }
+
+    // 9B. Batches (kb_item_stock_tracking)
+    const rawBatches = queryAll(db, 'kb_item_stock_tracking');
+    const productBatches: any[] = [];
+    for (const st of rawBatches) {
+      const linked = itemIdLookup.get(Number(st.ist_item_id));
+      if (!linked) continue;
+      const batId = `vyb_bat_${st.ist_id}`;
+      addMapping('kb_item_stock_tracking', st.ist_id, 'product_batches', batId);
+      productBatches.push({
+        id: batId,
+        businessId: bizDestId,
+        productId: linked.destId,
+        itemId: linked.destId,
+        warehouseId: defaultWarehouse.id,
+        batchNumber: String(st.ist_batch_number || `BATCH-${st.ist_id}`),
+        manufacturingDate: st.ist_mfg_date ? normalizeDate(st.ist_mfg_date) : undefined,
+        expiryDate: st.ist_exp_date ? normalizeDate(st.ist_exp_date) : '2099-12-31',
+        quantityReceived: Number(st.ist_opening_quantity || 0),
+        remainingQuantity: Number(st.ist_current_quantity || 0),
+        openingStock: Number(st.ist_opening_quantity || 0),
+        currentStock: Number(st.ist_current_quantity || 0),
+        unitCost: Number(linked.item.purchasePrice || 0),
+        mrp: st.ist_mrp ? Number(st.ist_mrp) : linked.item.mrp,
+        createdAt: new Date().toISOString(),
       });
     }
 
@@ -882,7 +1030,7 @@ export class VyaparV111Adapter {
       bankReconciliations: [],
       stockMovements,
       inventoryLayers: [],
-      productBatches: [],
+      productBatches,
       stockTransfers: [],
       stockAdjustments: [],
       customerGroups,
@@ -1000,6 +1148,7 @@ export class VyaparV111Adapter {
       },
       unmappedTables,
       unmappedFields,
+      skippedRecords,
       warnings,
       errors,
     };

@@ -3,7 +3,13 @@
  */
 
 import { BusinessProfile, Party, Item, Invoice, Expense } from '../types';
-import { CustomerGroup, CustomerGroupMember } from './hierarchy';
+import {
+  CustomerBranch,
+  CustomerGroup,
+  CustomerGroupMember,
+  PartyContact,
+  PartyGstRegistration,
+} from './hierarchy';
 import { Account, JournalEntry, PaymentVoucher, AccountingPeriod } from './accounting';
 import { 
   Warehouse, StockMovement, InventoryValuationLayer, ProductBatch, 
@@ -228,6 +234,9 @@ export interface BusinessBackupV3 {
     stockAdjustments: StockAdjustment[];
     customerGroups?: CustomerGroup[];
     customerGroupMembers?: CustomerGroupMember[];
+    customerBranches?: CustomerBranch[];
+    partyGstRegistrations?: PartyGstRegistration[];
+    partyContacts?: PartyContact[];
     attachmentsManifest?: {
       id: string;
       fileName: string;
